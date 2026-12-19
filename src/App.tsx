@@ -722,7 +722,7 @@ export default function App() {
     const localHasData = hasPinoraContent(state);
     const remoteHasData = Boolean(remote && hasPinoraContent(remote));
 
-    if (remote && ((remoteHasData && !localHasData) || remote.updatedAt > state.updatedAt)) {
+    if (remote && remoteHasData && (!localHasData || remote.updatedAt > state.updatedAt)) {
       isHydratingCloud.current = true;
       setState(remote);
       saveLocalState(remote, authUser.id);
