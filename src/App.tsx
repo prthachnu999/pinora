@@ -448,6 +448,24 @@ export default function App() {
     setLooseSelectMode(false);
     setSelectedLooseItemIds([]);
   }, [nav, quickFilter, privateUnlocked]);
+
+  // Close all floating popovers/dropdowns when clicking or tapping empty space
+  useEffect(() => {
+    if (!themeMenuOpen && !notifOpen && !profileMenuOpen && !openMenuBoardId && !searchFocused) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (target instanceof Element && target.closest('[data-pinora-popover="true"]')) {
+        return;
+      }
+      setThemeMenuOpen(false);
+      setNotifOpen(false);
+      setProfileMenuOpen(false);
+      setOpenMenuBoardId(null);
+      setSearchFocused(false);
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown);
+    return () => document.removeEventListener('pointerdown', handleOutsidePointerDown);
+  }, [themeMenuOpen, notifOpen, profileMenuOpen, openMenuBoardId, searchFocused]);
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemeId | null;
     return saved && ['obsidian', 'midnight', 'emerald', 'violet', 'light'].includes(saved)
@@ -3474,12 +3492,15 @@ export default function App() {
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0" data-pinora-popover="true">
             <button
               type="button"
               aria-label="ตัวเลือกบอร์ด"
               onClick={(e) => {
                 e.stopPropagation();
+                setThemeMenuOpen(false);
+                setNotifOpen(false);
+                setProfileMenuOpen(false);
                 setOpenMenuBoardId(openMenuBoardId === board.id ? null : board.id);
               }}
               className="p-1 sm:p-1.5 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.07] transition-colors"
@@ -4033,7 +4054,7 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="relative flex-1">
+            <div className="relative flex-1" data-pinora-popover="true">
               <Search className="w-4 h-4 text-zinc-500 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 ref={searchInputRef}
@@ -4120,7 +4141,7 @@ export default function App() {
             </button>
 
             {/* Theme Switcher */}
-            <div className="relative">
+            <div className="relative" data-pinora-popover="true">
               <button
                 type="button"
                 aria-label="เปลี่ยนธีมหน้าเว็บ"
@@ -4129,6 +4150,7 @@ export default function App() {
                   setThemeMenuOpen(!themeMenuOpen);
                   setNotifOpen(false);
                   setProfileMenuOpen(false);
+                  setOpenMenuBoardId(null);
                 }}
                 className="relative w-10 h-10 rounded-full bg-zinc-900/90 border border-white/10 flex items-center justify-center text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/90 shadow-sm transition-colors"
               >
@@ -4188,7 +4210,7 @@ export default function App() {
             </div>
 
             {/* Notifications */}
-            <div className="relative">
+            <div className="relative" data-pinora-popover="true">
               <button
                 type="button"
                 aria-label="การแจ้งเตือน"
@@ -4196,6 +4218,7 @@ export default function App() {
                   setNotifOpen(!notifOpen);
                   setThemeMenuOpen(false);
                   setProfileMenuOpen(false);
+                  setOpenMenuBoardId(null);
                 }}
                 className="relative w-10 h-10 rounded-full bg-zinc-900/90 border border-white/10 flex items-center justify-center text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/90 shadow-sm"
               >
@@ -4248,13 +4271,14 @@ export default function App() {
             </div>
 
             {/* Profile Dropdown */}
-            <div className="relative">
+            <div className="relative" data-pinora-popover="true">
               <button
                 type="button"
                 onClick={() => {
                   setProfileMenuOpen(!profileMenuOpen);
                   setNotifOpen(false);
                   setThemeMenuOpen(false);
+                  setOpenMenuBoardId(null);
                 }}
                 className="flex items-center gap-1.5 p-1 pr-2.5 rounded-full bg-zinc-900/90 border border-white/10 hover:bg-zinc-800/90 shadow-sm"
               >
