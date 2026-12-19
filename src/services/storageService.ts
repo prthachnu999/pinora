@@ -18,8 +18,24 @@ export const EMPTY_STATE: PinoraState = {
   trashRetentionDays: 30,
   maxStorageMB: 1024,
   notifications: [],
-  updatedAt: Date.now(),
+  updatedAt: 0,
 };
+
+export function hasPinoraContent(state: PinoraState): boolean {
+  return (
+    state.boards.length > 0 ||
+    (state.looseItems?.length ?? 0) > 0 ||
+    (state.trashedItems?.length ?? 0) > 0
+  );
+}
+
+export function hasLocalState(accountId?: string | null): boolean {
+  try {
+    return Boolean(window.localStorage.getItem(getStorageKey(accountId)));
+  } catch {
+    return false;
+  }
+}
 
 function normalizePinoraState(raw: Partial<PinoraState>): PinoraState {
   return {
@@ -32,7 +48,7 @@ function normalizePinoraState(raw: Partial<PinoraState>): PinoraState {
     maxStorageMB: raw.maxStorageMB && raw.maxStorageMB >= 1024 ? raw.maxStorageMB : 1024,
     driveCapMB: typeof raw.driveCapMB === 'number' ? raw.driveCapMB : undefined,
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
-    updatedAt: raw.updatedAt ?? Date.now(),
+    updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
   };
 }
 

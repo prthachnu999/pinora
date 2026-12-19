@@ -56,6 +56,8 @@ import {
 } from 'lucide-react';
 import { supabase, isCloudConfigured } from './lib/supabase';
 import {
+  hasLocalState,
+  hasPinoraContent,
   loadLocalState,
   saveLocalState,
   pullCloudState,
@@ -426,6 +428,9 @@ export default function App() {
   const toastTimer = useRef<number | null>(null);
   const syncTimer = useRef<number | null>(null);
   const isHydratingCloud = useRef(false);
+  const hydratedAccountRef = useRef<string | null>(null);
+  const stateRef = useRef<PinoraState>(state);
+  stateRef.current = state;
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const fileImportRef = useRef<HTMLInputElement | null>(null);
@@ -511,33 +516,52 @@ export default function App() {
 
   useEffect(() => {
     if (!authUser || !supabase) {
+      hydratedAccountRef.current = null;
       setSyncStatus('local');
       return;
     }
 
     let cancelled = false;
+    isHydratingCloud.current = true;
+    if (syncTimer.current) window.clearTimeout(syncTimer.current);
     setSyncStatus('syncing');
+
+    const localExists = hasLocalState(authUser.id);
     const accountLocal = loadLocalState(authUser.id);
 
     pullCloudState(authUser.id).then((remote) => {
       if (cancelled) return;
-      const nextState =
-        remote && remote.updatedAt >= accountLocal.updatedAt ? remote : accountLocal;
 
-      isHydratingCloud.current = true;
+      const remoteHasData = Boolean(remote && hasPinoraContent(remote));
+      const localHasData = hasPinoraContent(accountLocal);
+      const shouldUseRemote = Boolean(
+        remote &&
+          (!localExists ||
+            remote.updatedAt >= accountLocal.updatedAt ||
+            (remoteHasData && !localHasData && accountLocal.updatedAt === 0))
+      );
+      const nextState = shouldUseRemote && remote ? remote : accountLocal;
+
+      hydratedAccountRef.current = authUser.id;
       setState(nextState);
       saveLocalState(nextState, authUser.id);
       window.setTimeout(() => {
         isHydratingCloud.current = false;
       }, 300);
 
-      if (remote && remote.updatedAt >= accountLocal.updatedAt) {
+      if (shouldUseRemote) {
         setSyncStatus('synced');
         showToast('ซิงค์ข้อมูลจากบัญชี Google เรียบร้อย');
-      } else {
-        pushCloudState(authUser.id, nextState).then((ok) => {
+      } else if (localHasData || (!remote && localExists)) {
+        const stateToPush: PinoraState = {
+          ...nextState,
+          updatedAt: nextState.updatedAt > 0 ? nextState.updatedAt : Date.now(),
+        };
+        pushCloudState(authUser.id, stateToPush).then((ok) => {
           if (!cancelled) setSyncStatus(ok ? 'synced' : 'error');
         });
+      } else {
+        setSyncStatus('synced');
       }
     });
 
@@ -547,7 +571,40 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUser?.id]);
 
+  // Auto-pull newer cloud updates when returning to this tab/app from another device or domain
   useEffect(() => {
+    if (!authUser?.id || !supabase) return;
+    const syncOnFocus = async () => {
+      if (document.visibilityState === 'hidden') return;
+      if (hydratedAccountRef.current !== authUser.id || isHydratingCloud.current) return;
+      const remote = await pullCloudState(authUser.id);
+      if (!remote) return;
+      const current = stateRef.current;
+      if (
+        remote.updatedAt > current.updatedAt ||
+        (hasPinoraContent(remote) && !hasPinoraContent(current) && current.updatedAt === 0)
+      ) {
+        isHydratingCloud.current = true;
+        setState(remote);
+        saveLocalState(remote, authUser.id);
+        setSyncStatus('synced');
+        window.setTimeout(() => {
+          isHydratingCloud.current = false;
+        }, 300);
+      }
+    };
+    const onVisibility = () => { void syncOnFocus(); };
+    const onFocus = () => { void syncOnFocus(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    if (authUser && hydratedAccountRef.current !== authUser.id) return;
     saveLocalState(state, authUser?.id ?? 'guest');
 
     if (!authUser || !supabase || isHydratingCloud.current) return;
@@ -646,6 +703,7 @@ export default function App() {
     setDriveQuota(null);
     await supabase.auth.signOut();
     isHydratingCloud.current = true;
+    hydratedAccountRef.current = null;
     setAuthUser(null);
     setState(loadLocalState('guest'));
     window.setTimeout(() => {
@@ -660,7 +718,32 @@ export default function App() {
   const handleManualSync = async () => {
     if (!authUser || !supabase) return;
     setSyncStatus('syncing');
-    const ok = await pushCloudState(authUser.id, state);
+    const remote = await pullCloudState(authUser.id);
+    const localHasData = hasPinoraContent(state);
+    const remoteHasData = Boolean(remote && hasPinoraContent(remote));
+
+    if (remote && ((remoteHasData && !localHasData) || remote.updatedAt > state.updatedAt)) {
+      isHydratingCloud.current = true;
+      setState(remote);
+      saveLocalState(remote, authUser.id);
+      setSyncStatus('synced');
+      window.setTimeout(() => {
+        isHydratingCloud.current = false;
+      }, 300);
+      showToast('ดึงข้อมูลล่าสุดจากคลาวด์เรียบร้อย');
+      return;
+    }
+
+    const stamped: PinoraState = { ...state, updatedAt: Date.now() };
+    const ok = await pushCloudState(authUser.id, stamped);
+    if (ok) {
+      isHydratingCloud.current = true;
+      setState(stamped);
+      saveLocalState(stamped, authUser.id);
+      window.setTimeout(() => {
+        isHydratingCloud.current = false;
+      }, 300);
+    }
     setSyncStatus(ok ? 'synced' : 'error');
     showToast(ok ? 'ซิงค์ข้อมูลขึ้นคลาวด์แล้ว' : 'ซิงค์ไม่สำเร็จ กรุณาลองใหม่');
   };
