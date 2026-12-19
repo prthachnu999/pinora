@@ -66,12 +66,10 @@ import {
 import {
   classifyFile,
   clearAllLocalBlobs,
-  downloadSupabaseMediaBlob,
   generateImageThumbnail,
   generateVideoPoster,
   getLocalBlob,
   getYouTubeThumbnail,
-  listSupabaseMediaFiles,
   removeMediaAssets,
   uploadMediaFile,
 } from './services/mediaService';
@@ -373,8 +371,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [storageModalOpen, setStorageModalOpen] = useState(false);
   const [authInitialized, setAuthInitialized] = useState(!supabase);
-  const [importingDriveFiles, setImportingDriveFiles] = useState(false);
-  const [organizingDriveFolders, setOrganizingDriveFolders] = useState(false);
+  const driveAutoSyncedRef = useRef<string | null>(null);
   const [migratingDrive, setMigratingDrive] = useState<{
     active: boolean;
     current: number;
@@ -1059,31 +1056,90 @@ export default function App() {
     };
   }, [state.boards, looseItems, looseVirtualBoard]);
 
-  const handleImportFromDrive = async () => {
-    if (importingDriveFiles) return;
-    if (!authUser) {
-      setStorageModalOpen(false);
-      setAuthModalOpen(true);
-      return;
-    }
-    setImportingDriveFiles(true);
-    try {
-      const existingDriveIds = new Set<string>();
-      const existingStoragePaths = new Set<string>();
-      for (const b of stateRef.current.boards) {
-        for (const it of b.items) {
-          if (it.driveFileId) existingDriveIds.add(it.driveFileId);
-          if (it.storagePath) existingStoragePaths.add(it.storagePath);
+  // Automatic background Google Drive sync:
+  // 1) Mirror boards as subfolders inside "Pinora Media" (and keep loose Home items in "Pinora Media" root)
+  // 2) Auto-import any untracked Drive files into their matching board or Home (looseItems)
+  useEffect(() => {
+    if (!authUser?.id || !driveConnected || syncStatus !== 'synced') return;
+    if (hydratedAccountRef.current !== authUser.id) return;
+    if (driveAutoSyncedRef.current === authUser.id) return;
+
+    driveAutoSyncedRef.current = authUser.id;
+    let cancelled = false;
+
+    const runAutoDriveSync = async () => {
+      const uidForDrive = authUser.id;
+      let token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+      if (!token || cancelled) return;
+
+      const snapshot = stateRef.current;
+      const activeBoards = snapshot.boards.filter((b) => !b.isTrashed);
+      const boardFolderUpdates = new Map<string, string>();
+
+      // Step 1: Ensure every active board has its Drive subfolder & its files are inside it
+      for (const board of activeBoards) {
+        if (cancelled) return;
+        try {
+          const folderId = await getOrCreatePinoraSubfolder(
+            token,
+            uidForDrive,
+            board.title,
+            board.driveFolderId
+          );
+          if (folderId) {
+            if (board.driveFolderId !== folderId) {
+              boardFolderUpdates.set(board.id, folderId);
+            }
+            for (const item of board.items) {
+              if (!item.driveFileId || cancelled) continue;
+              await moveDriveFileToSubfolder(
+                item.driveFileId,
+                token,
+                uidForDrive,
+                board.title,
+                folderId
+              );
+            }
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+            const renewed = await refreshDriveTokenFromServer(uidForDrive);
+            if (!renewed) {
+              setDriveConnected(false);
+              return;
+            }
+            token = renewed;
+          }
         }
       }
-      for (const it of stateRef.current.looseItems ?? []) {
+
+      // Step 2: Keep Home (loose) items directly in "Pinora Media" root (mirroring Pinora Home)
+      for (const item of snapshot.looseItems ?? []) {
+        if (!item.driveFileId || cancelled) continue;
+        await moveDriveFileToSubfolder(item.driveFileId, token, uidForDrive, undefined);
+      }
+
+      // Step 3: Auto-discover any untracked files in "Pinora Media" & subfolders
+      const existingDriveIds = new Set<string>();
+      for (const b of snapshot.boards) {
+        for (const it of b.items) {
+          if (it.driveFileId) existingDriveIds.add(it.driveFileId);
+        }
+      }
+      for (const it of snapshot.looseItems ?? []) {
         if (it.driveFileId) existingDriveIds.add(it.driveFileId);
-        if (it.storagePath) existingStoragePaths.add(it.storagePath);
       }
-      for (const t of stateRef.current.trashedItems ?? []) {
+      for (const t of snapshot.trashedItems ?? []) {
         if (t.item.driveFileId) existingDriveIds.add(t.item.driveFileId);
-        if (t.item.storagePath) existingStoragePaths.add(t.item.storagePath);
       }
+
+      let driveFiles = [] as Awaited<ReturnType<typeof listPinoraDriveFiles>>;
+      try {
+        driveFiles = await listPinoraDriveFiles(token);
+      } catch {
+        driveFiles = [];
+      }
+      if (cancelled) return;
 
       const formatDuration = (ms?: number): string | undefined => {
         if (!ms || !Number.isFinite(ms) || ms <= 0) return undefined;
@@ -1093,289 +1149,111 @@ export default function App() {
         return `${mins}:${String(secs).padStart(2, '0')}`;
       };
 
-      const formatCloudDate = (iso?: string, fallback = 'ดึงกลับจากคลาวด์'): string => {
-        if (!iso) return fallback;
+      const formatCloudDate = (iso?: string): string => {
+        if (!iso) return 'ซิงค์จาก Google Drive';
         const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return fallback;
+        if (Number.isNaN(d.getTime())) return 'ซิงค์จาก Google Drive';
         return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
       };
 
-      type RecoveredEntry = {
-        item: SavedItem;
-        folderId?: string;
-        folderName?: string;
-      };
+      type RecoveredEntry = { item: SavedItem; folderId?: string; folderName?: string };
       const recoveredEntries: RecoveredEntry[] = [];
-
-      // 1. Scan Google Drive (Pinora Media + subfolders)
-      let token = getDriveToken(authUser.id) || (await refreshDriveTokenFromServer(authUser.id));
-      let totalFoundInCloud = 0;
-      if (token) {
-        let driveFiles = [] as Awaited<ReturnType<typeof listPinoraDriveFiles>>;
-        try {
-          driveFiles = await listPinoraDriveFiles(token);
-        } catch (err) {
-          if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
-            const renewed = await refreshDriveTokenFromServer(authUser.id);
-            if (renewed) {
-              token = renewed;
-              driveFiles = await listPinoraDriveFiles(token);
-            } else {
-              setDriveConnected(false);
-            }
-          }
-        }
-        totalFoundInCloud += driveFiles.length;
-        for (const f of driveFiles) {
-          if (existingDriveIds.has(f.id)) continue;
-          const lowerMime = (f.mimeType || '').toLowerCase();
-          const type: ItemType = lowerMime.startsWith('image/')
-            ? 'image'
-            : lowerMime.startsWith('video/')
-            ? 'video'
-            : 'file';
-          const sizeMB = Math.max(0.01, +(f.sizeBytes / (1024 * 1024)).toFixed(2));
-          const isBoardFolder =
-            !!f.parentFolderName && f.parentFolderName !== LOOSE_DRIVE_FOLDER_NAME;
-          recoveredEntries.push({
-            item: {
-              id: uid('item'),
-              type,
-              title: f.name.replace(/\.[^.]+$/, '') || f.name,
-              subtitle: `ดึงกลับจาก Google Drive (${formatStorageMB(sizeMB)})`,
-              fileName: f.name,
-              mimeType: f.mimeType,
-              fileSizeMB: sizeMB,
-              driveFileId: f.id,
-              thumbnail: f.thumbnailLink || undefined,
-              duration: formatDuration(f.videoDurationMillis),
-              createdAt: formatCloudDate(f.createdTime, 'ดึงจาก Google Drive'),
-            },
-            folderId: isBoardFolder ? f.parentFolderId : undefined,
-            folderName: isBoardFolder ? f.parentFolderName : undefined,
-          });
-        }
-      }
-
-      // 2. Scan Supabase Storage (pinora-media bucket) for older images/files
-      const supabaseFiles = await listSupabaseMediaFiles(authUser.id);
-      totalFoundInCloud += supabaseFiles.length;
-      for (const sf of supabaseFiles) {
-        if (existingStoragePaths.has(sf.storagePath)) continue;
-        const ext = sf.name.split('.').pop()?.toLowerCase() || '';
-        const lowerMime = (sf.mimeType || '').toLowerCase();
-        const type: ItemType =
-          lowerMime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp'].includes(ext)
-            ? 'image'
-            : lowerMime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'm4v'].includes(ext)
-            ? 'video'
-            : 'file';
-        const sizeMB = Math.max(0.01, +(sf.sizeBytes / (1024 * 1024)).toFixed(2));
-        let thumb: string | undefined;
-        if (type === 'image') {
-          const blob = await downloadSupabaseMediaBlob(sf.storagePath);
-          if (blob) {
-            const tempFile = new File([blob], sf.name, { type: sf.mimeType || blob.type || 'image/png' });
-            const generated = await generateImageThumbnail(tempFile);
-            if (generated) thumb = generated;
-          }
-        }
+      for (const f of driveFiles) {
+        if (existingDriveIds.has(f.id)) continue;
+        const lowerMime = (f.mimeType || '').toLowerCase();
+        const type: ItemType = lowerMime.startsWith('image/')
+          ? 'image'
+          : lowerMime.startsWith('video/')
+          ? 'video'
+          : 'file';
+        const sizeMB = Math.max(0.01, +(f.sizeBytes / (1024 * 1024)).toFixed(2));
+        const isBoardFolder =
+          !!f.parentFolderName && f.parentFolderName !== LOOSE_DRIVE_FOLDER_NAME;
         recoveredEntries.push({
           item: {
             id: uid('item'),
             type,
-            title: sf.name.replace(/\.[^.]+$/, '') || sf.name,
-            subtitle: `ดึงกลับจากคลาวด์เดิม (${formatStorageMB(sizeMB)})`,
-            fileName: sf.name,
-            mimeType: sf.mimeType || undefined,
+            title: f.name.replace(/\.[^.]+$/, '') || f.name,
+            subtitle: `ซิงค์จาก Google Drive (${formatStorageMB(sizeMB)})`,
+            fileName: f.name,
+            mimeType: f.mimeType,
             fileSizeMB: sizeMB,
-            storagePath: sf.storagePath,
-            thumbnail: thumb,
-            createdAt: formatCloudDate(sf.createdAt, 'ดึงจากคลาวด์เดิม'),
+            driveFileId: f.id,
+            thumbnail: f.thumbnailLink || undefined,
+            duration: formatDuration(f.videoDurationMillis),
+            createdAt: formatCloudDate(f.createdTime),
           },
+          folderId: isBoardFolder ? f.parentFolderId : undefined,
+          folderName: isBoardFolder ? f.parentFolderName : undefined,
         });
       }
 
-      if (recoveredEntries.length === 0) {
-        showToast(
-          totalFoundInCloud === 0
-            ? 'ไม่พบไฟล์ค้างใน Google Drive หรือคลาวด์เดิม'
-            : `ไฟล์ทั้งหมด ${totalFoundInCloud} รายการจากคลาวด์อยู่ใน Pinora ครบแล้ว`
-        );
-        setImportingDriveFiles(false);
-        return;
-      }
+      if (boardFolderUpdates.size > 0 || recoveredEntries.length > 0) {
+        updateState((prev) => {
+          const nextBoards = prev.boards.map((b) => {
+            const fid = boardFolderUpdates.get(b.id);
+            return {
+              ...b,
+              driveFolderId: fid || b.driveFolderId,
+              items: [...b.items],
+            };
+          });
+          const newLoose: SavedItem[] = [];
 
-      updateState((prev) => {
-        const nextBoards = prev.boards.map((b) => ({ ...b, items: [...b.items] }));
-        const newLoose: SavedItem[] = [];
-
-        for (const entry of recoveredEntries) {
-          if (entry.folderName) {
-            const normalizedName = entry.folderName.trim().toLowerCase();
-            let targetBoard = nextBoards.find(
-              (b) =>
-                !b.isTrashed &&
-                ((entry.folderId && b.driveFolderId === entry.folderId) ||
-                  b.title.trim().toLowerCase() === normalizedName)
-            );
-            if (targetBoard) {
-              targetBoard.items = [entry.item, ...targetBoard.items];
-              targetBoard.updatedAt = 'อัปเดตเมื่อสักครู่';
-              if (entry.folderId && !targetBoard.driveFolderId) {
-                targetBoard.driveFolderId = entry.folderId;
-              }
-              if (!targetBoard.coverImage && entry.item.thumbnail) {
-                targetBoard.coverImage = entry.item.thumbnail;
+          for (const entry of recoveredEntries) {
+            if (entry.folderName) {
+              const normalizedName = entry.folderName.trim().toLowerCase();
+              const targetBoard = nextBoards.find(
+                (b) =>
+                  !b.isTrashed &&
+                  ((entry.folderId && b.driveFolderId === entry.folderId) ||
+                    b.title.trim().toLowerCase() === normalizedName)
+              );
+              if (targetBoard) {
+                targetBoard.items = [entry.item, ...targetBoard.items];
+                targetBoard.updatedAt = 'อัปเดตเมื่อสักครู่';
+                if (entry.folderId && !targetBoard.driveFolderId) {
+                  targetBoard.driveFolderId = entry.folderId;
+                }
+                if (!targetBoard.coverImage && entry.item.thumbnail) {
+                  targetBoard.coverImage = entry.item.thumbnail;
+                }
+              } else {
+                nextBoards.unshift({
+                  id: uid('board'),
+                  title: entry.folderName,
+                  iconKey: 'folder',
+                  layout: 'cover-simple',
+                  updatedAt: 'อัปเดตเมื่อสักครู่',
+                  coverImage: entry.item.thumbnail,
+                  driveFolderId: entry.folderId,
+                  items: [entry.item],
+                  checklist: [],
+                });
               }
             } else {
-              nextBoards.unshift({
-                id: uid('board'),
-                title: entry.folderName,
-                iconKey: 'folder',
-                layout: 'cover-simple',
-                updatedAt: 'อัปเดตเมื่อสักครู่',
-                coverImage: entry.item.thumbnail,
-                driveFolderId: entry.folderId,
-                items: [entry.item],
-                checklist: [],
-              });
-            }
-          } else {
-            newLoose.push(entry.item);
-          }
-        }
-
-        return {
-          ...prev,
-          boards: nextBoards,
-          looseItems: [...newLoose, ...(prev.looseItems ?? [])],
-          notifications: [
-            {
-              id: uid('n'),
-              text: `ดึงไฟล์จากคลาวด์กลับมาแล้ว ${recoveredEntries.length} ไฟล์`,
-              time: 'เมื่อสักครู่',
-              read: false,
-            },
-            ...prev.notifications.slice(0, 19),
-          ],
-        };
-      });
-
-      setStorageModalOpen(false);
-      setAuthModalOpen(false);
-      setSelectedBoardId(null);
-      setNav('home');
-      setQuickFilter('all');
-      showToast(`ดึงไฟล์กลับมาแล้ว ${recoveredEntries.length} ไฟล์ (จัดลงบอร์ดตามโฟลเดอร์ให้อัตโนมัติ)!`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'ดึงไฟล์จากคลาวด์ไม่สำเร็จ');
-    } finally {
-      setImportingDriveFiles(false);
-    }
-  };
-
-  const handleOrganizeDriveFolders = async () => {
-    if (organizingDriveFolders) return;
-    if (!authUser?.id) {
-      setStorageModalOpen(false);
-      setAuthModalOpen(true);
-      return;
-    }
-    setOrganizingDriveFolders(true);
-    try {
-      const uidForDrive = authUser.id;
-      let token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
-      if (!token) {
-        showToast('กรุณากดเชื่อมต่อ Google Drive ก่อนจัดระเบียบโฟลเดอร์');
-        setOrganizingDriveFolders(false);
-        return;
-      }
-
-      const activeBoards = state.boards.filter((b) => !b.isTrashed);
-      const boardFolderUpdates = new Map<string, string>();
-      let foldersSynced = 0;
-      let filesMoved = 0;
-
-      for (const board of activeBoards) {
-        try {
-          const folderId = await getOrCreatePinoraSubfolder(
-            token,
-            uidForDrive,
-            board.title,
-            board.driveFolderId
-          );
-          if (folderId) {
-            boardFolderUpdates.set(board.id, folderId);
-            foldersSynced += 1;
-            for (const item of board.items) {
-              if (!item.driveFileId) continue;
-              const moved = await moveDriveFileToSubfolder(
-                item.driveFileId,
-                token,
-                uidForDrive,
-                board.title,
-                folderId
-              );
-              if (moved) filesMoved += 1;
+              newLoose.push(entry.item);
             }
           }
-        } catch (err) {
-          if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
-            const renewed = await refreshDriveTokenFromServer(uidForDrive);
-            if (!renewed) {
-              setDriveConnected(false);
-              showToast('สิทธิ์ Google Drive หมดอายุ กรุณากดเชื่อมต่อใหม่');
-              setOrganizingDriveFolders(false);
-              return;
-            }
-            token = renewed;
-          }
+
+          return {
+            ...prev,
+            boards: nextBoards,
+            looseItems: [...newLoose, ...(prev.looseItems ?? [])],
+          };
+        });
+        if (recoveredEntries.length > 0) {
+          showToast(`ซิงค์ไฟล์ใหม่จาก Google Drive อัตโนมัติ ${recoveredEntries.length} ไฟล์`);
         }
       }
+    };
 
-      const looseDriveItems = (state.looseItems ?? []).filter((it) => !!it.driveFileId);
-      if (looseDriveItems.length > 0) {
-        const looseFolderId = await getOrCreatePinoraSubfolder(
-          token,
-          uidForDrive,
-          LOOSE_DRIVE_FOLDER_NAME
-        );
-        if (looseFolderId) {
-          foldersSynced += 1;
-          for (const item of looseDriveItems) {
-            if (!item.driveFileId) continue;
-            const moved = await moveDriveFileToSubfolder(
-              item.driveFileId,
-              token,
-              uidForDrive,
-              LOOSE_DRIVE_FOLDER_NAME,
-              looseFolderId
-            );
-            if (moved) filesMoved += 1;
-          }
-        }
-      }
-
-      if (boardFolderUpdates.size > 0) {
-        updateState((prev) => ({
-          ...prev,
-          boards: prev.boards.map((b) => {
-            const fid = boardFolderUpdates.get(b.id);
-            return fid && b.driveFolderId !== fid ? { ...b, driveFolderId: fid } : b;
-          }),
-        }));
-      }
-
-      showToast(
-        `จัดระเบียบ Google Drive เรียบร้อย (${foldersSynced} โฟลเดอร์, จัดวาง ${filesMoved} ไฟล์)`
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'จัดระเบียบโฟลเดอร์ Google Drive ไม่สำเร็จ');
-    } finally {
-      setOrganizingDriveFolders(false);
-    }
-  };
+    void runAutoDriveSync();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUser?.id, driveConnected, syncStatus]);
 
   const handleMigrateLocalToDrive = async () => {
     if (migratingDrive?.active) return;
@@ -1418,7 +1296,7 @@ export default function App() {
 
       const targetBoard =
         boardId === LOOSE_BOARD_ID ? undefined : state.boards.find((b) => b.id === boardId);
-      const targetFolderName = targetBoard ? targetBoard.title : LOOSE_DRIVE_FOLDER_NAME;
+      const targetFolderName = targetBoard ? targetBoard.title : undefined;
       const existingFolderId =
         (targetBoard && boardFolderMap.get(targetBoard.id)) || targetBoard?.driveFolderId;
 
@@ -2060,7 +1938,7 @@ export default function App() {
     if (fromBoardId !== toBoardId && item.driveFileId && authUser?.id) {
       const uidForDrive = authUser.id;
       const destBoard = toBoardId === LOOSE_BOARD_ID ? undefined : state.boards.find((b) => b.id === toBoardId);
-      const targetFolderName = destBoard ? destBoard.title : LOOSE_DRIVE_FOLDER_NAME;
+      const targetFolderName = destBoard ? destBoard.title : undefined;
       const driveFileIdToMove = item.driveFileId;
       void (async () => {
         const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
@@ -2273,7 +2151,7 @@ export default function App() {
           : undefined;
       const targetDriveFolderName =
         saveTargetBoardId === LOOSE_BOARD_ID
-          ? LOOSE_DRIVE_FOLDER_NAME
+          ? undefined
           : existingTargetBoard
           ? existingTargetBoard.title
           : saveTargetBoardId === '__new__' && inlineNewBoardName.trim()
@@ -5366,23 +5244,7 @@ export default function App() {
                       <GoogleIcon className="w-4 h-4" />
                       เชื่อมต่อ Google Drive (ไม่จำกัดขนาดไฟล์)
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={importingDriveFiles}
-                      onClick={handleImportFromDrive}
-                      className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[12.5px] flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                    >
-                      {importingDriveFiles ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      )}
-                      {importingDriveFiles
-                        ? 'กำลังสแกนโฟลเดอร์ Pinora Media...'
-                        : 'ดึงไฟล์ที่ค้างใน Pinora Media (Drive) กลับมา'}
-                    </button>
-                  )}
+                  ) : null}
                   <div className="pt-2 border-t border-white/10 space-y-1.5">
                     <label className="block text-[11.5px] font-medium text-zinc-300">
                       ตั้งเพดานกันเต็มสำหรับ Pinora
@@ -5802,41 +5664,6 @@ export default function App() {
                     </p>
                   </div>
                 </div>
-
-                {authUser && (
-                  <div className="pt-2 border-t border-white/10 space-y-2">
-                    <button
-                      type="button"
-                      disabled={organizingDriveFolders}
-                      onClick={handleOrganizeDriveFolders}
-                      className="w-full py-2.5 px-4 rounded-xl bg-white text-black hover:bg-zinc-200 text-[12.5px] font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                    >
-                      {organizingDriveFolders ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <FolderPlus className="w-4 h-4" />
-                      )}
-                      {organizingDriveFolders
-                        ? 'กำลังจัดโฟลเดอร์ใน Google Drive...'
-                        : 'จัดระเบียบโฟลเดอร์ใน Drive ให้ตรงกับ Pinora'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={importingDriveFiles}
-                      onClick={handleImportFromDrive}
-                      className="w-full py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 text-[12.5px] font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
-                    >
-                      {importingDriveFiles ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <RotateCcw className="w-4 h-4" />
-                      )}
-                      {importingDriveFiles
-                        ? 'กำลังสแกนไฟล์ใน Google Drive...'
-                        : 'สแกนดึงไฟล์จาก Google Drive (Pinora Media) กลับมา'}
-                    </button>
-                  </div>
-                )}
 
                 {storageBreakdown.localMigratableItems.length > 0 && (
                   <div className="pt-2 border-t border-white/10 space-y-2">

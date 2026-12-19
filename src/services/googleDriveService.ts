@@ -261,16 +261,18 @@ export async function moveDriveFileToSubfolder(
   fileId: string,
   accessToken: string,
   userId: string,
-  targetSubfolderName: string,
+  targetSubfolderName?: string,
   existingTargetFolderId?: string
 ): Promise<string | null> {
   try {
-    const targetFolderId = await getOrCreatePinoraSubfolder(
-      accessToken,
-      userId,
-      targetSubfolderName,
-      existingTargetFolderId
-    );
+    const targetFolderId = targetSubfolderName
+      ? await getOrCreatePinoraSubfolder(
+          accessToken,
+          userId,
+          targetSubfolderName,
+          existingTargetFolderId
+        )
+      : await getOrCreatePinoraFolder(accessToken, userId);
     const metaRes = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=parents`,
       { headers: { Authorization: `Bearer ${accessToken}` } }
