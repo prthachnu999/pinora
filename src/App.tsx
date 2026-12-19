@@ -3352,13 +3352,14 @@ export default function App() {
   // BOARD CARD RENDERER
   // --------------------------------------------------------------------------
 
-  const renderBoardCard = (board: Board) => {
+  const renderBoardCard = (board: Board, index: number = 0) => {
     const progress = getBoardProgress(board);
     const imageItems = board.items.filter((it) => it.thumbnail).map((it) => it.thumbnail!);
     const previewCover = board.coverImage || imageItems[0];
     const isDraggingThis = draggingBoardId === board.id;
     const isDragTarget = dragOverBoardId === board.id && draggingBoardId !== board.id;
     const isSelected = boardSelectMode && selectedBoardIds.includes(board.id);
+    const isMenuOpen = openMenuBoardId === board.id;
 
     return (
       <div
@@ -3410,12 +3411,16 @@ export default function App() {
             : undefined
         }
         className={`group relative bg-[#111216]/90 backdrop-blur-md rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
+          isMenuOpen ? 'z-[35]' : ''
+        } ${
           isSelected
             ? 'border-white ring-2 ring-white/40 bg-white/[0.06]'
             : isDraggingThis
             ? 'opacity-45 scale-[0.98] border-white/30'
             : isDragTarget
             ? 'border-white ring-2 ring-white/45 scale-[1.02] shadow-[0_16px_40px_rgba(255,255,255,0.12)]'
+            : isMenuOpen
+            ? 'border-white/25'
             : 'border-white/10 hover:border-white/25 hover:shadow-[0_14px_34px_rgba(255,255,255,0.06)] hover:-translate-y-0.5'
         }`}
       >
@@ -3469,7 +3474,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="relative shrink-0">
+          <div className="shrink-0">
             <button
               type="button"
               aria-label="ตัวเลือกบอร์ด"
@@ -3484,7 +3489,9 @@ export default function App() {
             {openMenuBoardId === board.id && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-8 z-30 w-56 bg-[#121318]/95 backdrop-blur-xl rounded-xl shadow-2xl border border-white/15 py-1.5 text-[13px]"
+                className={`absolute top-11 sm:top-12 z-30 w-56 max-w-[calc(100vw-2rem)] max-h-[70vh] overflow-y-auto bg-[#121318]/95 backdrop-blur-xl rounded-xl shadow-2xl border border-white/15 py-1.5 text-[13px] ${
+                  index % 2 === 0 ? 'left-2 sm:left-auto sm:right-3' : 'right-2 sm:right-3'
+                }`}
               >
                 {!board.isTrashed && !board.isArchived ? (
                   <>
@@ -4013,7 +4020,7 @@ export default function App() {
 
       <div className="flex-1 min-w-0 flex flex-col">
         <header
-          className="sticky top-0 z-30 px-4 sm:px-6 lg:px-8 py-3.5 backdrop-blur-xl border-b border-white/[0.06] flex items-center justify-between gap-3 transition-colors duration-300"
+          className="sticky top-0 z-40 px-4 sm:px-6 lg:px-8 py-3.5 backdrop-blur-xl border-b border-white/[0.06] flex items-center justify-between gap-3 transition-colors duration-300"
           style={{ backgroundColor: 'var(--pinora-header)' }}
         >
           <div className="flex items-center gap-2.5 flex-1 max-w-xl relative">
@@ -4129,7 +4136,7 @@ export default function App() {
               </button>
 
               {themeMenuOpen && (
-                <div className="absolute right-0 top-12 w-64 bg-[#121318]/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 p-2.5 z-40">
+                <div className="absolute right-0 top-12 w-64 max-w-[calc(100vw-1.5rem)] bg-[#121318]/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 p-2.5 z-40">
                   <div className="px-2 py-1.5 mb-1 flex items-center justify-between">
                     <span className="font-semibold text-[13px] text-zinc-100">ธีมหน้าเว็บ</span>
                     <span className="text-[11px] text-zinc-500">บันทึกอัตโนมัติ</span>
@@ -4268,7 +4275,7 @@ export default function App() {
               </button>
 
               {profileMenuOpen && (
-                <div className="absolute right-0 top-12 w-60 bg-[#121318]/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 py-2 z-40 text-[13px]">
+                <div className="absolute right-0 top-12 w-60 max-w-[calc(100vw-1.5rem)] bg-[#121318]/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 py-2 z-40 text-[13px]">
                   <div className="px-3.5 py-2 border-b border-white/[0.08]">
                     <p className="font-semibold text-zinc-100 truncate">{displayAccountName}</p>
                     <p className="text-[11px] text-zinc-500 truncate">
@@ -4831,7 +4838,7 @@ export default function App() {
                 </div>
               )}
             <section className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start">
-              {visibleBoards.map((board) => renderBoardCard(board))}
+              {visibleBoards.map((board, idx) => renderBoardCard(board, idx))}
 
               {nav !== 'archive' && nav !== 'trash' && nav !== 'starred' && (
                 <div
@@ -7120,12 +7127,12 @@ export default function App() {
       })()}
 
       {/* Mobile Floating Action Button (Quick Upload / Save from anywhere) */}
-      {!selectedBoardId && !universalSaveOpen && !createBoardOpen && !viewerItem && (
+      {!selectedBoardId && !universalSaveOpen && !createBoardOpen && !viewerItem && !openMenuBoardId && !privateModalMode && (
         <button
           type="button"
           aria-label="อัปโหลดหรือบันทึกด่วน"
           onClick={() => openUniversalSave()}
-          className="sm:hidden fixed bottom-5 right-5 z-40 w-14 h-14 rounded-full bg-white text-zinc-950 shadow-[0_8px_28px_rgba(255,255,255,0.28)] flex items-center justify-center active:scale-95 transition-transform"
+          className="sm:hidden fixed bottom-5 right-5 z-30 w-14 h-14 rounded-full bg-white text-zinc-950 shadow-[0_8px_28px_rgba(255,255,255,0.28)] flex items-center justify-center active:scale-95 transition-transform"
         >
           <Plus className="w-7 h-7 stroke-[2.5]" />
         </button>
@@ -7432,7 +7439,7 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-2xl bg-white text-zinc-950 backdrop-blur-md text-[13px] font-medium shadow-xl flex items-center gap-2">
+        <div className="fixed bottom-5 right-5 z-[110] px-4 py-2.5 rounded-2xl bg-white text-zinc-950 backdrop-blur-md text-[13px] font-medium shadow-xl flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-zinc-900" />
           {toast}
         </div>
