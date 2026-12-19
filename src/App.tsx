@@ -80,6 +80,7 @@ import {
   clearDriveToken,
   fetchDriveQuota,
   getDriveToken,
+  getOrCreatePinoraSubfolder,
   listPinoraDriveFiles,
   LOOSE_DRIVE_FOLDER_NAME,
   moveDriveFileToSubfolder,
@@ -372,6 +373,7 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [storageModalOpen, setStorageModalOpen] = useState(false);
   const [importingDriveFiles, setImportingDriveFiles] = useState(false);
+  const [organizingDriveFolders, setOrganizingDriveFolders] = useState(false);
   const [migratingDrive, setMigratingDrive] = useState<{
     active: boolean;
     current: number;
@@ -1248,6 +1250,108 @@ export default function App() {
     }
   };
 
+  const handleOrganizeDriveFolders = async () => {
+    if (organizingDriveFolders) return;
+    if (!authUser?.id) {
+      setStorageModalOpen(false);
+      setAuthModalOpen(true);
+      return;
+    }
+    setOrganizingDriveFolders(true);
+    try {
+      const uidForDrive = authUser.id;
+      let token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+      if (!token) {
+        showToast('กรุณากดเชื่อมต่อ Google Drive ก่อนจัดระเบียบโฟลเดอร์');
+        setOrganizingDriveFolders(false);
+        return;
+      }
+
+      const activeBoards = state.boards.filter((b) => !b.isTrashed);
+      const boardFolderUpdates = new Map<string, string>();
+      let foldersSynced = 0;
+      let filesMoved = 0;
+
+      for (const board of activeBoards) {
+        try {
+          const folderId = await getOrCreatePinoraSubfolder(
+            token,
+            uidForDrive,
+            board.title,
+            board.driveFolderId
+          );
+          if (folderId) {
+            boardFolderUpdates.set(board.id, folderId);
+            foldersSynced += 1;
+            for (const item of board.items) {
+              if (!item.driveFileId) continue;
+              const moved = await moveDriveFileToSubfolder(
+                item.driveFileId,
+                token,
+                uidForDrive,
+                board.title,
+                folderId
+              );
+              if (moved) filesMoved += 1;
+            }
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+            const renewed = await refreshDriveTokenFromServer(uidForDrive);
+            if (!renewed) {
+              setDriveConnected(false);
+              showToast('สิทธิ์ Google Drive หมดอายุ กรุณากดเชื่อมต่อใหม่');
+              setOrganizingDriveFolders(false);
+              return;
+            }
+            token = renewed;
+          }
+        }
+      }
+
+      const looseDriveItems = (state.looseItems ?? []).filter((it) => !!it.driveFileId);
+      if (looseDriveItems.length > 0) {
+        const looseFolderId = await getOrCreatePinoraSubfolder(
+          token,
+          uidForDrive,
+          LOOSE_DRIVE_FOLDER_NAME
+        );
+        if (looseFolderId) {
+          foldersSynced += 1;
+          for (const item of looseDriveItems) {
+            if (!item.driveFileId) continue;
+            const moved = await moveDriveFileToSubfolder(
+              item.driveFileId,
+              token,
+              uidForDrive,
+              LOOSE_DRIVE_FOLDER_NAME,
+              looseFolderId
+            );
+            if (moved) filesMoved += 1;
+          }
+        }
+      }
+
+      if (boardFolderUpdates.size > 0) {
+        updateState((prev) => ({
+          ...prev,
+          boards: prev.boards.map((b) => {
+            const fid = boardFolderUpdates.get(b.id);
+            return fid && b.driveFolderId !== fid ? { ...b, driveFolderId: fid } : b;
+          }),
+        }));
+      }
+
+      showToast(
+        `จัดระเบียบ Google Drive เรียบร้อย (${foldersSynced} โฟลเดอร์, จัดวาง ${filesMoved} ไฟล์)`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'จัดระเบียบโฟลเดอร์ Google Drive ไม่สำเร็จ');
+    } finally {
+      setOrganizingDriveFolders(false);
+    }
+  };
+
   const handleMigrateLocalToDrive = async () => {
     if (migratingDrive?.active) return;
     if (!authUser) {
@@ -1786,6 +1890,28 @@ export default function App() {
         ...prev.notifications.slice(0, 19),
       ],
     }));
+
+    if (authUser?.id) {
+      const uidForDrive = authUser.id;
+      const createdBoardId = newBoard.id;
+      void (async () => {
+        try {
+          const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+          if (!token) return;
+          const folderId = await getOrCreatePinoraSubfolder(token, uidForDrive, title);
+          if (folderId) {
+            updateState((prev) => ({
+              ...prev,
+              boards: prev.boards.map((b) =>
+                b.id === createdBoardId && !b.driveFolderId ? { ...b, driveFolderId: folderId } : b
+              ),
+            }));
+          }
+        } catch {
+          // Ignore background Drive folder creation errors
+        }
+      })();
+    }
 
     setNewBoardTitle('');
     setNewBoardColor('');
@@ -5653,7 +5779,22 @@ export default function App() {
                 </div>
 
                 {authUser && (
-                  <div className="pt-2 border-t border-white/10">
+                  <div className="pt-2 border-t border-white/10 space-y-2">
+                    <button
+                      type="button"
+                      disabled={organizingDriveFolders}
+                      onClick={handleOrganizeDriveFolders}
+                      className="w-full py-2.5 px-4 rounded-xl bg-white text-black hover:bg-zinc-200 text-[12.5px] font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                    >
+                      {organizingDriveFolders ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <FolderPlus className="w-4 h-4" />
+                      )}
+                      {organizingDriveFolders
+                        ? 'กำลังจัดโฟลเดอร์ใน Google Drive...'
+                        : 'จัดระเบียบโฟลเดอร์ใน Drive ให้ตรงกับ Pinora'}
+                    </button>
                     <button
                       type="button"
                       disabled={importingDriveFiles}
