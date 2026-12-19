@@ -26,6 +26,7 @@ export interface SavedItem {
   driveFileId?: string;
   localMediaId?: string;
   localOnlyReason?: string;
+  privateOriginBoardId?: string;
   createdAt: string;
 }
 

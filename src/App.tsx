@@ -1343,9 +1343,25 @@ export default function App() {
       return { board, mb: boardMB, count: board.items.length };
     };
 
-    const byBoardList = state.boards.filter((b) => !b.isTrashed).map(collectBoardItems);
+    const byBoardList = state.boards
+      .filter((b) => !b.isTrashed && (!b.isPrivate || privateUnlocked))
+      .map(collectBoardItems);
     if (looseItems.length > 0) {
       byBoardList.push(collectBoardItems(looseVirtualBoard));
+    }
+    if (privateUnlocked && privateLooseItems.length > 0) {
+      byBoardList.push(
+        collectBoardItems({
+          id: PRIVATE_LOOSE_BOARD_ID,
+          title: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
+          iconKey: 'folder',
+          layout: 'cover-simple',
+          updatedAt: 'อัปเดตล่าสุด',
+          items: privateLooseItems,
+          checklist: [],
+          isPrivate: true,
+        })
+      );
     }
     const byBoard = byBoardList.sort((a, b) => b.mb - a.mb);
 
@@ -1361,7 +1377,7 @@ export default function App() {
       byBoard,
       largestFiles,
     };
-  }, [state.boards, looseItems, looseVirtualBoard]);
+  }, [state.boards, looseItems, looseVirtualBoard, privateUnlocked, privateLooseItems]);
 
   // Automatic background Google Drive sync:
   // 1) Mirror boards as subfolders inside "Pinora Media" (and keep loose Home items in "Pinora Media" root)
@@ -1437,6 +1453,9 @@ export default function App() {
         }
       }
       for (const it of snapshot.looseItems ?? []) {
+        if (it.driveFileId) existingDriveIds.add(it.driveFileId);
+      }
+      for (const it of snapshot.privateLooseItems ?? []) {
         if (it.driveFileId) existingDriveIds.add(it.driveFileId);
       }
       for (const t of snapshot.trashedItems ?? []) {
@@ -1655,6 +1674,10 @@ export default function App() {
           }),
         })),
         looseItems: (prev.looseItems ?? []).map((it) => {
+          const driveId = updatedMap.get(it.id);
+          return driveId ? { ...it, driveFileId: driveId, localOnlyReason: undefined } : it;
+        }),
+        privateLooseItems: (prev.privateLooseItems ?? []).map((it) => {
           const driveId = updatedMap.get(it.id);
           return driveId ? { ...it, driveFileId: driveId, localOnlyReason: undefined } : it;
         }),
@@ -2291,9 +2314,14 @@ export default function App() {
     showToast(`ย้าย ${itemsToTrash.length} รายการไปที่ถังขยะแล้ว`);
   };
 
-  const handleBulkMoveBoardItems = (sourceBoardId: string, itemIds: string[], targetBoardId: string) => {
+  const handleBulkMoveBoardItems = (
+    sourceBoardId: string,
+    itemIds: string[],
+    targetBoardId: string,
+    options?: { restoreOriginBoard?: boolean }
+  ) => {
     if (itemIds.length === 0) return;
-    if (sourceBoardId === targetBoardId) {
+    if (sourceBoardId === targetBoardId && !options?.restoreOriginBoard) {
       showToast('รายการเหล่านี้อยู่ในตำแหน่งนี้แล้ว');
       return;
     }
@@ -2309,16 +2337,55 @@ export default function App() {
     }
 
     const idSet = new Set(itemIds);
-    let itemsToMove: SavedItem[] = [];
+    const sourceBoardObj =
+      sourceBoardId === LOOSE_BOARD_ID || sourceBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? undefined
+        : state.boards.find((b) => b.id === sourceBoardId);
+    const targetBoardObj =
+      targetBoardId === LOOSE_BOARD_ID || targetBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? undefined
+        : state.boards.find((b) => b.id === targetBoardId);
+    let rawItemsToMove: SavedItem[] = [];
     if (sourceBoardId === LOOSE_BOARD_ID) {
-      itemsToMove = looseItems.filter((it) => idSet.has(it.id));
+      rawItemsToMove = looseItems.filter((it) => idSet.has(it.id));
     } else if (sourceBoardId === PRIVATE_LOOSE_BOARD_ID) {
-      itemsToMove = privateLooseItems.filter((it) => idSet.has(it.id));
+      rawItemsToMove = privateLooseItems.filter((it) => idSet.has(it.id));
     } else {
-      const srcBoard = state.boards.find((b) => b.id === sourceBoardId);
-      itemsToMove = srcBoard ? srcBoard.items.filter((it) => idSet.has(it.id)) : [];
+      rawItemsToMove = sourceBoardObj ? sourceBoardObj.items.filter((it) => idSet.has(it.id)) : [];
     }
-    if (itemsToMove.length === 0) return;
+    if (rawItemsToMove.length === 0) return;
+
+    const targetIsPrivate = targetBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(targetBoardObj?.isPrivate);
+    const sourceIsPublicBoard = Boolean(sourceBoardObj && !sourceBoardObj.isPrivate);
+    const shouldRestoreOrigin = Boolean(options?.restoreOriginBoard && !targetIsPrivate);
+
+    const destMap = new Map<string, SavedItem[]>();
+    const activePublicBoardIds = new Set(
+      state.boards.filter((b) => !b.isTrashed && !b.isPrivate).map((b) => b.id)
+    );
+
+    for (const it of rawItemsToMove) {
+      let itemDest = targetBoardId;
+      let nextOrigin = it.privateOriginBoardId;
+
+      if (targetIsPrivate) {
+        if (sourceIsPublicBoard) {
+          nextOrigin = sourceBoardId;
+        } else if (sourceBoardId === LOOSE_BOARD_ID) {
+          nextOrigin = undefined;
+        }
+      } else {
+        if (shouldRestoreOrigin && it.privateOriginBoardId && activePublicBoardIds.has(it.privateOriginBoardId)) {
+          itemDest = it.privateOriginBoardId;
+        }
+        nextOrigin = undefined;
+      }
+
+      const prepared: SavedItem = { ...it, privateOriginBoardId: nextOrigin };
+      const bucket = destMap.get(itemDest) ?? [];
+      bucket.push(prepared);
+      destMap.set(itemDest, bucket);
+    }
 
     updateState((prev) => {
       let nextLoose = prev.looseItems ?? [];
@@ -2337,22 +2404,24 @@ export default function App() {
         );
       }
 
-      if (targetBoardId === LOOSE_BOARD_ID) {
-        nextLoose = [...itemsToMove, ...nextLoose];
-      } else if (targetBoardId === PRIVATE_LOOSE_BOARD_ID) {
-        nextPrivateLoose = [...itemsToMove, ...nextPrivateLoose];
-      } else {
-        const firstThumb = itemsToMove.find((it) => it.thumbnail)?.thumbnail;
-        nextBoards = nextBoards.map((b) =>
-          b.id === targetBoardId
-            ? {
-                ...b,
-                updatedAt: 'อัปเดตเมื่อสักครู่',
-                items: [...itemsToMove, ...b.items],
-                coverImage: !b.coverImage && firstThumb ? firstThumb : b.coverImage,
-              }
-            : b
-        );
+      for (const [destId, movedGroup] of destMap.entries()) {
+        if (destId === LOOSE_BOARD_ID) {
+          nextLoose = [...movedGroup, ...nextLoose];
+        } else if (destId === PRIVATE_LOOSE_BOARD_ID) {
+          nextPrivateLoose = [...movedGroup, ...nextPrivateLoose];
+        } else {
+          const firstThumb = movedGroup.find((it) => it.thumbnail)?.thumbnail;
+          nextBoards = nextBoards.map((b) =>
+            b.id === destId
+              ? {
+                  ...b,
+                  updatedAt: 'อัปเดตเมื่อสักครู่',
+                  items: [...movedGroup, ...b.items],
+                  coverImage: !b.coverImage && firstThumb ? firstThumb : b.coverImage,
+                }
+              : b
+          );
+        }
       }
 
       return { ...prev, looseItems: nextLoose, privateLooseItems: nextPrivateLoose, boards: nextBoards };
@@ -2360,37 +2429,73 @@ export default function App() {
 
     if (authUser?.id) {
       const uidForDrive = authUser.id;
-      const destBoard =
-        targetBoardId === LOOSE_BOARD_ID || targetBoardId === PRIVATE_LOOSE_BOARD_ID
-          ? undefined
-          : state.boards.find((b) => b.id === targetBoardId);
-      const targetFolderName = destBoard ? destBoard.title : undefined;
-      const driveItems = itemsToMove.filter((it) => it.driveFileId);
-      if (driveItems.length > 0) {
+      const driveGroups: Array<{ destBoard?: Board; items: SavedItem[] }> = [];
+      for (const [destId, movedGroup] of destMap.entries()) {
+        const driveItems = movedGroup.filter((it) => it.driveFileId);
+        if (driveItems.length === 0) continue;
+        const destBoard =
+          destId === LOOSE_BOARD_ID || destId === PRIVATE_LOOSE_BOARD_ID
+            ? undefined
+            : state.boards.find((b) => b.id === destId);
+        driveGroups.push({ destBoard, items: driveItems });
+      }
+      if (driveGroups.length > 0) {
         void (async () => {
           const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
           if (!token) return;
-          let resolvedId = destBoard?.driveFolderId;
-          for (const it of driveItems) {
-            const movedId = await moveDriveFileToSubfolder(
-              it.driveFileId!,
-              token,
-              uidForDrive,
-              targetFolderName,
-              resolvedId
-            );
-            if (movedId && !resolvedId) resolvedId = movedId;
+          const newFolderUpdates = new Map<string, string>();
+          for (const group of driveGroups) {
+            const targetFolderName = group.destBoard ? group.destBoard.title : undefined;
+            let resolvedId = group.destBoard?.driveFolderId;
+            for (const it of group.items) {
+              const movedId = await moveDriveFileToSubfolder(
+                it.driveFileId!,
+                token,
+                uidForDrive,
+                targetFolderName,
+                resolvedId
+              );
+              if (movedId && !resolvedId) resolvedId = movedId;
+            }
+            if (resolvedId && group.destBoard && !group.destBoard.driveFolderId) {
+              newFolderUpdates.set(group.destBoard.id, resolvedId);
+            }
           }
-          if (resolvedId && destBoard && !destBoard.driveFolderId) {
+          if (newFolderUpdates.size > 0) {
             updateState((prev) => ({
               ...prev,
-              boards: prev.boards.map((b) =>
-                b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedId } : b
-              ),
+              boards: prev.boards.map((b) => {
+                const fid = newFolderUpdates.get(b.id);
+                return fid && !b.driveFolderId ? { ...b, driveFolderId: fid } : b;
+              }),
             }));
           }
         })();
       }
+    }
+
+    setSelectMode(false);
+    setSelectedItemIds([]);
+    setLooseSelectMode(false);
+    setSelectedLooseItemIds([]);
+
+    if (shouldRestoreOrigin) {
+      const restoredBoardIds = Array.from(destMap.keys()).filter((id) => id !== LOOSE_BOARD_ID);
+      const looseCount = destMap.get(LOOSE_BOARD_ID)?.length ?? 0;
+      const restoredCount = rawItemsToMove.length - looseCount;
+      if (restoredCount > 0 && looseCount === 0 && restoredBoardIds.length === 1) {
+        const bTitle = state.boards.find((b) => b.id === restoredBoardIds[0])?.title || 'บอร์ดเดิม';
+        showToast(`นำ ${rawItemsToMove.length} รายการออกจากพื้นที่ส่วนตัว กลับเข้าบอร์ด "${bTitle}" แล้ว`);
+      } else if (restoredCount > 0 && looseCount === 0) {
+        showToast(`นำ ${rawItemsToMove.length} รายการออกจากพื้นที่ส่วนตัว กลับเข้าบอร์ดเดิมแล้ว`);
+      } else if (restoredCount > 0 && looseCount > 0) {
+        showToast(
+          `นำ ${rawItemsToMove.length} รายการออกจากพื้นที่ส่วนตัวแล้ว (กลับบอร์ดเดิม ${restoredCount}, หน้าหลัก ${looseCount})`
+        );
+      } else {
+        showToast(`นำ ${rawItemsToMove.length} รายการออกจากพื้นที่ส่วนตัว ไปที่ "หน้าหลัก (นอกบอร์ด)" แล้ว`);
+      }
+      return;
     }
 
     const destLabel =
@@ -2399,11 +2504,7 @@ export default function App() {
         : targetBoardId === PRIVATE_LOOSE_BOARD_ID
         ? 'พื้นที่ส่วนตัว (นอกบอร์ด)'
         : state.boards.find((b) => b.id === targetBoardId)?.title || 'บอร์ดปลายทาง';
-    setSelectMode(false);
-    setSelectedItemIds([]);
-    setLooseSelectMode(false);
-    setSelectedLooseItemIds([]);
-    showToast(`ย้าย ${itemsToMove.length} รายการไปที่ "${destLabel}" แล้ว`);
+    showToast(`ย้าย ${rawItemsToMove.length} รายการไปที่ "${destLabel}" แล้ว`);
   };
 
   const permanentlyDeleteTrashedItem = (itemId: string) => {
@@ -2550,6 +2651,16 @@ export default function App() {
       ...pendingPrivateBoardIds,
     ]);
     const pendingItems = pendingPrivateItemMove;
+    const pendingDriveIdsToRoot: string[] = [];
+    if (pendingItems && pendingItems.itemIds.length > 0 && pendingItems.sourceBoardId !== LOOSE_BOARD_ID) {
+      const itemSet = new Set(pendingItems.itemIds);
+      const srcBoard = state.boards.find((b) => b.id === pendingItems.sourceBoardId);
+      if (srcBoard) {
+        for (const it of srcBoard.items) {
+          if (itemSet.has(it.id) && it.driveFileId) pendingDriveIdsToRoot.push(it.driveFileId);
+        }
+      }
+    }
     updateState((prev) => {
       let nextBoards =
         idsToMove.size > 0
@@ -2562,12 +2673,16 @@ export default function App() {
         const itemSet = new Set(pendingItems.itemIds);
         let moved: SavedItem[] = [];
         if (pendingItems.sourceBoardId === LOOSE_BOARD_ID) {
-          moved = nextLoose.filter((it) => itemSet.has(it.id));
+          moved = nextLoose
+            .filter((it) => itemSet.has(it.id))
+            .map((it) => ({ ...it, privateOriginBoardId: undefined }));
           nextLoose = nextLoose.filter((it) => !itemSet.has(it.id));
         } else {
           const src = nextBoards.find((b) => b.id === pendingItems.sourceBoardId);
           if (src) {
-            moved = src.items.filter((it) => itemSet.has(it.id));
+            moved = src.items
+              .filter((it) => itemSet.has(it.id))
+              .map((it) => ({ ...it, privateOriginBoardId: !src.isPrivate ? src.id : it.privateOriginBoardId }));
             nextBoards = nextBoards.map((b) =>
               b.id === src.id
                 ? { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: b.items.filter((it) => !itemSet.has(it.id)) }
@@ -2589,6 +2704,16 @@ export default function App() {
         privateLooseItems: nextPrivateLoose,
       };
     });
+    if (authUser?.id && pendingDriveIdsToRoot.length > 0) {
+      const uidForDrive = authUser.id;
+      void (async () => {
+        const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+        if (!token) return;
+        for (const fid of pendingDriveIdsToRoot) {
+          await moveDriveFileToSubfolder(fid, token, uidForDrive, undefined);
+        }
+      })();
+    }
     privateLastActiveRef.current = Date.now();
     setPrivateUnlocked(true);
     setBoardSelectMode(false);
@@ -2824,12 +2949,32 @@ export default function App() {
     if (!editingItem) return;
     const { boardId: fromBoardId, item } = editingItem;
     const toBoardId = editItemTargetBoardId || fromBoardId;
+    const fromBoardObj =
+      fromBoardId === LOOSE_BOARD_ID || fromBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? undefined
+        : state.boards.find((b) => b.id === fromBoardId);
+    const toBoardObj =
+      toBoardId === LOOSE_BOARD_ID || toBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? undefined
+        : state.boards.find((b) => b.id === toBoardId);
+    const movingToPrivate = toBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(toBoardObj?.isPrivate);
+    const nextPrivateOrigin =
+      fromBoardId === toBoardId
+        ? item.privateOriginBoardId
+        : movingToPrivate
+        ? fromBoardObj && !fromBoardObj.isPrivate
+          ? fromBoardId
+          : fromBoardId === LOOSE_BOARD_ID
+          ? undefined
+          : item.privateOriginBoardId
+        : undefined;
     const updatedItem: SavedItem = {
       ...item,
       title: editItemTitle.trim() || item.title,
       tags: parseTags(editItemTags),
       url: item.type === 'link' || item.type === 'video' ? editItemUrlOrContent.trim() || item.url : item.url,
       content: item.type === 'note' ? editItemUrlOrContent : item.content,
+      privateOriginBoardId: nextPrivateOrigin,
     };
 
     updateState((prev) => {
@@ -4020,7 +4165,9 @@ export default function App() {
             id: 'trash' as NavSection,
             label: 'ถังขยะ',
             icon: Trash2,
-            count: state.boards.filter((b) => b.isTrashed).length + (state.trashedItems?.length ?? 0),
+            count:
+              state.boards.filter((b) => b.isTrashed && (!b.isPrivate || privateUnlocked)).length +
+              visibleTrashedItems.length,
           },
         ].map((item) => {
           const Icon = item.icon;
@@ -4806,12 +4953,12 @@ export default function App() {
                 )}
                 {nav === 'trash' &&
                   quickFilter === 'all' &&
-                  (visibleBoards.length > 0 || (state.trashedItems?.length ?? 0) > 0) && (
+                  (visibleBoards.length > 0 || visibleTrashedItems.length > 0) && (
                     <button
                       type="button"
                       onClick={() => {
                         const totalBoards = visibleBoards.length;
-                        const totalItems = state.trashedItems?.length ?? 0;
+                        const totalItems = visibleTrashedItems.length;
                         setConfirmDelete({
                           title: 'ยืนยันล้างถังขยะทั้งหมด?',
                           description: `บอร์ด ${totalBoards} รายการ และไฟล์/รายการ ${totalItems} รายการในถังขยะจะถูกลบถาวร รวมถึงไฟล์ต้นฉบับใน Google Drive / คลาวด์ด้วย (ไม่สามารถกู้คืนได้)`,
@@ -5085,7 +5232,7 @@ export default function App() {
               )}
 
               {visibleBoards.length === 0 &&
-                ((nav === 'trash' && (state.trashedItems?.length ?? 0) === 0) ||
+                ((nav === 'trash' && visibleTrashedItems.length === 0) ||
                   nav === 'starred' ||
                   nav === 'archive' ||
                   nav === 'shared' ||
@@ -5215,7 +5362,8 @@ export default function App() {
                           handleBulkMoveBoardItems(
                             isPrivateLooseView ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID,
                             selectedLooseItemIds,
-                            isPrivateLooseView ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID
+                            isPrivateLooseView ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID,
+                            { restoreOriginBoard: isPrivateLooseView }
                           )
                         }
                         className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
@@ -5829,7 +5977,8 @@ export default function App() {
                               handleBulkMoveBoardItems(
                                 selectedBoard.id,
                                 selectedItemIds,
-                                selectedBoard.isPrivate ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID
+                                selectedBoard.isPrivate ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID,
+                                { restoreOriginBoard: Boolean(selectedBoard.isPrivate) }
                               )
                             }
                             className="px-2.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
