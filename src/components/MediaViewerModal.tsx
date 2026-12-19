@@ -53,6 +53,11 @@ export function MediaViewerModal({
   const [mediaUrl, setMediaUrl] = useState<string | null>(null);
   const [driveFallbackUrl, setDriveFallbackUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<{
+    pct: number;
+    loadedMB: number;
+    totalMB: number;
+  } | null>(null);
   const [videoError, setVideoError] = useState(false);
   const [ambientEnabled, setAmbientEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem(AMBIENT_STORAGE_KEY);
@@ -130,6 +135,7 @@ export function MediaViewerModal({
     setVideoError(false);
     setAmbientCanvasActive(false);
     setDriveFallbackUrl(null);
+    setDownloadProgress(null);
 
     if (previewFile) {
       const objUrl = URL.createObjectURL(previewFile);
@@ -142,9 +148,17 @@ export function MediaViewerModal({
 
     let revokeFn: (() => void) | undefined;
     let cancelled = false;
+    const controller = new AbortController();
 
     setLoading(true);
-    resolvePlayableMediaUrl(item, userId).then(({ url, revoke, driveFallbackUrl: fb }) => {
+    resolvePlayableMediaUrl(item, userId, {
+      signal: controller.signal,
+      onProgress: (pct, loadedMB, totalMB) => {
+        if (!cancelled) {
+          setDownloadProgress({ pct, loadedMB, totalMB });
+        }
+      },
+    }).then(({ url, revoke, driveFallbackUrl: fb }) => {
       if (cancelled) {
         revoke?.();
         return;
@@ -152,11 +166,13 @@ export function MediaViewerModal({
       revokeFn = revoke;
       setMediaUrl(url);
       setDriveFallbackUrl(fb ?? null);
+      setDownloadProgress(null);
       setLoading(false);
     });
 
     return () => {
       cancelled = true;
+      controller.abort();
       revokeFn?.();
     };
     // Depend on stable itemId, userId & previewFile so unrelated parent re-renders NEVER interrupt video playback!
@@ -556,9 +572,43 @@ export function MediaViewerModal({
         )}
 
         {loading ? (
-          <div className="relative z-10 flex flex-col items-center gap-3 text-zinc-300">
+          <div className="relative z-10 flex flex-col items-center gap-3.5 text-zinc-300 max-w-sm w-full px-6 text-center">
             <Loader2 className="w-8 h-8 animate-spin text-white" />
-            <p className="text-sm">กำลังโหลดไฟล์...</p>
+            {downloadProgress ? (
+              <div className="w-full space-y-2">
+                <div className="flex items-center justify-between text-[12.5px] text-zinc-200 font-medium tabular-nums">
+                  <span>กำลังโหลดจาก Google Drive...</span>
+                  <span>{downloadProgress.pct}%</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-white transition-all duration-150"
+                    style={{ width: `${Math.max(3, downloadProgress.pct)}%` }}
+                  />
+                </div>
+                <p className="text-[11.5px] text-zinc-400 tabular-nums">
+                  {downloadProgress.loadedMB} / {downloadProgress.totalMB} MB • โหลดครั้งแรกครั้งเดียว รอบหน้าเปิดได้ทันที
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm">
+                {item.driveFileId && item.fileSizeMB
+                  ? `กำลังเชื่อมต่อ Google Drive (${item.fileSizeMB.toFixed(1)} MB)...`
+                  : 'กำลังโหลดไฟล์...'}
+              </p>
+            )}
+            {item.driveFileId && (
+              <a
+                href={`https://drive.google.com/file/d/${item.driveFileId}/view`}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                className="mt-1 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 text-[12.5px] font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                เปิดเล่นผ่าน Google Drive ทันที
+              </a>
+            )}
           </div>
         ) : item.type === 'image' && mediaUrl ? (
           <>

@@ -3,6 +3,7 @@ import {
   deleteDriveFile,
   fetchDriveFileBlob,
   getDriveToken,
+  refreshDriveTokenFromServer,
   uploadFileToGoogleDrive,
 } from './googleDriveService';
 import type { ItemType, SavedItem } from '../types/pinora';
@@ -345,26 +346,68 @@ export async function uploadMediaFile(
 
 export async function resolvePlayableMediaUrl(
   item: SavedItem,
-  userId?: string | null
+  userId?: string | null,
+  options?: {
+    onProgress?: (pct: number, loadedMB: number, totalMB: number) => void;
+    signal?: AbortSignal;
+  }
 ): Promise<{ url: string | null; revoke?: () => void; driveFallbackUrl?: string }> {
-  // 1. Try local IndexedDB blob first (zero latency, works offline)
-  if (item.localMediaId) {
-    const blob = await getLocalBlob(item.localMediaId);
+  const driveCacheKey = item.driveFileId ? `drive_${item.driveFileId}` : undefined;
+  const primaryCacheKey = item.localMediaId || driveCacheKey;
+
+  // 1. Try local IndexedDB blob first (zero latency, works offline!)
+  if (primaryCacheKey) {
+    const blob = await getLocalBlob(primaryCacheKey);
     if (blob) {
       const objectUrl = URL.createObjectURL(blob);
+      return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
+    }
+  }
+  if (driveCacheKey && driveCacheKey !== primaryCacheKey) {
+    const cachedDriveBlob = await getLocalBlob(driveCacheKey);
+    if (cachedDriveBlob) {
+      const objectUrl = URL.createObjectURL(cachedDriveBlob);
       return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
     }
   }
 
   // 2. Try Google Drive (cross-device sync for ANY size including 200 MB+ videos!)
   if (item.driveFileId) {
-    const driveToken = getDriveToken(userId);
-    if (driveToken) {
-      const blob = await fetchDriveFileBlob(item.driveFileId, driveToken);
-      if (blob) {
-        // Cache locally so next time it opens in 0ms!
-        if (item.localMediaId) {
-          void saveLocalBlob(item.localMediaId, blob);
+    const expectedBytes = item.fileSizeMB ? Math.round(item.fileSizeMB * 1024 * 1024) : undefined;
+    let driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+    if (driveToken && !options?.signal?.aborted) {
+      let blob: Blob | null = null;
+      try {
+        blob = await fetchDriveFileBlob(
+          item.driveFileId,
+          driveToken,
+          options?.onProgress,
+          options?.signal,
+          expectedBytes
+        );
+      } catch (err) {
+        if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED' && !options?.signal?.aborted) {
+          const renewed = await refreshDriveTokenFromServer(userId);
+          if (renewed) {
+            driveToken = renewed;
+            try {
+              blob = await fetchDriveFileBlob(
+                item.driveFileId,
+                driveToken,
+                options?.onProgress,
+                options?.signal,
+                expectedBytes
+              );
+            } catch {
+              blob = null;
+            }
+          }
+        }
+      }
+      if (blob && !options?.signal?.aborted) {
+        // Cache locally so next time this file opens in 0ms!
+        if (primaryCacheKey) {
+          void saveLocalBlob(primaryCacheKey, blob);
         }
         const objectUrl = URL.createObjectURL(blob);
         return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
@@ -401,6 +444,7 @@ export async function removeMediaAssets(item: SavedItem, userId?: string | null)
     await deleteLocalBlob(item.localMediaId);
   }
   if (item.driveFileId) {
+    await deleteLocalBlob(`drive_${item.driveFileId}`);
     const driveToken = getDriveToken(userId);
     if (driveToken) {
       await deleteDriveFile(item.driveFileId, driveToken);

@@ -446,22 +446,62 @@ export async function uploadFileToGoogleDrive(
 
 export async function fetchDriveFileBlob(
   fileId: string,
-  accessToken: string
+  accessToken: string,
+  onProgress?: (pct: number, loadedMB: number, totalMB: number) => void,
+  signal?: AbortSignal,
+  expectedSizeBytes?: number
 ): Promise<Blob | null> {
   try {
     const res = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },
+        signal,
       }
     );
     if (res.status === 401 || res.status === 403) {
       clearDriveToken();
-      return null;
+      throw new Error('DRIVE_AUTH_EXPIRED');
     }
     if (!res.ok) return null;
-    return await res.blob();
-  } catch {
+
+    const headerLen = Number(res.headers.get('content-length') || 0);
+    const totalBytes = headerLen > 0 ? headerLen : expectedSizeBytes || 0;
+    const contentType = res.headers.get('content-type') || 'application/octet-stream';
+
+    if (!res.body || !onProgress) {
+      return await res.blob();
+    }
+
+    const reader = res.body.getReader();
+    const chunks: BlobPart[] = [];
+    let received = 0;
+    let lastReport = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        const now = performance.now();
+        if (now - lastReport >= 120) {
+          lastReport = now;
+          const loadedMB = +(received / (1024 * 1024)).toFixed(1);
+          const totalMB = +(Math.max(totalBytes, received) / (1024 * 1024)).toFixed(1);
+          const pct = totalBytes > 0 ? Math.min(99, Math.round((received / totalBytes) * 100)) : 0;
+          onProgress(pct, loadedMB, totalMB);
+        }
+      }
+    }
+
+    const finalMB = +(received / (1024 * 1024)).toFixed(1);
+    onProgress(100, finalMB, finalMB);
+    return new Blob(chunks, { type: contentType });
+  } catch (err) {
+    if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+      throw err;
+    }
     return null;
   }
 }
