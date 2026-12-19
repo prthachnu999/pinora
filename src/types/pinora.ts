@@ -1,0 +1,80 @@
+export type ItemType = 'image' | 'video' | 'file' | 'link' | 'note';
+export type BoardLayout = 'cover-simple' | 'hero-overlay' | 'collage-2x2' | 'video-feature' | 'checklist-split';
+export type NavSection = 'home' | 'boards' | 'starred' | 'shared' | 'archive' | 'trash';
+export type QuickFilterType = 'all' | 'image' | 'video' | 'file' | 'link' | 'task';
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface SavedItem {
+  id: string;
+  type: ItemType;
+  title: string;
+  subtitle?: string;
+  url?: string;
+  content?: string;
+  thumbnail?: string;
+  tags?: string[];
+  fileSizeMB?: number;
+  duration?: string;
+  mimeType?: string;
+  fileName?: string;
+  storagePath?: string;
+  driveFileId?: string;
+  localMediaId?: string;
+  localOnlyReason?: string;
+  createdAt: string;
+}
+
+export interface Board {
+  id: string;
+  title: string;
+  iconKey: 'gamepad' | 'plane' | 'grad' | 'briefcase' | 'bulb' | 'film' | 'heart' | 'folder';
+  layout: BoardLayout;
+  updatedAt: string;
+  coverImage?: string;
+  items: SavedItem[];
+  checklist: ChecklistItem[];
+  isPinned?: boolean;
+  isStarred?: boolean;
+  isArchived?: boolean;
+  isTrashed?: boolean;
+  trashedAtMs?: number;
+  isShared?: boolean;
+}
+
+export interface UserProfile {
+  displayName: string;
+  avatarUrl?: string;
+}
+
+export interface PinoraNotification {
+  id: string;
+  text: string;
+  time: string;
+  read: boolean;
+}
+
+export interface TrashedItem {
+  item: SavedItem;
+  sourceBoardId: string;
+  sourceBoardTitle: string;
+  trashedAt: string;
+  trashedAtMs?: number;
+}
+
+export interface PinoraState {
+  version: number;
+  profile: UserProfile;
+  boards: Board[];
+  looseItems?: SavedItem[];
+  trashedItems?: TrashedItem[];
+  trashRetentionDays?: number;
+  maxStorageMB: number;
+  driveCapMB?: number;
+  notifications: PinoraNotification[];
+  updatedAt: number;
+}

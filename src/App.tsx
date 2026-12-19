@@ -1,0 +1,5303 @@
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import type { User } from '@supabase/supabase-js';
+import {
+  Search,
+  Plus,
+  Home,
+  LayoutGrid,
+  Users,
+  Archive,
+  Trash2,
+  CheckCircle2,
+  Image as ImageIcon,
+  Video,
+  FileText,
+  Link2,
+  CheckSquare,
+  Bell,
+  ChevronDown,
+  MoreHorizontal,
+  Pin,
+  Star,
+  Play,
+  ChevronRight,
+  Bookmark,
+  Layers,
+  Check,
+  X,
+  Upload,
+  ExternalLink,
+  Copy,
+  RotateCcw,
+  Menu,
+  Sparkles,
+  Download,
+  FileUp,
+  Cloud,
+  CloudOff,
+  Clock,
+  StickyNote,
+  Gamepad2,
+  Plane,
+  GraduationCap,
+  Briefcase,
+  Lightbulb,
+  Film,
+  Heart,
+  FolderPlus,
+  LogOut,
+  User as UserIcon,
+  Pencil,
+  RefreshCw,
+  Loader2,
+  Maximize2,
+  GripVertical,
+  Palette,
+} from 'lucide-react';
+import { supabase, isCloudConfigured } from './lib/supabase';
+import {
+  loadLocalState,
+  saveLocalState,
+  pullCloudState,
+  pushCloudState,
+} from './services/storageService';
+import {
+  classifyFile,
+  clearAllLocalBlobs,
+  generateImageThumbnail,
+  generateVideoPoster,
+  getLocalBlob,
+  getYouTubeThumbnail,
+  removeMediaAssets,
+  uploadMediaFile,
+} from './services/mediaService';
+import {
+  clearDriveRefreshToken,
+  clearDriveToken,
+  fetchDriveQuota,
+  getDriveToken,
+  refreshDriveTokenFromServer,
+  saveDriveRefreshToken,
+  saveDriveToken,
+  uploadFileToGoogleDrive,
+  type DriveQuotaInfo,
+} from './services/googleDriveService';
+import { downloadItemsBundle } from './services/zipService';
+import { MediaViewerModal } from './components/MediaViewerModal';
+import { CustomSelect, type CustomSelectOption } from './components/CustomSelect';
+import type {
+  Board,
+  BoardLayout,
+  ChecklistItem,
+  ItemType,
+  NavSection,
+  PinoraState,
+  QuickFilterType,
+  SavedItem,
+  TrashedItem,
+} from './types/pinora';
+
+const LOOSE_BOARD_ID = '__loose__';
+
+const TRASH_RETENTION_OPTIONS: CustomSelectOption[] = [
+  { value: '7', label: 'ลบอัตโนมัติ 7 วัน' },
+  { value: '15', label: 'ลบอัตโนมัติ 15 วัน' },
+  { value: '30', label: 'ลบอัตโนมัติ 30 วัน', sublabel: 'ค่าเริ่มต้น' },
+  { value: '60', label: 'ลบอัตโนมัติ 60 วัน' },
+  { value: '0', label: 'ไม่ลบอัตโนมัติ', sublabel: 'เก็บไว้จนกว่าจะลบเอง' },
+];
+
+function getTrashRemainingLabel(trashedAtMs?: number, retentionDays: number = 30): string {
+  if (retentionDays <= 0) return 'ไม่ลบอัตโนมัติ';
+  const baseMs = trashedAtMs ?? Date.now();
+  const expireMs = baseMs + retentionDays * 24 * 60 * 60 * 1000;
+  const daysLeft = Math.ceil((expireMs - Date.now()) / (24 * 60 * 60 * 1000));
+  if (daysLeft <= 0) return 'จะลบอัตโนมัติวันนี้';
+  return `ลบอัตโนมัติในอีก ${daysLeft} วัน`;
+}
+
+const BOARD_ICON_OPTIONS: CustomSelectOption[] = [
+  { value: 'folder', label: 'ทั่วไป' },
+  { value: 'briefcase', label: 'โปรเจกต์งาน' },
+  { value: 'grad', label: 'เรียนและพัฒนาตัวเอง' },
+  { value: 'plane', label: 'ท่องเที่ยว' },
+  { value: 'bulb', label: 'ไอเดีย' },
+  { value: 'gamepad', label: 'พัฒนาเกม' },
+  { value: 'film', label: 'คลังสื่อ' },
+  { value: 'heart', label: 'ชีวิตส่วนตัว' },
+];
+
+const BOARD_LAYOUT_OPTIONS: CustomSelectOption[] = [
+  { value: 'cover-simple', label: 'ภาพปก + รายการที่ต้องทำ' },
+  { value: 'collage-2x2', label: 'รวมภาพคอลลาจ 2x2' },
+  { value: 'video-feature', label: 'การ์ดวิดีโอเด่น' },
+];
+
+const DRIVE_CAP_OPTIONS: CustomSelectOption[] = [
+  { value: '0', label: 'ไม่จำกัด (ตามพื้นที่จริงของ Google Drive)', sublabel: 'แนะนำ' },
+  { value: '5120', label: 'จำกัด 5 GB', sublabel: 'กันพื้นที่ไว้รับอีเมล/รูป' },
+  { value: '10240', label: 'จำกัด 10 GB', sublabel: 'เหมาะกับบัญชีฟรี 15 GB' },
+  { value: '15360', label: 'จำกัด 15 GB' },
+  { value: '51200', label: 'จำกัด 50 GB' },
+  { value: '102400', label: 'จำกัด 100 GB' },
+  { value: '1048576', label: 'จำกัด 1 TB' },
+];
+
+type ThemeId = 'obsidian' | 'midnight' | 'emerald' | 'violet' | 'light';
+
+const THEME_STORAGE_KEY = 'pinora_theme_v1';
+
+const THEME_OPTIONS: {
+  id: ThemeId;
+  label: string;
+  subtitle: string;
+  swatchBg: string;
+  swatchAccent: string;
+}[] = [
+  {
+    id: 'obsidian',
+    label: 'ออบซิเดียน',
+    subtitle: 'ดำ-ขาว มินิมอล (ค่าเริ่มต้น)',
+    swatchBg: '#07080A',
+    swatchAccent: '#E4E4E7',
+  },
+  {
+    id: 'midnight',
+    label: 'มิดไนท์บลู',
+    subtitle: 'น้ำเงินเข้ม สบายตา',
+    swatchBg: '#060B17',
+    swatchAccent: '#38BDF8',
+  },
+  {
+    id: 'emerald',
+    label: 'เอเมอรัลด์ดาร์ก',
+    subtitle: 'เขียวมรกต โฟกัสลึก',
+    swatchBg: '#050E0B',
+    swatchAccent: '#10B981',
+  },
+  {
+    id: 'violet',
+    label: 'ไวโอเลตดาร์ก',
+    subtitle: 'ม่วงอวกาศ ครีเอทีฟ',
+    swatchBg: '#0B0714',
+    swatchAccent: '#A855F7',
+  },
+  {
+    id: 'light',
+    label: 'สว่างมินิมอล',
+    subtitle: 'โหมดสว่าง อ่านชัดกลางวัน',
+    swatchBg: '#F3F5F8',
+    swatchAccent: '#18181B',
+  },
+];
+
+// ============================================================================
+// GOOGLE BRAND ICON & HELPERS
+// ============================================================================
+
+function GoogleIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.79-.07-1.54-.19-2.27h-11.3v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"
+      />
+      <path
+        fill="#34A853"
+        d="M12.255 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96h-3.98v3.09C3.515 21.3 7.565 24 12.255 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.525 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62h-3.98a11.86 11.86 0 0 0 0 10.76l3.98-3.09z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12.255 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C18.205 1.19 15.495 0 12.255 0c-4.69 0-8.74 2.7-10.71 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </svg>
+  );
+}
+
+function renderBoardIcon(iconKey: Board['iconKey']) {
+  switch (iconKey) {
+    case 'gamepad':
+      return <Gamepad2 className="w-4 h-4 text-zinc-200" />;
+    case 'plane':
+      return <Plane className="w-4 h-4 text-sky-500" />;
+    case 'grad':
+      return <GraduationCap className="w-4 h-4 text-zinc-200" />;
+    case 'briefcase':
+      return <Briefcase className="w-4 h-4 text-amber-600" />;
+    case 'bulb':
+      return <Lightbulb className="w-4 h-4 text-amber-500" />;
+    case 'film':
+      return <Film className="w-4 h-4 text-zinc-200" />;
+    case 'heart':
+      return <Heart className="w-4 h-4 text-rose-500 fill-rose-500" />;
+    default:
+      return <FolderPlus className="w-4 h-4 text-zinc-200" />;
+  }
+}
+
+function getBoardGradient(iconKey: Board['iconKey']): string {
+  switch (iconKey) {
+    case 'gamepad':
+      return 'from-zinc-900 via-zinc-800 to-slate-700';
+    case 'plane':
+      return 'from-slate-900 via-zinc-800 to-slate-600';
+    case 'grad':
+      return 'from-neutral-900 via-zinc-800 to-neutral-600';
+    case 'briefcase':
+      return 'from-zinc-950 via-slate-800 to-zinc-700';
+    case 'bulb':
+      return 'from-zinc-900 via-neutral-700 to-zinc-600';
+    case 'film':
+      return 'from-black via-zinc-800 to-slate-700';
+    case 'heart':
+      return 'from-zinc-900 via-zinc-800 to-neutral-700';
+    default:
+      return 'from-zinc-950 via-zinc-800 to-slate-700';
+  }
+}
+
+function getBoardProgress(board: Board): number {
+  if (!board.checklist.length) return 0;
+  const doneCount = board.checklist.filter((c) => c.done).length;
+  return Math.round((doneCount / board.checklist.length) * 100);
+}
+
+function detectItemTypeFromInput(input: string): ItemType {
+  const trimmed = input.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (/(youtube\.com|youtu\.be|vimeo\.com|\.mp4|\.webm)/i.test(trimmed)) return 'video';
+    if (/\.(png|jpe?g|gif|webp|svg)(\?.*)?$/i.test(trimmed)) return 'image';
+    if (/\.(pdf|zip|docx?|xlsx?|pptx?|csv|rar)(\?.*)?$/i.test(trimmed)) return 'file';
+    return 'link';
+  }
+  return 'note';
+}
+
+function uid(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function formatStorageMB(mb: number): string {
+  if (mb <= 0) return '0 MB';
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  const gb = mb / 1024;
+  if (gb >= 1024) {
+    const tb = gb / 1024;
+    return `${Number.isInteger(tb) ? tb : tb.toFixed(2).replace(/\.?0+$/, '')} TB`;
+  }
+  return `${Number.isInteger(gb) ? gb : gb.toFixed(2).replace(/\.?0+$/, '')} GB`;
+}
+
+// ============================================================================
+// MAIN APPLICATION
+// ============================================================================
+
+export default function App() {
+  const [state, setState] = useState<PinoraState>(() => loadLocalState());
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [syncStatus, setSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>('local');
+  const [driveConnected, setDriveConnected] = useState(false);
+  const [driveQuota, setDriveQuota] = useState<DriveQuotaInfo | null>(null);
+
+  const [nav, setNav] = useState<NavSection>('home');
+  const [quickFilter, setQuickFilter] = useState<QuickFilterType>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Modals & Popovers
+  const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
+  const [showBoardChecklist, setShowBoardChecklist] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [bulkDownload, setBulkDownload] = useState<{
+    current: number;
+    total: number;
+    label: string;
+  } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    variant?: 'danger' | 'primary';
+    onConfirm: () => void;
+  } | null>(null);
+  const [createBoardOpen, setCreateBoardOpen] = useState(false);
+
+  useEffect(() => {
+    setShowBoardChecklist(false);
+    setSelectMode(false);
+    setSelectedItemIds([]);
+  }, [selectedBoardId]);
+  const [universalSaveOpen, setUniversalSaveOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [storageModalOpen, setStorageModalOpen] = useState(false);
+  const [migratingDrive, setMigratingDrive] = useState<{
+    active: boolean;
+    current: number;
+    total: number;
+    percent: number;
+    label: string;
+  } | null>(null);
+  const [profileEditOpen, setProfileEditOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
+  const [theme, setTheme] = useState<ThemeId>(() => {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemeId | null;
+    return saved && ['obsidian', 'midnight', 'emerald', 'violet', 'light'].includes(saved)
+      ? saved
+      : 'obsidian';
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+  }, [theme]);
+
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const [draggingBoardId, setDraggingBoardId] = useState<string | null>(null);
+  const [dragOverBoardId, setDragOverBoardId] = useState<string | null>(null);
+  const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
+  const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [editProfileName, setEditProfileName] = useState(state.profile.displayName);
+
+  const [viewerItem, setViewerItem] = useState<SavedItem | null>(null);
+  const [viewerPreviewFile, setViewerPreviewFile] = useState<File | null>(null);
+  const [viewerList, setViewerList] = useState<SavedItem[]>([]);
+  const [modalDragging, setModalDragging] = useState(false);
+  const [queuedFiles, setQueuedFiles] = useState<
+    {
+      id: string;
+      file: File;
+      type: ItemType;
+      title: string;
+      sizeMB: number;
+      thumbnail: string;
+      duration?: string;
+      status: 'ready' | 'uploading' | 'done' | 'error';
+    }[]
+  >([]);
+  const [uploadProgress, setUploadProgress] = useState<{
+    active: boolean;
+    current: number;
+    total: number;
+    percent?: number;
+    label: string;
+  } | null>(null);
+
+  const [saveTargetBoardId, setSaveTargetBoardId] = useState<string>('');
+  const [inlineNewBoardName, setInlineNewBoardName] = useState('');
+  const [saveType, setSaveType] = useState<ItemType>('link');
+  const [saveTitle, setSaveTitle] = useState('');
+  const [saveTagsInput, setSaveTagsInput] = useState('');
+  const [saveUrlOrContent, setSaveUrlOrContent] = useState('');
+  const [saveThumbnail, setSaveThumbnail] = useState<string>('');
+  const [saveFileSizeMB, setSaveFileSizeMB] = useState<number | undefined>(undefined);
+
+  const [editingItem, setEditingItem] = useState<{ boardId: string; item: SavedItem } | null>(null);
+  const [editItemTitle, setEditItemTitle] = useState('');
+  const [editItemTags, setEditItemTags] = useState('');
+  const [editItemUrlOrContent, setEditItemUrlOrContent] = useState('');
+  const [editItemTargetBoardId, setEditItemTargetBoardId] = useState('');
+
+  const [editingBoard, setEditingBoard] = useState<Board | null>(null);
+  const [editBoardTitle, setEditBoardTitle] = useState('');
+  const [editBoardIcon, setEditBoardIcon] = useState<Board['iconKey']>('folder');
+  const [editBoardLayout, setEditBoardLayout] = useState<BoardLayout>('cover-simple');
+
+  const [newBoardTitle, setNewBoardTitle] = useState('');
+  const [newBoardIcon, setNewBoardIcon] = useState<Board['iconKey']>('folder');
+  const [newBoardLayout, setNewBoardLayout] = useState<BoardLayout>('cover-simple');
+  const [newBoardTasks, setNewBoardTasks] = useState('');
+
+  const [newTaskInput, setNewTaskInput] = useState('');
+  const [detailFilter, setDetailFilter] = useState<'all' | ItemType>('all');
+
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+  const syncTimer = useRef<number | null>(null);
+  const isHydratingCloud = useRef(false);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const fileImportRef = useRef<HTMLInputElement | null>(null);
+  const universalFileInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  // --------------------------------------------------------------------------
+  // GOOGLE LOGIN & SUPABASE CLOUD SYNC
+  // --------------------------------------------------------------------------
+
+  const refreshDriveStatus = useCallback(
+    async (userId?: string | null, providerToken?: string | null, providerRefreshToken?: string | null) => {
+      if (!userId) {
+        setDriveConnected(false);
+        setDriveQuota(null);
+        return;
+      }
+      if (providerRefreshToken) {
+        void saveDriveRefreshToken(userId, providerRefreshToken);
+      }
+      if (providerToken) {
+        saveDriveToken(userId, providerToken);
+      }
+      let token = providerToken || getDriveToken(userId);
+      if (!token) {
+        token = await refreshDriveTokenFromServer(userId);
+      }
+      setDriveConnected(Boolean(token));
+      if (token) {
+        let quota = await fetchDriveQuota(token);
+        if (!quota && !getDriveToken(userId)) {
+          const renewed = await refreshDriveTokenFromServer(userId);
+          if (renewed) {
+            quota = await fetchDriveQuota(renewed);
+          }
+        }
+        setDriveQuota(quota);
+        if (!quota && !getDriveToken(userId)) {
+          setDriveConnected(false);
+        } else if (quota) {
+          setDriveConnected(true);
+        }
+      } else {
+        setDriveQuota(null);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!supabase) return;
+
+    supabase.auth.getSession().then(({ data }) => {
+      const session = data.session;
+      setAuthUser(session?.user ?? null);
+      void refreshDriveStatus(session?.user?.id, session?.provider_token, session?.provider_refresh_token);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthUser(session?.user ?? null);
+      void refreshDriveStatus(session?.user?.id, session?.provider_token, session?.provider_refresh_token);
+    });
+
+    return () => {
+      listener.subscription.unsubscribe();
+    };
+  }, [refreshDriveStatus]);
+
+  // Silently renew Google Drive access token before 60-minute expiry
+  useEffect(() => {
+    if (!authUser?.id) return;
+    const timer = window.setInterval(() => {
+      void refreshDriveStatus(authUser.id);
+    }, 45 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [authUser?.id, refreshDriveStatus]);
+
+  useEffect(() => {
+    if (!authUser || !supabase) {
+      setSyncStatus('local');
+      return;
+    }
+
+    let cancelled = false;
+    setSyncStatus('syncing');
+    const accountLocal = loadLocalState(authUser.id);
+
+    pullCloudState(authUser.id).then((remote) => {
+      if (cancelled) return;
+      const nextState =
+        remote && remote.updatedAt >= accountLocal.updatedAt ? remote : accountLocal;
+
+      isHydratingCloud.current = true;
+      setState(nextState);
+      saveLocalState(nextState, authUser.id);
+      window.setTimeout(() => {
+        isHydratingCloud.current = false;
+      }, 300);
+
+      if (remote && remote.updatedAt >= accountLocal.updatedAt) {
+        setSyncStatus('synced');
+        showToast('ซิงค์ข้อมูลจากบัญชี Google เรียบร้อย');
+      } else {
+        pushCloudState(authUser.id, nextState).then((ok) => {
+          if (!cancelled) setSyncStatus(ok ? 'synced' : 'error');
+        });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authUser?.id]);
+
+  useEffect(() => {
+    saveLocalState(state, authUser?.id ?? 'guest');
+
+    if (!authUser || !supabase || isHydratingCloud.current) return;
+
+    setSyncStatus('syncing');
+    if (syncTimer.current) window.clearTimeout(syncTimer.current);
+    syncTimer.current = window.setTimeout(async () => {
+      const ok = await pushCloudState(authUser.id, state);
+      setSyncStatus(ok ? 'synced' : 'error');
+    }, 800);
+
+    return () => {
+      if (syncTimer.current) window.clearTimeout(syncTimer.current);
+    };
+  }, [state, authUser]);
+
+  // Handle PWA Web Share Target parameters (?share_title=...&share_text=...&share_url=...)
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sharedUrl = params.get('share_url') || '';
+    const sharedText = params.get('share_text') || '';
+    const sharedTitle = params.get('share_title') || '';
+    const combined = (sharedUrl || sharedText).trim();
+    if (combined || sharedTitle.trim()) {
+      const detected = detectItemTypeFromInput(combined || sharedTitle);
+      setSaveType(detected);
+      setSaveTitle(sharedTitle.trim());
+      setSaveUrlOrContent(combined);
+      setSaveThumbnail(getYouTubeThumbnail(combined) || '');
+      setUniversalSaveOpen(true);
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        setSearchFocused(true);
+      } else if (e.key === 'Escape') {
+        if (viewerItem) return; // Handled by MediaViewerModal itself
+        setSearchFocused(false);
+        setOpenMenuBoardId(null);
+        setNotifOpen(false);
+        setThemeMenuOpen(false);
+        setProfileMenuOpen(false);
+        if (confirmDelete) setConfirmDelete(null);
+        else if (editingItem) setEditingItem(null);
+        else if (editingBoard) setEditingBoard(null);
+        else if (storageModalOpen) setStorageModalOpen(false);
+        else if (universalSaveOpen && !uploadProgress?.active) setUniversalSaveOpen(false);
+        else if (createBoardOpen) setCreateBoardOpen(false);
+        else if (authModalOpen) setAuthModalOpen(false);
+        else if (profileEditOpen) setProfileEditOpen(false);
+        else if (selectedBoardId) setSelectedBoardId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [viewerItem, confirmDelete, editingItem, editingBoard, storageModalOpen, universalSaveOpen, uploadProgress?.active, createBoardOpen, authModalOpen, profileEditOpen, selectedBoardId]);
+
+  const handleGoogleLogin = async () => {
+    if (!supabase) {
+      setAuthModalOpen(true);
+      return;
+    }
+    setAuthLoading(true);
+    setAuthError(null);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: window.location.origin,
+        scopes: 'https://www.googleapis.com/auth/drive.file',
+        queryParams: {
+          access_type: 'offline',
+          prompt: 'consent',
+        },
+      },
+    });
+    if (error) {
+      setAuthError(`เข้าสู่ระบบด้วย Google ไม่สำเร็จ: ${error.message}`);
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (!supabase) return;
+    if (authUser?.id) {
+      void clearDriveRefreshToken(authUser.id);
+    }
+    clearDriveToken();
+    await clearAllLocalBlobs();
+    setDriveConnected(false);
+    setDriveQuota(null);
+    await supabase.auth.signOut();
+    isHydratingCloud.current = true;
+    setAuthUser(null);
+    setState(loadLocalState('guest'));
+    window.setTimeout(() => {
+      isHydratingCloud.current = false;
+    }, 300);
+    setSyncStatus('local');
+    setProfileMenuOpen(false);
+    setAuthModalOpen(false);
+    showToast('ออกจากระบบและล้างแคชไฟล์รูป/วิดีโอในเครื่องเรียบร้อย');
+  };
+
+  const handleManualSync = async () => {
+    if (!authUser || !supabase) return;
+    setSyncStatus('syncing');
+    const ok = await pushCloudState(authUser.id, state);
+    setSyncStatus(ok ? 'synced' : 'error');
+    showToast(ok ? 'ซิงค์ข้อมูลขึ้นคลาวด์แล้ว' : 'ซิงค์ไม่สำเร็จ กรุณาลองใหม่');
+  };
+
+  // --------------------------------------------------------------------------
+  // REAL COMPUTED STATS (ZERO MOCK DATA)
+  // --------------------------------------------------------------------------
+
+  const activeBoards = useMemo(
+    () => state.boards.filter((b) => !b.isArchived && !b.isTrashed),
+    [state.boards]
+  );
+
+  const looseItems = useMemo(() => state.looseItems ?? [], [state.looseItems]);
+  const trashRetentionDays = state.trashRetentionDays ?? 30;
+
+  useEffect(() => {
+    if (trashRetentionDays <= 0) return;
+    const now = Date.now();
+    const maxAgeMs = trashRetentionDays * 24 * 60 * 60 * 1000;
+    const expiredBoards = state.boards.filter(
+      (b) => b.isTrashed && b.trashedAtMs && now - b.trashedAtMs >= maxAgeMs
+    );
+    const expiredItems = (state.trashedItems ?? []).filter(
+      (t) => t.trashedAtMs && now - t.trashedAtMs >= maxAgeMs
+    );
+    if (expiredBoards.length === 0 && expiredItems.length === 0) return;
+
+    expiredBoards.forEach((b) => {
+      b.items.forEach((it) => void removeMediaAssets(it, authUser?.id));
+    });
+    expiredItems.forEach((t) => {
+      void removeMediaAssets(t.item, authUser?.id);
+    });
+
+    const expiredBoardIds = new Set(expiredBoards.map((b) => b.id));
+    const expiredItemIds = new Set(expiredItems.map((t) => t.item.id));
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.filter((b) => !expiredBoardIds.has(b.id)),
+      trashedItems: (prev.trashedItems ?? []).filter((t) => !expiredItemIds.has(t.item.id)),
+    }));
+    const totalPurged = expiredBoards.length + expiredItems.length;
+    showToast(`ลบรายการที่ครบกำหนด ${trashRetentionDays} วันในถังขยะแล้ว (${totalPurged} รายการ)`);
+  }, [trashRetentionDays, state.boards, state.trashedItems, authUser?.id]);
+
+  const looseVirtualBoard = useMemo<Board>(
+    () => ({
+      id: LOOSE_BOARD_ID,
+      title: 'หน้าหลัก (นอกบอร์ด)',
+      iconKey: 'folder',
+      layout: 'cover-simple',
+      updatedAt: '',
+      items: looseItems,
+      checklist: [],
+    }),
+    [looseItems]
+  );
+
+  const filterCounts = useMemo(() => {
+    let images = 0;
+    let videos = 0;
+    let files = 0;
+    let links = 0;
+    let tasks = 0;
+    let totalItems = 0;
+
+    const countItem = (it: SavedItem) => {
+      totalItems += 1;
+      if (it.type === 'image') images += 1;
+      else if (it.type === 'video') videos += 1;
+      else if (it.type === 'file') files += 1;
+      else if (it.type === 'link') links += 1;
+    };
+
+    activeBoards.forEach((b) => {
+      b.items.forEach(countItem);
+      tasks += b.checklist.length;
+    });
+    looseItems.forEach(countItem);
+
+    return { all: totalItems, image: images, video: videos, file: files, link: links, task: tasks };
+  }, [activeBoards, looseItems]);
+
+  const heroStats = useMemo(() => {
+    const boardsCount = activeBoards.length;
+    const completedCount = activeBoards.reduce(
+      (acc, b) => acc + b.checklist.filter((c) => c.done).length,
+      0
+    );
+    let usedMB = 0;
+    let cloudUsedMB = 0;
+    let driveUsedMB = 0;
+    const accumItemSize = (it: SavedItem) => {
+      const sz = it.fileSizeMB || 0.05;
+      usedMB += sz;
+      if (it.driveFileId || it.storagePath) {
+        cloudUsedMB += sz;
+      }
+      if (it.driveFileId) {
+        driveUsedMB += sz;
+      }
+    };
+    state.boards.forEach((b) => {
+      b.items.forEach(accumItemSize);
+    });
+    looseItems.forEach(accumItemSize);
+    const localUsedMB = Math.max(0, usedMB - cloudUsedMB);
+    const cloudLimitMB = Math.max(1024, state.maxStorageMB || 1024);
+    const fallbackPct =
+      cloudUsedMB <= 0 ? 0 : Math.min(100, Math.max(1, Math.round((cloudUsedMB / cloudLimitMB) * 100)));
+    const capMB = state.driveCapMB && state.driveCapMB > 0 ? state.driveCapMB : 0;
+    const capPct =
+      capMB > 0
+        ? driveUsedMB <= 0
+          ? 0
+          : Math.min(100, Math.max(1, Math.round((driveUsedMB / capMB) * 100)))
+        : 0;
+
+    const storagePct = capMB > 0 ? capPct : driveQuota ? driveQuota.percent : fallbackPct;
+    const quotaCaption = capMB > 0
+      ? `เพดาน ${formatStorageMB(capMB)}`
+      : driveQuota
+      ? driveQuota.isUnlimited
+        ? 'Google Drive'
+        : `Drive (${formatStorageMB(driveQuota.limitMB)})`
+      : driveConnected
+      ? 'Google Drive'
+      : 'คลาวด์ (1 GB)';
+    const quotaTooltip = capMB > 0
+      ? `เพดาน Pinora: ใช้ไป ${formatStorageMB(driveUsedMB)} / ${formatStorageMB(capMB)}${driveQuota ? ` • พื้นที่ Drive จริง ${formatStorageMB(driveQuota.usageMB)} / ${driveQuota.isUnlimited ? 'ไม่จำกัด' : formatStorageMB(driveQuota.limitMB)}` : ''}`
+      : driveQuota
+      ? `พื้นที่ Google Drive ของคุณ: ใช้ไป ${formatStorageMB(driveQuota.usageMB)} / ${driveQuota.isUnlimited ? 'ไม่จำกัด' : formatStorageMB(driveQuota.limitMB)} (ไม่จำกัดขนาดไฟล์ต่อคลิป)`
+      : `พื้นที่คลาวด์ Supabase: ${formatStorageMB(cloudUsedMB)} / 1 GB (เชื่อมต่อ Google Drive เพื่อเก็บไฟล์ใหญ่ข้ามเครื่องได้ไม่จำกัดขนาด)`;
+
+    return {
+      boardsCount,
+      usedLabel: formatStorageMB(usedMB),
+      cloudLabel: formatStorageMB(cloudUsedMB),
+      localLabel: formatStorageMB(localUsedMB),
+      driveUsedMB,
+      completedCount,
+      storagePct,
+      quotaCaption,
+      quotaTooltip,
+    };
+  }, [activeBoards, state.boards, looseItems, state.maxStorageMB, state.driveCapMB, driveQuota, driveConnected]);
+
+  const storageBreakdown = useMemo(() => {
+    const byType: Record<ItemType, { count: number; mb: number }> = {
+      video: { count: 0, mb: 0 },
+      image: { count: 0, mb: 0 },
+      file: { count: 0, mb: 0 },
+      link: { count: 0, mb: 0 },
+      note: { count: 0, mb: 0 },
+    };
+    let totalMB = 0;
+    let gdriveMB = 0;
+    let supabaseMB = 0;
+    let localOnlyMB = 0;
+    const allFiles: { board: Board; item: SavedItem; mb: number }[] = [];
+    const localMigratableItems: { boardId: string; item: SavedItem; mb: number }[] = [];
+
+    const collectBoardItems = (board: Board) => {
+      let boardMB = 0;
+      board.items.forEach((item) => {
+        const sz = item.fileSizeMB || 0.05;
+        boardMB += sz;
+        totalMB += sz;
+        byType[item.type].count += 1;
+        byType[item.type].mb += sz;
+        if (item.driveFileId) {
+          gdriveMB += sz;
+        } else if (item.storagePath) {
+          supabaseMB += sz;
+        } else {
+          localOnlyMB += sz;
+          if (item.localMediaId) {
+            localMigratableItems.push({ boardId: board.id, item, mb: sz });
+          }
+        }
+        allFiles.push({ board, item, mb: sz });
+      });
+      return { board, mb: boardMB, count: board.items.length };
+    };
+
+    const byBoardList = state.boards.filter((b) => !b.isTrashed).map(collectBoardItems);
+    if (looseItems.length > 0) {
+      byBoardList.push(collectBoardItems(looseVirtualBoard));
+    }
+    const byBoard = byBoardList.sort((a, b) => b.mb - a.mb);
+
+    const largestFiles = allFiles.sort((a, b) => b.mb - a.mb).slice(0, 6);
+
+    return {
+      totalMB,
+      gdriveMB,
+      supabaseMB,
+      localOnlyMB,
+      localMigratableItems,
+      byType,
+      byBoard,
+      largestFiles,
+    };
+  }, [state.boards, looseItems, looseVirtualBoard]);
+
+  const handleMigrateLocalToDrive = async () => {
+    if (migratingDrive?.active) return;
+    if (!authUser) {
+      setStorageModalOpen(false);
+      setAuthModalOpen(true);
+      return;
+    }
+    const token = getDriveToken(authUser.id);
+    if (!token) {
+      showToast('กรุณากดเชื่อมต่อ Google Drive ก่อนย้ายไฟล์');
+      handleGoogleLogin();
+      return;
+    }
+    const targets = storageBreakdown.localMigratableItems;
+    if (targets.length === 0) return;
+
+    let migrated = 0;
+    const total = targets.length;
+    const updatedMap = new Map<string, string>();
+
+    for (let i = 0; i < total; i++) {
+      const { item } = targets[i];
+      if (!item.localMediaId) continue;
+      setMigratingDrive({
+        active: true,
+        current: i + 1,
+        total,
+        percent: Math.round((i / total) * 100),
+        label: `กำลังเตรียมไฟล์ (${i + 1}/${total}): ${item.title}`,
+      });
+
+      const blob = await getLocalBlob(item.localMediaId);
+      if (!blob) continue;
+
+      const file = new File([blob], item.fileName || item.title, {
+        type: item.mimeType || blob.type || 'application/octet-stream',
+      });
+
+      try {
+        const { fileId } = await uploadFileToGoogleDrive(
+          file,
+          token,
+          authUser.id,
+          (pct, loadedMB, totalMB) => {
+            const overallPct = Math.round(((i + pct / 100) / total) * 100);
+            setMigratingDrive({
+              active: true,
+              current: i + 1,
+              total,
+              percent: overallPct,
+              label: `ย้ายขึ้น Google Drive (${i + 1}/${total}): ${loadedMB}/${totalMB} MB`,
+            });
+          }
+        );
+        updatedMap.set(item.id, fileId);
+        migrated += 1;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'DRIVE_AUTH_EXPIRED') {
+          setMigratingDrive(null);
+          showToast('สิทธิ์ Google Drive หมดอายุ กรุณากดเชื่อมต่อใหม่');
+          return;
+        }
+      }
+    }
+
+    if (updatedMap.size > 0) {
+      updateState((prev) => ({
+        ...prev,
+        boards: prev.boards.map((b) => ({
+          ...b,
+          items: b.items.map((it) => {
+            const driveId = updatedMap.get(it.id);
+            return driveId ? { ...it, driveFileId: driveId, localOnlyReason: undefined } : it;
+          }),
+        })),
+        looseItems: (prev.looseItems ?? []).map((it) => {
+          const driveId = updatedMap.get(it.id);
+          return driveId ? { ...it, driveFileId: driveId, localOnlyReason: undefined } : it;
+        }),
+      }));
+      void refreshDriveStatus(authUser.id);
+    }
+
+    setMigratingDrive(null);
+    showToast(
+      migrated > 0
+        ? `ย้าย ${migrated} ไฟล์ขึ้น Google Drive เรียบร้อย! เปิดดูได้ทุกเครื่องแล้ว`
+        : 'ไม่พบไฟล์ต้นฉบับในเครื่องนี้สำหรับย้ายขึ้น Drive'
+    );
+  };
+
+  const visibleBoards = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    let list = state.boards.filter((b) => {
+      if (nav === 'archive') return !!b.isArchived && !b.isTrashed;
+      if (nav === 'trash') return !!b.isTrashed;
+      if (nav === 'starred') return !b.isArchived && !b.isTrashed && !!b.isStarred;
+      if (nav === 'shared') return !b.isArchived && !b.isTrashed && !!b.isShared;
+      return !b.isArchived && !b.isTrashed;
+    });
+
+    if (q) {
+      list = list.filter((b) => {
+        const matchTitle = b.title.toLowerCase().includes(q);
+        const matchItems = b.items.some(
+          (it) =>
+            it.title.toLowerCase().includes(q) ||
+            (it.subtitle || '').toLowerCase().includes(q) ||
+            (it.content || '').toLowerCase().includes(q) ||
+            (it.url || '').toLowerCase().includes(q) ||
+            (it.tags || []).some((t) => t.toLowerCase().includes(q))
+        );
+        const matchChecklist = b.checklist.some((c) => c.text.toLowerCase().includes(q));
+        return matchTitle || matchItems || matchChecklist;
+      });
+    }
+
+    return [...list].sort((a, b) => Number(!!b.isPinned) - Number(!!a.isPinned));
+  }, [state.boards, nav, searchQuery]);
+
+  const visibleLooseItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return looseItems;
+    return looseItems.filter(
+      (it) =>
+        it.title.toLowerCase().includes(q) ||
+        (it.subtitle || '').toLowerCase().includes(q) ||
+        (it.content || '').toLowerCase().includes(q) ||
+        (it.url || '').toLowerCase().includes(q) ||
+        (it.tags || []).some((t) => t.toLowerCase().includes(q))
+    );
+  }, [looseItems, searchQuery]);
+
+  const filteredFlatItems = useMemo(() => {
+    if (quickFilter === 'all') return [];
+    const q = searchQuery.trim().toLowerCase();
+    const results: { board: Board; item?: SavedItem; task?: ChecklistItem }[] = [];
+
+    activeBoards.forEach((board) => {
+      if (quickFilter === 'task') {
+        board.checklist.forEach((task) => {
+          if (!q || task.text.toLowerCase().includes(q) || board.title.toLowerCase().includes(q)) {
+            results.push({ board, task });
+          }
+        });
+      } else {
+        board.items.forEach((item) => {
+          if (item.type === quickFilter) {
+            const matchQ =
+              !q ||
+              item.title.toLowerCase().includes(q) ||
+              (item.subtitle || '').toLowerCase().includes(q) ||
+              (item.url || '').toLowerCase().includes(q) ||
+              (item.tags || []).some((t) => t.toLowerCase().includes(q)) ||
+              board.title.toLowerCase().includes(q);
+            if (matchQ) results.push({ board, item });
+          }
+        });
+      }
+    });
+    if (quickFilter !== 'task') {
+      looseItems.forEach((item) => {
+        if (item.type === quickFilter) {
+          const matchQ =
+            !q ||
+            item.title.toLowerCase().includes(q) ||
+            (item.subtitle || '').toLowerCase().includes(q) ||
+            (item.url || '').toLowerCase().includes(q) ||
+            (item.tags || []).some((t) => t.toLowerCase().includes(q));
+          if (matchQ) results.push({ board: looseVirtualBoard, item });
+        }
+      });
+    }
+    return results;
+  }, [activeBoards, looseItems, looseVirtualBoard, quickFilter, searchQuery]);
+
+  const instantSearchHits = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const hits: { id: string; label: string; sub: string; boardId: string; looseItem?: SavedItem }[] = [];
+    activeBoards.forEach((b) => {
+      if (b.title.toLowerCase().includes(q)) {
+        hits.push({ id: `b-${b.id}`, label: b.title, sub: `${b.items.length} รายการ • บอร์ด`, boardId: b.id });
+      }
+      b.items.forEach((it) => {
+        if (
+          it.title.toLowerCase().includes(q) ||
+          (it.subtitle || '').toLowerCase().includes(q) ||
+          (it.content || '').toLowerCase().includes(q) ||
+          (it.tags || []).some((t) => t.toLowerCase().includes(q))
+        ) {
+          hits.push({ id: it.id, label: it.title, sub: `${b.title} • ${it.type}`, boardId: b.id });
+        }
+      });
+      b.checklist.forEach((c) => {
+        if (c.text.toLowerCase().includes(q)) {
+          hits.push({ id: c.id, label: c.text, sub: `${b.title} • รายการงาน`, boardId: b.id });
+        }
+      });
+    });
+    looseItems.forEach((it) => {
+      if (
+        it.title.toLowerCase().includes(q) ||
+        (it.subtitle || '').toLowerCase().includes(q) ||
+        (it.content || '').toLowerCase().includes(q) ||
+        (it.tags || []).some((t) => t.toLowerCase().includes(q))
+      ) {
+        hits.push({
+          id: it.id,
+          label: it.title,
+          sub: `หน้าหลัก (นอกบอร์ด) • ${it.type}`,
+          boardId: LOOSE_BOARD_ID,
+          looseItem: it,
+        });
+      }
+    });
+    return hits.slice(0, 7);
+  }, [activeBoards, looseItems, searchQuery]);
+
+  const selectedBoard = useMemo(
+    () => state.boards.find((b) => b.id === selectedBoardId) || null,
+    [state.boards, selectedBoardId]
+  );
+
+  const unreadNotifications = state.notifications.filter((n) => !n.read).length;
+
+  const displayAccountName =
+    authUser?.user_metadata?.full_name ||
+    authUser?.email?.split('@')[0] ||
+    state.profile.displayName ||
+    'โปรไฟล์ของฉัน';
+
+  const displayAvatarUrl =
+    authUser?.user_metadata?.avatar_url ||
+    authUser?.user_metadata?.picture ||
+    state.profile.avatarUrl;
+  const [avatarError, setAvatarError] = useState(false);
+  useEffect(() => {
+    setAvatarError(false);
+  }, [displayAvatarUrl]);
+
+  const updateState = (updater: (prev: PinoraState) => PinoraState) => {
+    setState((prev) => ({ ...updater(prev), updatedAt: Date.now() }));
+  };
+
+  const toggleChecklist = (boardId: string, taskId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id !== boardId
+          ? b
+          : {
+              ...b,
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+              checklist: b.checklist.map((c) => (c.id === taskId ? { ...c, done: !c.done } : c)),
+            }
+      ),
+    }));
+  };
+
+  const addChecklistTask = (boardId: string, text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id !== boardId
+          ? b
+          : {
+              ...b,
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+              checklist: [...b.checklist, { id: uid('task'), text: clean, done: false }],
+            }
+      ),
+    }));
+    setNewTaskInput('');
+    showToast('เพิ่มรายการที่ต้องทำแล้ว');
+  };
+
+  const reorderBoards = (sourceId: string, targetId: string) => {
+    updateState((prev) => {
+      const list = [...prev.boards];
+      const fromIdx = list.findIndex((b) => b.id === sourceId);
+      const toIdx = list.findIndex((b) => b.id === targetId);
+      if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+      const [moved] = list.splice(fromIdx, 1);
+      list.splice(toIdx, 0, moved);
+      return { ...prev, boards: list };
+    });
+    showToast('สลับลำดับบอร์ดแล้ว');
+  };
+
+  const reorderItemsInBoard = (boardId: string, sourceItemId: string, targetItemId: string) => {
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => {
+        if (b.id !== boardId) return b;
+        const items = [...b.items];
+        const fromIdx = items.findIndex((it) => it.id === sourceItemId);
+        const toIdx = items.findIndex((it) => it.id === targetItemId);
+        if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return b;
+        const [moved] = items.splice(fromIdx, 1);
+        items.splice(toIdx, 0, moved);
+        return { ...b, items, updatedAt: 'อัปเดตเมื่อสักครู่' };
+      }),
+    }));
+  };
+
+  const deleteChecklistTask = (boardId: string, taskId: string) => {
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id !== boardId ? b : { ...b, checklist: b.checklist.filter((c) => c.id !== taskId) }
+      ),
+    }));
+  };
+
+  const togglePinBoard = (boardId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => (b.id === boardId ? { ...b, isPinned: !b.isPinned } : b)),
+    }));
+    setOpenMenuBoardId(null);
+  };
+
+  const toggleStarBoard = (boardId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => (b.id === boardId ? { ...b, isStarred: !b.isStarred } : b)),
+    }));
+  };
+
+  const archiveBoard = (boardId: string) => {
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id === boardId ? { ...b, isArchived: !b.isArchived, isTrashed: false } : b
+      ),
+    }));
+    setOpenMenuBoardId(null);
+    if (selectedBoardId === boardId) setSelectedBoardId(null);
+    showToast('ย้ายบอร์ดเข้าคลังเก็บถาวรแล้ว');
+  };
+
+  const trashBoard = (boardId: string) => {
+    const now = Date.now();
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id === boardId ? { ...b, isTrashed: true, isArchived: false, trashedAtMs: now } : b
+      ),
+    }));
+    setOpenMenuBoardId(null);
+    if (selectedBoardId === boardId) setSelectedBoardId(null);
+    showToast('ย้ายบอร์ดไปที่ถังขยะแล้ว');
+  };
+
+  const restoreBoard = (boardId: string) => {
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id === boardId ? { ...b, isTrashed: false, isArchived: false, trashedAtMs: undefined } : b
+      ),
+    }));
+    setOpenMenuBoardId(null);
+    showToast('กู้คืนบอร์ดเรียบร้อย');
+  };
+
+  const deleteBoardPermanently = (boardId: string) => {
+    const targetBoard = state.boards.find((b) => b.id === boardId);
+    if (targetBoard) {
+      targetBoard.items.forEach((it) => {
+        void removeMediaAssets(it, authUser?.id);
+      });
+    }
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.filter((b) => b.id !== boardId),
+    }));
+    setOpenMenuBoardId(null);
+    if (selectedBoardId === boardId) setSelectedBoardId(null);
+    showToast('ลบบอร์ดถาวรเรียบร้อย');
+  };
+
+  const deleteItemFromBoard = (boardId: string, itemId: string) => {
+    const board = state.boards.find((b) => b.id === boardId);
+    const targetItem = board?.items.find((it) => it.id === itemId);
+    if (!board || !targetItem) return;
+    const trashedEntry: TrashedItem = {
+      item: targetItem,
+      sourceBoardId: board.id,
+      sourceBoardTitle: board.title,
+      trashedAt: 'ลบเมื่อสักครู่',
+      trashedAtMs: Date.now(),
+    };
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id !== boardId
+          ? b
+          : { ...b, items: b.items.filter((it) => it.id !== itemId), updatedAt: 'อัปเดตเมื่อสักครู่' }
+      ),
+      trashedItems: [trashedEntry, ...(prev.trashedItems ?? [])],
+    }));
+    showToast('ย้ายรายการไปที่ถังขยะแล้ว');
+  };
+
+  const deleteLooseItem = (itemId: string) => {
+    const targetItem = (state.looseItems ?? []).find((it) => it.id === itemId);
+    if (!targetItem) return;
+    const trashedEntry: TrashedItem = {
+      item: targetItem,
+      sourceBoardId: LOOSE_BOARD_ID,
+      sourceBoardTitle: 'หน้าหลัก (นอกบอร์ด)',
+      trashedAt: 'ลบเมื่อสักครู่',
+      trashedAtMs: Date.now(),
+    };
+    updateState((prev) => ({
+      ...prev,
+      looseItems: (prev.looseItems ?? []).filter((it) => it.id !== itemId),
+      trashedItems: [trashedEntry, ...(prev.trashedItems ?? [])],
+    }));
+    showToast('ย้ายรายการไปที่ถังขยะแล้ว');
+  };
+
+  const restoreTrashedItem = (itemId: string) => {
+    const entry = (state.trashedItems ?? []).find((t) => t.item.id === itemId);
+    if (!entry) return;
+    const isFromLoose = entry.sourceBoardId === LOOSE_BOARD_ID;
+    const originalBoard = !isFromLoose
+      ? state.boards.find((b) => b.id === entry.sourceBoardId && !b.isTrashed)
+      : undefined;
+    updateState((prev) => {
+      const remainingTrash = (prev.trashedItems ?? []).filter((t) => t.item.id !== itemId);
+      if (originalBoard) {
+        return {
+          ...prev,
+          boards: prev.boards.map((b) =>
+            b.id === originalBoard.id
+              ? { ...b, items: [entry.item, ...b.items], updatedAt: 'อัปเดตเมื่อสักครู่' }
+              : b
+          ),
+          trashedItems: remainingTrash,
+        };
+      }
+      return {
+        ...prev,
+        looseItems: [entry.item, ...(prev.looseItems ?? [])],
+        trashedItems: remainingTrash,
+      };
+    });
+    if (originalBoard) {
+      showToast(`กู้คืน "${entry.item.title}" กลับไปที่บอร์ด "${originalBoard.title}" แล้ว`);
+    } else if (isFromLoose) {
+      showToast(`กู้คืน "${entry.item.title}" กลับไปที่หน้าหลัก (นอกบอร์ด) แล้ว`);
+    } else {
+      showToast(`บอร์ดเดิมไม่อยู่แล้ว — กู้คืน "${entry.item.title}" ไว้ที่หน้าหลัก (นอกบอร์ด) แทนแล้ว`);
+    }
+  };
+
+  const permanentlyDeleteTrashedItem = (itemId: string) => {
+    const entry = (state.trashedItems ?? []).find((t) => t.item.id === itemId);
+    if (entry) {
+      void removeMediaAssets(entry.item, authUser?.id);
+    }
+    updateState((prev) => ({
+      ...prev,
+      trashedItems: (prev.trashedItems ?? []).filter((t) => t.item.id !== itemId),
+    }));
+    showToast('ลบรายการถาวรเรียบร้อย');
+  };
+
+  const emptyTrash = () => {
+    const trashedBoards = state.boards.filter((b) => b.isTrashed);
+    const trashedItemsList = state.trashedItems ?? [];
+    trashedBoards.forEach((b) => {
+      b.items.forEach((it) => {
+        void removeMediaAssets(it, authUser?.id);
+      });
+    });
+    trashedItemsList.forEach((entry) => {
+      void removeMediaAssets(entry.item, authUser?.id);
+    });
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.filter((b) => !b.isTrashed),
+      trashedItems: [],
+    }));
+    showToast('ล้างถังขยะทั้งหมดเรียบร้อย');
+  };
+
+  const handleCreateBoard = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = newBoardTitle.trim();
+    if (!title) return;
+
+    const tasks = newBoardTasks
+      .split('\n')
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .map((t) => ({ id: uid('task'), text: t, done: false }));
+
+    const newBoard: Board = {
+      id: uid('board'),
+      title,
+      iconKey: newBoardIcon,
+      layout: newBoardLayout,
+      updatedAt: 'อัปเดตเมื่อสักครู่',
+      items: [],
+      checklist: tasks,
+    };
+
+    updateState((prev) => ({
+      ...prev,
+      boards: [newBoard, ...prev.boards],
+      notifications: [
+        { id: uid('n'), text: `สร้างบอร์ดใหม่ "${title}" เรียบร้อย`, time: 'เมื่อสักครู่', read: false },
+        ...prev.notifications.slice(0, 19),
+      ],
+    }));
+
+    setNewBoardTitle('');
+    setNewBoardTasks('');
+    setCreateBoardOpen(false);
+    setNav('home');
+    setQuickFilter('all');
+    showToast(`สร้างบอร์ด "${title}" เรียบร้อย!`);
+  };
+
+  const parseTags = (raw: string): string[] | undefined => {
+    const tags = raw
+      .split(/[,\s]+/)
+      .map((t) => t.replace(/^#/, '').trim())
+      .filter(Boolean);
+    return tags.length > 0 ? Array.from(new Set(tags)) : undefined;
+  };
+
+  const openItemViewer = useCallback((item: SavedItem, list: SavedItem[] = [], previewFile: File | null = null) => {
+    setViewerPreviewFile(previewFile);
+    setViewerList(list);
+    setViewerItem(item);
+  }, []);
+
+  const closeItemViewer = useCallback(() => {
+    setViewerItem(null);
+    setViewerPreviewFile(null);
+    setViewerList([]);
+  }, []);
+
+  const openEditItem = (boardId: string, item: SavedItem) => {
+    setEditingItem({ boardId, item });
+    setEditItemTitle(item.title);
+    setEditItemTags((item.tags || []).join(', '));
+    setEditItemUrlOrContent(item.type === 'note' ? item.content || '' : item.url || '');
+    setEditItemTargetBoardId(boardId);
+  };
+
+  const handleSaveEditedItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem) return;
+    const { boardId: fromBoardId, item } = editingItem;
+    const toBoardId = editItemTargetBoardId || fromBoardId;
+    const updatedItem: SavedItem = {
+      ...item,
+      title: editItemTitle.trim() || item.title,
+      tags: parseTags(editItemTags),
+      url: item.type === 'link' || item.type === 'video' ? editItemUrlOrContent.trim() || item.url : item.url,
+      content: item.type === 'note' ? editItemUrlOrContent : item.content,
+    };
+
+    updateState((prev) => {
+      const prevLoose = prev.looseItems ?? [];
+      if (fromBoardId === LOOSE_BOARD_ID && toBoardId === LOOSE_BOARD_ID) {
+        return {
+          ...prev,
+          looseItems: prevLoose.map((it) => (it.id === item.id ? updatedItem : it)),
+        };
+      }
+      if (fromBoardId === LOOSE_BOARD_ID && toBoardId !== LOOSE_BOARD_ID) {
+        return {
+          ...prev,
+          looseItems: prevLoose.filter((it) => it.id !== item.id),
+          boards: prev.boards.map((b) =>
+            b.id === toBoardId
+              ? {
+                  ...b,
+                  updatedAt: 'อัปเดตเมื่อสักครู่',
+                  items: [updatedItem, ...b.items],
+                  coverImage: !b.coverImage && updatedItem.thumbnail ? updatedItem.thumbnail : b.coverImage,
+                }
+              : b
+          ),
+        };
+      }
+      if (fromBoardId !== LOOSE_BOARD_ID && toBoardId === LOOSE_BOARD_ID) {
+        return {
+          ...prev,
+          boards: prev.boards.map((b) =>
+            b.id === fromBoardId
+              ? {
+                  ...b,
+                  updatedAt: 'อัปเดตเมื่อสักครู่',
+                  items: b.items.filter((it) => it.id !== item.id),
+                }
+              : b
+          ),
+          looseItems: [updatedItem, ...prevLoose],
+        };
+      }
+      return {
+        ...prev,
+        boards: prev.boards.map((b) => {
+          if (fromBoardId === toBoardId && b.id === fromBoardId) {
+            return {
+              ...b,
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+              items: b.items.map((it) => (it.id === item.id ? updatedItem : it)),
+            };
+          }
+          if (b.id === fromBoardId) {
+            return {
+              ...b,
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+              items: b.items.filter((it) => it.id !== item.id),
+            };
+          }
+          if (b.id === toBoardId) {
+            return {
+              ...b,
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+              items: [updatedItem, ...b.items],
+              coverImage: !b.coverImage && updatedItem.thumbnail ? updatedItem.thumbnail : b.coverImage,
+            };
+          }
+          return b;
+        }),
+      };
+    });
+
+    if (viewerItem?.id === item.id) {
+      setViewerItem(updatedItem);
+    }
+    setEditingItem(null);
+    showToast(
+      fromBoardId !== toBoardId
+        ? toBoardId === LOOSE_BOARD_ID
+          ? 'ย้ายรายการออกมาวางที่หน้าหลัก (นอกบอร์ด) แล้ว'
+          : 'แก้ไขและย้ายบอร์ดเรียบร้อย!'
+        : 'บันทึกการแก้ไขรายการแล้ว'
+    );
+  };
+
+  const openEditBoard = (board: Board) => {
+    setEditingBoard(board);
+    setEditBoardTitle(board.title);
+    setEditBoardIcon(board.iconKey);
+    setEditBoardLayout(board.layout);
+    setOpenMenuBoardId(null);
+  };
+
+  const handleSaveEditedBoard = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingBoard) return;
+    const cleanTitle = editBoardTitle.trim();
+    if (!cleanTitle) return;
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id !== editingBoard.id
+          ? b
+          : {
+              ...b,
+              title: cleanTitle,
+              iconKey: editBoardIcon,
+              layout: editBoardLayout,
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+            }
+      ),
+    }));
+    setEditingBoard(null);
+    showToast('บันทึกการแก้ไขบอร์ดเรียบร้อย');
+  };
+
+  const openUniversalSave = (prefillBoardId?: string) => {
+    const target = prefillBoardId || LOOSE_BOARD_ID;
+    setSaveTargetBoardId(target);
+    setInlineNewBoardName('');
+    setSaveType('link');
+    setSaveTitle('');
+    setSaveTagsInput('');
+    setSaveUrlOrContent('');
+    setSaveThumbnail('');
+    setSaveFileSizeMB(undefined);
+    setQueuedFiles([]);
+    setUploadProgress(null);
+    setModalDragging(false);
+    setUniversalSaveOpen(true);
+  };
+
+  const appendItemsToBoard = (itemsToAdd: SavedItem[], targetBoardId: string, customNewBoardName?: string) => {
+    if (itemsToAdd.length === 0) return;
+    const firstThumb = itemsToAdd.find((it) => it.thumbnail)?.thumbnail;
+    const notifLabel =
+      itemsToAdd.length === 1
+        ? `บันทึก "${itemsToAdd[0].title}" เรียบร้อย`
+        : `บันทึก ${itemsToAdd.length} ไฟล์เรียบร้อย`;
+
+    if (targetBoardId === LOOSE_BOARD_ID) {
+      updateState((prev) => ({
+        ...prev,
+        looseItems: [...itemsToAdd, ...(prev.looseItems ?? [])],
+        notifications: [
+          { id: uid('n'), text: `${notifLabel} (หน้าหลัก นอกบอร์ด)`, time: 'เมื่อสักครู่', read: false },
+          ...prev.notifications.slice(0, 19),
+        ],
+      }));
+      return;
+    }
+
+    const isCreatingNew =
+      targetBoardId === '__new__' ||
+      targetBoardId === '__auto__' ||
+      !targetBoardId ||
+      !state.boards.some((b) => b.id === targetBoardId);
+
+    if (isCreatingNew) {
+      const boardTitle =
+        targetBoardId === '__new__' && customNewBoardName?.trim()
+          ? customNewBoardName.trim()
+          : 'กล่องเก็บด่วน';
+      const quickBoard: Board = {
+        id: uid('board'),
+        title: boardTitle,
+        iconKey: targetBoardId === '__new__' ? 'folder' : 'bulb',
+        layout: 'cover-simple',
+        updatedAt: 'อัปเดตเมื่อสักครู่',
+        coverImage: firstThumb,
+        items: itemsToAdd,
+        checklist: [],
+      };
+      updateState((prev) => ({
+        ...prev,
+        boards: [quickBoard, ...prev.boards],
+        notifications: [
+          { id: uid('n'), text: `${notifLabel} (${boardTitle})`, time: 'เมื่อสักครู่', read: false },
+          ...prev.notifications.slice(0, 19),
+        ],
+      }));
+    } else {
+      updateState((prev) => ({
+        ...prev,
+        boards: prev.boards.map((b) =>
+          b.id !== targetBoardId
+            ? b
+            : {
+                ...b,
+                updatedAt: 'อัปเดตเมื่อสักครู่',
+                items: [...itemsToAdd, ...b.items],
+                coverImage: firstThumb && !b.coverImage ? firstThumb : b.coverImage,
+              }
+        ),
+        notifications: [
+          { id: uid('n'), text: notifLabel, time: 'เมื่อสักครู่', read: false },
+          ...prev.notifications.slice(0, 19),
+        ],
+      }));
+    }
+  };
+
+  const handleUniversalSaveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (uploadProgress?.active) return;
+
+    const tags = parseTags(saveTagsInput);
+
+    if (queuedFiles.length > 0) {
+      const capMB = state.driveCapMB && state.driveCapMB > 0 ? state.driveCapMB : 0;
+      const batchTotalMB = queuedFiles.reduce((acc, q) => acc + q.sizeMB, 0);
+      if (capMB > 0 && driveConnected && heroStats.driveUsedMB + batchTotalMB > capMB) {
+        const remainMB = Math.max(0, capMB - heroStats.driveUsedMB);
+        showToast(
+          `เกินเพดานที่ตั้งไว้ (${formatStorageMB(capMB)}) เหลืออีก ${formatStorageMB(remainMB)} — ปรับเพดานได้ในหน้าสถานะบัญชี Google`
+        );
+        return;
+      }
+
+      const total = queuedFiles.length;
+      const createdItems: SavedItem[] = [];
+      let gdriveCount = 0;
+      let localOnlyCount = 0;
+
+      for (let i = 0; i < total; i++) {
+        const q = queuedFiles[i];
+        setUploadProgress({
+          active: true,
+          current: i + 1,
+          total,
+          percent: Math.round((i / total) * 100),
+          label: `กำลังบันทึก (${i + 1}/${total}): ${q.file.name}`,
+        });
+        setQueuedFiles((prev) =>
+          prev.map((item) => (item.id === q.id ? { ...item, status: 'uploading' } : item))
+        );
+
+        const itemId = uid('item');
+        const res = await uploadMediaFile(q.file, itemId, authUser?.id, (pct, loadedMB, totalMB) => {
+          const overallPct = Math.round(((i + pct / 100) / total) * 100);
+          setUploadProgress({
+            active: true,
+            current: i + 1,
+            total,
+            percent: overallPct,
+            label: `อัปโหลดขึ้น Google Drive (${i + 1}/${total}): ${loadedMB}/${totalMB} MB`,
+          });
+        });
+        if (res.provider === 'gdrive') {
+          gdriveCount += 1;
+        }
+        if (!res.cloudUploaded) {
+          localOnlyCount += 1;
+        }
+
+        const finalTitle =
+          total === 1 && saveTitle.trim() ? saveTitle.trim() : q.title || q.file.name;
+
+        createdItems.push({
+          id: itemId,
+          type: q.type,
+          title: finalTitle,
+          subtitle: `${q.sizeMB.toFixed(2)} MB${q.duration ? ` • ${q.duration}` : ''}`,
+          thumbnail: q.thumbnail || undefined,
+          tags,
+          fileSizeMB: q.sizeMB,
+          duration: q.duration,
+          mimeType: q.file.type || undefined,
+          fileName: q.file.name,
+          driveFileId: res.driveFileId,
+          storagePath: res.storagePath,
+          localMediaId: res.localMediaId,
+          localOnlyReason: res.localOnlyReason,
+          createdAt: 'เมื่อสักครู่',
+        });
+
+        setQueuedFiles((prev) =>
+          prev.map((item) => (item.id === q.id ? { ...item, status: 'done' } : item))
+        );
+      }
+
+      appendItemsToBoard(createdItems, saveTargetBoardId, inlineNewBoardName);
+      if (gdriveCount > 0 && authUser?.id) {
+        void refreshDriveStatus(authUser.id);
+      }
+      setUploadProgress(null);
+      setQueuedFiles([]);
+      setInlineNewBoardName('');
+      setSaveTagsInput('');
+      setUniversalSaveOpen(false);
+      showToast(
+        gdriveCount === createdItems.length
+          ? `อัปโหลด ${createdItems.length} ไฟล์ขึ้น Google Drive เรียบร้อย! (เปิดดูได้ทุกเครื่อง)`
+          : localOnlyCount > 0
+          ? `บันทึก ${createdItems.length} ไฟล์เรียบร้อย (เก็บในเครื่อง — เชื่อมต่อ Google Drive เพื่อซิงค์ข้ามเครื่อง)`
+          : `บันทึกและซิงค์ ${createdItems.length} ไฟล์ขึ้นคลาวด์เรียบร้อย!`
+      );
+      return;
+    }
+
+    const rawContent = saveUrlOrContent.trim();
+    if (!rawContent && !saveTitle.trim()) return;
+    const title =
+      saveTitle.trim() ||
+      (rawContent ? rawContent.replace(/^https?:\/\/(www\.)?/, '').slice(0, 42) : 'รายการใหม่');
+    const ytThumb = rawContent ? getYouTubeThumbnail(rawContent) : null;
+
+    const newItem: SavedItem = {
+      id: uid('item'),
+      type: saveType,
+      title,
+      subtitle:
+        saveType === 'link' || saveType === 'video'
+          ? rawContent.replace(/^https?:\/\//, '').slice(0, 42)
+          : saveType === 'file'
+          ? `${saveFileSizeMB || 0.5} MB`
+          : 'บันทึกด่วน',
+      url: saveType === 'link' || saveType === 'video' ? rawContent : undefined,
+      content: saveType === 'note' ? rawContent : undefined,
+      thumbnail:
+        saveThumbnail ||
+        ytThumb ||
+        (saveType === 'image' && /^https?:\/\//i.test(rawContent) ? rawContent : undefined),
+      tags,
+      fileSizeMB: saveFileSizeMB || (saveType === 'image' ? 0.5 : 0.05),
+      duration: saveType === 'video' ? 'วิดีโอ' : undefined,
+      createdAt: 'เมื่อสักครู่',
+    };
+
+    appendItemsToBoard([newItem], saveTargetBoardId, inlineNewBoardName);
+    setInlineNewBoardName('');
+    setSaveTagsInput('');
+    setUniversalSaveOpen(false);
+    showToast(`บันทึก "${title}" เรียบร้อย!`);
+  };
+
+  const handleDownloadItems = async (items: SavedItem[], bundleName: string) => {
+    if (bulkDownload) {
+      showToast('กำลังเตรียมไฟล์ดาวน์โหลดอยู่ กรุณารอสักครู่...');
+      return;
+    }
+    if (items.length === 0) {
+      showToast('ยังไม่มีรายการให้ดาวน์โหลด');
+      return;
+    }
+    setBulkDownload({ current: 0, total: items.length, label: items[0].title });
+    try {
+      const res = await downloadItemsBundle(items, bundleName, authUser?.id, (current, total, label) => {
+        setBulkDownload({ current, total, label });
+      });
+      if (res.downloaded === 0) {
+        showToast('ไม่สามารถดึงไฟล์ได้ (ลองเชื่อมต่อ Google Drive ใหม่แล้วลองอีกครั้ง)');
+      } else if (res.asZip) {
+        showToast(
+          res.failed > 0
+            ? `ดาวน์โหลด ${bundleName}.zip แล้ว (${res.downloaded} รายการ, ข้าม ${res.failed})`
+            : `ดาวน์โหลด ${bundleName}.zip เรียบร้อย (${res.downloaded} รายการ)`
+        );
+      } else {
+        showToast(`เริ่มดาวน์โหลด "${items[0].title}" แล้ว`);
+      }
+    } finally {
+      setBulkDownload(null);
+    }
+  };
+
+  const handleDownloadBoard = (board: Board) => {
+    setOpenMenuBoardId(null);
+    if (board.items.length === 0) {
+      showToast('บอร์ดนี้ยังไม่มีรายการให้ดาวน์โหลด');
+      return;
+    }
+    const totalMB = board.items.reduce((acc, it) => acc + (it.fileSizeMB || 0), 0);
+    const sizeText = totalMB > 0 ? ` • ขนาดรวมประมาณ ${formatStorageMB(totalMB)}` : '';
+    setConfirmDelete({
+      title: `ดาวน์โหลดทั้งบอร์ด "${board.title}"?`,
+      description: `ระบบจะดึงไฟล์ทั้งหมด ${board.items.length} รายการ${sizeText} มัดรวมเป็นไฟล์ ${board.items.length > 1 ? `${board.title}.zip` : 'ต้นฉบับ'} ลงเครื่องของคุณ`,
+      confirmLabel: board.items.length > 1 ? 'เริ่มดาวน์โหลด (.zip)' : 'เริ่มดาวน์โหลด',
+      variant: 'primary',
+      onConfirm: () => {
+        void handleDownloadItems(board.items, board.title);
+      },
+    });
+  };
+
+  const toggleSelectItem = (itemId: string) => {
+    setSelectedItemIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  };
+
+  const handleDeleteSelectedItems = (boardId: string) => {
+    if (selectedItemIds.length === 0) return;
+    const board = state.boards.find((b) => b.id === boardId);
+    if (!board) return;
+    const targets = board.items.filter((it) => selectedItemIds.includes(it.id));
+    if (targets.length === 0) return;
+    const now = Date.now();
+    const trashedEntries: TrashedItem[] = targets.map((it) => ({
+      item: it,
+      sourceBoardId: board.id,
+      sourceBoardTitle: board.title,
+      trashedAt: 'ลบเมื่อสักครู่',
+      trashedAtMs: now,
+    }));
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id === boardId
+          ? {
+              ...b,
+              items: b.items.filter((it) => !selectedItemIds.includes(it.id)),
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+            }
+          : b
+      ),
+      trashedItems: [...trashedEntries, ...(prev.trashedItems ?? [])],
+    }));
+    const count = targets.length;
+    setSelectedItemIds([]);
+    setSelectMode(false);
+    showToast(`ย้าย ${count} รายการไปที่ถังขยะแล้ว`);
+  };
+
+  const processDroppedFilesOrText = async (
+    files: FileList | File[] | null,
+    textData?: string,
+    keepModalBoard?: boolean
+  ) => {
+    const targetBoard =
+      keepModalBoard && saveTargetBoardId ? saveTargetBoardId : LOOSE_BOARD_ID;
+    const fileList = files ? Array.from(files) : [];
+
+    if (fileList.length > 0) {
+      setSaveTargetBoardId(targetBoard);
+      setUniversalSaveOpen(true);
+      setUploadProgress({
+        active: true,
+        current: 0,
+        total: fileList.length,
+        label: `กำลังสร้างภาพตัวอย่าง ${fileList.length} ไฟล์...`,
+      });
+
+      const prepared: typeof queuedFiles = [];
+      for (let i = 0; i < fileList.length; i++) {
+        const file = fileList[i];
+        const type = classifyFile(file);
+        const sizeMB = Math.max(0.01, +(file.size / (1024 * 1024)).toFixed(2));
+        let thumbnail = '';
+        let duration: string | undefined;
+
+        if (type === 'image') {
+          thumbnail = await generateImageThumbnail(file);
+        } else if (type === 'video') {
+          const poster = await generateVideoPoster(file);
+          thumbnail = poster.thumbnail;
+          duration = poster.duration;
+        }
+
+        prepared.push({
+          id: uid('qf'),
+          file,
+          type,
+          title: file.name.replace(/\.[^.]+$/, '') || file.name,
+          sizeMB,
+          thumbnail,
+          duration,
+          status: 'ready',
+        });
+      }
+
+      setQueuedFiles((prev) => [...prev, ...prepared]);
+      if (prepared.length > 0) {
+        setSaveType(prepared[0].type);
+        if (prepared.length === 1 && !saveTitle.trim()) {
+          setSaveTitle(prepared[0].title);
+        }
+      }
+      setUploadProgress(null);
+      return;
+    }
+
+    if (textData && textData.trim()) {
+      const detected = detectItemTypeFromInput(textData);
+      setSaveTargetBoardId(targetBoard);
+      setSaveType(detected);
+      setSaveTitle(
+        detected === 'link' || detected === 'video'
+          ? textData.trim().replace(/^https?:\/\/(www\.)?/, '').slice(0, 38)
+          : textData.trim().slice(0, 36)
+      );
+      setSaveUrlOrContent(textData.trim());
+      setSaveThumbnail(getYouTubeThumbnail(textData.trim()) || '');
+      setUniversalSaveOpen(true);
+    }
+  };
+
+  const handleDropOnCard = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingOver(false);
+    if (e.dataTransfer.types.includes('text/pinora-board') || e.dataTransfer.types.includes('text/pinora-item')) {
+      return;
+    }
+    const files = e.dataTransfer.files;
+    const text = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
+    processDroppedFilesOrText(files, text);
+  };
+
+  const handleCopyText = (text: string) => {
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(() => showToast('คัดลอกแล้ว!'));
+    }
+  };
+
+  const handleExportJSON = () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pinora-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('ส่งออกไฟล์สำรองข้อมูลเรียบร้อย');
+    setProfileMenuOpen(false);
+  };
+
+  const handleImportJSON = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as PinoraState;
+        if (parsed && Array.isArray(parsed.boards)) {
+          setState({ ...parsed, updatedAt: Date.now() });
+          showToast('นำเข้าข้อมูลสำรองเรียบร้อย!');
+        } else {
+          showToast('ไฟล์สำรองข้อมูลไม่ถูกต้อง');
+        }
+      } catch {
+        showToast('อ่านไฟล์สำรองข้อมูลไม่สำเร็จ');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+    setProfileMenuOpen(false);
+  };
+
+  const handleSaveProfileName = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = editProfileName.trim() || 'โปรไฟล์ของฉัน';
+    updateState((prev) => ({
+      ...prev,
+      profile: { ...prev.profile, displayName: clean },
+    }));
+    setProfileEditOpen(false);
+    showToast('บันทึกชื่อโปรไฟล์แล้ว');
+  };
+
+  // --------------------------------------------------------------------------
+  // BOARD CARD RENDERER
+  // --------------------------------------------------------------------------
+
+  const renderBoardCard = (board: Board) => {
+    const progress = getBoardProgress(board);
+    const imageItems = board.items.filter((it) => it.thumbnail).map((it) => it.thumbnail!);
+    const previewCover = board.coverImage || imageItems[0];
+    const isDraggingThis = draggingBoardId === board.id;
+    const isDragTarget = dragOverBoardId === board.id && draggingBoardId !== board.id;
+
+    return (
+      <div
+        key={board.id}
+        draggable={!board.isTrashed && !board.isArchived}
+        onDragStart={(e) => {
+          setDraggingBoardId(board.id);
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/pinora-board', board.id);
+        }}
+        onDragOver={(e) => {
+          if (!draggingBoardId || draggingBoardId === board.id) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          setDragOverBoardId(board.id);
+        }}
+        onDragLeave={() => {
+          if (dragOverBoardId === board.id) setDragOverBoardId(null);
+        }}
+        onDrop={(e) => {
+          if (!draggingBoardId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (draggingBoardId !== board.id) {
+            reorderBoards(draggingBoardId, board.id);
+          }
+          setDraggingBoardId(null);
+          setDragOverBoardId(null);
+        }}
+        onDragEnd={() => {
+          setDraggingBoardId(null);
+          setDragOverBoardId(null);
+        }}
+        onClick={() => {
+          setSelectedBoardId(board.id);
+          setDetailFilter('all');
+        }}
+        className={`group relative bg-[#111216]/90 backdrop-blur-md rounded-[22px] p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
+          isDraggingThis
+            ? 'opacity-45 scale-[0.98] border-white/30'
+            : isDragTarget
+            ? 'border-white ring-2 ring-white/45 scale-[1.02] shadow-[0_16px_40px_rgba(255,255,255,0.12)]'
+            : 'border-white/10 hover:border-white/25 hover:shadow-[0_14px_34px_rgba(255,255,255,0.06)] hover:-translate-y-0.5'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-2 mb-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {!board.isTrashed && !board.isArchived && (
+              <span
+                title="ลากเพื่อสลับลำดับบอร์ด"
+                className="text-zinc-600 group-hover:text-zinc-300 cursor-grab active:cursor-grabbing -ml-1 transition-colors shrink-0"
+              >
+                <GripVertical className="w-4 h-4" />
+              </span>
+            )}
+            <div className="w-8 h-8 rounded-xl bg-white/[0.07] border border-white/10 flex items-center justify-center shrink-0">
+              {renderBoardIcon(board.iconKey)}
+            </div>
+            <div className="min-w-0">
+              <h3 className="font-semibold text-[15px] text-zinc-100 truncate leading-tight">
+                {board.title}
+              </h3>
+              <p className="text-[11.5px] text-zinc-500 mt-0.5">
+                {board.isTrashed
+                  ? `${board.items.length} รายการ • ${getTrashRemainingLabel(board.trashedAtMs, trashRetentionDays)}`
+                  : `${board.items.length} รายการ • ${board.updatedAt}`}
+              </p>
+            </div>
+          </div>
+
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              aria-label="ตัวเลือกบอร์ด"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenMenuBoardId(openMenuBoardId === board.id ? null : board.id);
+              }}
+              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.07] transition-colors"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+            {openMenuBoardId === board.id && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute right-0 top-8 z-30 w-44 bg-[#121318]/95 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 py-1.5 text-[13px]"
+              >
+                {!board.isTrashed && !board.isArchived ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenuBoardId(null);
+                        openUniversalSave(board.id);
+                      }}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> เพิ่มรายการใหม่
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEditBoard(board)}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                    >
+                      <Pencil className="w-3.5 h-3.5" /> แก้ไขบอร์ด
+                    </button>
+                    {board.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadBoard(board)}
+                        className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                      >
+                        <Download className="w-3.5 h-3.5" /> โหลดทั้งบอร์ด (.zip)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={(e) => togglePinBoard(board.id, e)}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                    >
+                      <Pin className="w-3.5 h-3.5" /> {board.isPinned ? 'เลิกปักหมุด' : 'ปักหมุดบอร์ด'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => archiveBoard(board.id)}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                    >
+                      <Archive className="w-3.5 h-3.5" /> เก็บเข้าคลังถาวร
+                    </button>
+                    <div className="my-1 border-t border-white/[0.08]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenuBoardId(null);
+                        setConfirmDelete({
+                          title: `ย้ายบอร์ด "${board.title}" ไปถังขยะ?`,
+                          description: `บอร์ดนี้มี ${board.items.length} รายการ (คุณยังสามารถเข้าไปกู้คืนจากแท็บถังขยะได้ภายหลัง)`,
+                          confirmLabel: 'ย้ายไปถังขยะ',
+                          onConfirm: () => trashBoard(board.id),
+                        });
+                      }}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-400 hover:bg-rose-500/15"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> ย้ายไปถังขยะ
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => restoreBoard(board.id)}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-emerald-400 hover:bg-emerald-500/15"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" /> กู้คืนบอร์ด
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenMenuBoardId(null);
+                        setConfirmDelete({
+                          title: `ยืนยันลบบอร์ด "${board.title}" ถาวร?`,
+                          description: `บอร์ดนี้และไฟล์ทั้งหมด ${board.items.length} รายการจะถูกลบออกจากระบบและ Google Drive อย่างถาวร (ไม่สามารถกู้คืนได้)`,
+                          confirmLabel: 'ยืนยันลบถาวร',
+                          onConfirm: () => deleteBoardPermanently(board.id),
+                        });
+                      }}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-rose-400 hover:bg-rose-500/15"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> ลบถาวร
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {board.layout === 'collage-2x2' && imageItems.length >= 2 ? (
+          <div className="grid grid-cols-2 gap-2 mb-3">
+            {imageItems.slice(0, 4).map((src, idx) => (
+              <div key={idx} className="rounded-xl overflow-hidden aspect-[4/3] bg-white/[0.07]">
+                <img src={src} alt="" className="w-full h-full object-cover" />
+              </div>
+            ))}
+          </div>
+        ) : previewCover ? (
+          <div className="relative rounded-2xl overflow-hidden mb-3 aspect-[16/9.5] bg-white/[0.07]">
+            <img
+              src={previewCover}
+              alt={board.title}
+              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+            />
+            {board.layout === 'video-feature' && (
+              <div className="absolute inset-0 bg-slate-950/25 flex items-center justify-center">
+                <div className="w-11 h-11 rounded-full bg-slate-950/55 border-2 border-white/90 flex items-center justify-center text-white">
+                  <Play className="w-4 h-4 fill-white ml-0.5" />
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            className={`rounded-2xl mb-3 aspect-[16/8.5] bg-gradient-to-br ${getBoardGradient(
+              board.iconKey
+            )} p-4 flex flex-col justify-between text-white relative overflow-hidden`}
+          >
+            <div className="w-8 h-8 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center">
+              <Sparkles className="w-4 h-4 text-white" />
+            </div>
+            <div>
+              <p className="font-semibold text-[14px] truncate">{board.title}</p>
+              <p className="text-[11.5px] text-white/80">
+                {board.items.length === 0 ? 'คลิกเพื่อเพิ่มลิงก์ รูปภาพ หรือโน้ต' : `${board.items.length} รายการที่เก็บไว้`}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {board.checklist.length > 0 && (
+          <div className="mt-0.5">
+            <div className="flex items-center gap-2.5 mb-2.5">
+              <div className="flex-1 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-zinc-400 to-white transition-all duration-300"
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+              <span className="text-[11.5px] font-semibold text-zinc-300 tabular-nums">
+                {progress}%
+              </span>
+            </div>
+
+            <div className="space-y-1.5">
+              {board.checklist.slice(0, 3).map((task) => (
+                <button
+                  key={task.id}
+                  type="button"
+                  onClick={(e) => toggleChecklist(board.id, task.id, e)}
+                  className="w-full flex items-center gap-2 text-left py-0.5"
+                >
+                  <span
+                    className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      task.done
+                        ? 'bg-white text-zinc-950'
+                        : 'border-2 border-white/25 bg-zinc-900'
+                    }`}
+                  >
+                    {task.done && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                  </span>
+                  <span
+                    className={`text-[12.5px] truncate ${
+                      task.done ? 'text-zinc-500 line-through' : 'text-zinc-300'
+                    }`}
+                  >
+                    {task.text}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-3 pt-2.5 border-t border-white/[0.08] flex items-center justify-between">
+          <span className="text-[11px] text-zinc-500">
+            {board.items[0]?.title ? `ล่าสุด: ${board.items[0].title.slice(0, 18)}` : 'พร้อมใช้งาน'}
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="ติดดาว"
+              title={board.isStarred ? 'เลิกติดดาว (รายการโปรด)' : 'ติดดาว (ทำเครื่องหมายรายการโปรด)'}
+              onClick={(e) => toggleStarBoard(board.id, e)}
+              className="p-1.5 rounded-lg hover:bg-amber-400/15 transition-colors"
+            >
+              <Star
+                className={`w-3.5 h-3.5 transition-colors ${
+                  board.isStarred ? 'text-amber-400 fill-amber-400' : 'text-zinc-500 hover:text-amber-300'
+                }`}
+              />
+            </button>
+            <button
+              type="button"
+              aria-label="ปักหมุด"
+              title={board.isPinned ? 'เลิกปักหมุด' : 'ปักหมุด (ตรึงบอร์ดนี้ไว้บนสุดเสมอ)'}
+              onClick={(e) => togglePinBoard(board.id, e)}
+              className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+            >
+              <Pin
+                className={`w-3.5 h-3.5 transition-colors ${
+                  board.isPinned ? 'text-white fill-white' : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // --------------------------------------------------------------------------
+  // SIDEBAR
+  // --------------------------------------------------------------------------
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full px-4 py-5 select-none">
+      <button
+        type="button"
+        onClick={() => {
+          setNav('home');
+          setQuickFilter('all');
+          setSearchQuery('');
+          setMobileMenuOpen(false);
+        }}
+        className="flex items-center gap-2.5 px-1 mb-5 text-left"
+      >
+        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-zinc-100 to-zinc-400 flex items-center justify-center shadow-md shadow-white/10 shrink-0">
+          <Sparkles className="w-5 h-5 text-zinc-950 fill-zinc-950/20" />
+        </div>
+        <div>
+          <div className="text-[21px] font-bold tracking-tight text-white leading-none">Pinora</div>
+          <div className="text-[10.5px] text-zinc-500 mt-0.5 font-medium">เก็บไว้ ค้นหาง่าย ไม่หล่นหาย</div>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
+          setCreateBoardOpen(true);
+          setMobileMenuOpen(false);
+        }}
+        className="w-full py-2.5 px-4 rounded-2xl bg-white hover:bg-zinc-200 text-zinc-950 font-semibold text-[14px] flex items-center justify-center gap-2 shadow-[0_4px_20px_rgba(255,255,255,0.16)] transition-all active:scale-[0.98] mb-4"
+      >
+        <Plus className="w-4 h-4 stroke-[2.5]" />
+        สร้างบอร์ดใหม่
+      </button>
+
+      <nav className="space-y-0.5">
+        {[
+          { id: 'home' as NavSection, label: 'หน้าหลัก', icon: Home, count: null },
+          { id: 'boards' as NavSection, label: 'บอร์ดของฉัน', icon: LayoutGrid, count: activeBoards.length },
+          {
+            id: 'starred' as NavSection,
+            label: 'รายการโปรด',
+            icon: Star,
+            count: activeBoards.filter((b) => b.isStarred).length,
+          },
+          {
+            id: 'shared' as NavSection,
+            label: 'แชร์กับฉัน',
+            icon: Users,
+            count: activeBoards.filter((b) => b.isShared).length,
+          },
+          {
+            id: 'archive' as NavSection,
+            label: 'คลังเก็บถาวร',
+            icon: Archive,
+            count: state.boards.filter((b) => b.isArchived && !b.isTrashed).length,
+          },
+          {
+            id: 'trash' as NavSection,
+            label: 'ถังขยะ',
+            icon: Trash2,
+            count: state.boards.filter((b) => b.isTrashed).length + (state.trashedItems?.length ?? 0),
+          },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = nav === item.id && quickFilter === 'all';
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => {
+                setNav(item.id);
+                setQuickFilter('all');
+                setMobileMenuOpen(false);
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[13.5px] font-medium border transition-colors ${
+                active
+                  ? 'bg-white/10 text-white border-white/15'
+                  : 'border-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <Icon
+                  className={`w-4 h-4 ${
+                    item.id === 'starred' && active
+                      ? 'text-amber-400 fill-amber-400'
+                      : active
+                      ? 'text-zinc-200'
+                      : 'text-zinc-400'
+                  }`}
+                />
+                <span>{item.label}</span>
+              </span>
+              {item.count !== null && (
+                <span
+                  className={`text-[11.5px] tabular-nums ${
+                    item.count === 0
+                      ? 'text-zinc-500'
+                      : item.id === 'starred'
+                      ? 'text-amber-300 font-semibold'
+                      : active
+                      ? 'text-white font-semibold'
+                      : 'text-zinc-400 font-medium'
+                  }`}
+                >
+                  {item.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="my-3 border-t border-white/10" />
+
+      <div className="flex-1 overflow-y-auto">
+        <p className="px-3 mb-2 text-[12px] font-semibold text-zinc-400 tracking-wide">ตัวกรองด่วน</p>
+        <div className="space-y-0.5">
+          {[
+            { id: 'all' as QuickFilterType, label: 'ทั้งหมด', icon: CheckCircle2, count: filterCounts.all },
+            { id: 'image' as QuickFilterType, label: 'รูปภาพ', icon: ImageIcon, count: filterCounts.image },
+            { id: 'video' as QuickFilterType, label: 'วิดีโอ', icon: Video, count: filterCounts.video },
+            { id: 'file' as QuickFilterType, label: 'ไฟล์เอกสาร', icon: FileText, count: filterCounts.file },
+            { id: 'link' as QuickFilterType, label: 'ลิงก์', icon: Link2, count: filterCounts.link },
+            { id: 'task' as QuickFilterType, label: 'รายการงาน', icon: CheckSquare, count: filterCounts.task },
+          ].map((f) => {
+            const Icon = f.icon;
+            const active = quickFilter === f.id;
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => {
+                  setQuickFilter(f.id);
+                  if (nav === 'archive' || nav === 'trash') setNav('home');
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] border transition-colors ${
+                  active
+                    ? 'bg-white/10 text-white border-white/15 font-semibold'
+                    : 'border-transparent text-zinc-300 hover:bg-white/[0.05] hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className={`w-4 h-4 ${active ? 'text-zinc-200' : 'text-zinc-500'}`} />
+                  {f.label}
+                </span>
+                <span
+                  className={`text-[12px] tabular-nums ${
+                    active ? 'text-white font-semibold' : 'text-zinc-500'
+                  }`}
+                >
+                  {f.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Show Google Login / Drive Connect Card ONLY when not yet fully connected */}
+      {(!authUser || !driveConnected) && (
+        <div className="mt-4 rounded-2xl p-3.5 bg-gradient-to-br from-zinc-900/95 via-[#12141A] to-zinc-950 border border-white/15">
+          <div className="flex items-center gap-2 mb-1">
+            {authUser ? (
+              <Cloud className="w-4 h-4 text-zinc-100" />
+            ) : (
+              <CloudOff className="w-4 h-4 text-zinc-200" />
+            )}
+            <span className="font-bold text-[13px] text-zinc-100">
+              {authUser ? 'เชื่อมต่อ Google Drive' : 'ซิงค์ข้ามมือถือ-คอม'}
+            </span>
+          </div>
+          <p className="text-[11px] text-zinc-400 mb-3">
+            {authUser
+              ? 'เชื่อมสิทธิ์ Drive เพื่ออัปโหลดคลิปใหญ่ข้ามเครื่อง'
+              : 'ล็อกอิน Google + Drive เพื่อเปิดดูได้ทุกเครื่อง'}
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (authUser && !driveConnected) handleGoogleLogin();
+              else setAuthModalOpen(true);
+              setMobileMenuOpen(false);
+            }}
+            className="w-full py-2 px-3 rounded-xl bg-white text-zinc-950 border border-white/20 text-[12px] font-semibold flex items-center justify-center gap-2 shadow-sm hover:bg-zinc-200 transition-colors"
+          >
+            <GoogleIcon className="w-4 h-4" />
+            {authUser ? 'เชื่อมต่อ Google Drive' : 'ล็อกอินด้วย Google'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  // --------------------------------------------------------------------------
+  // MAIN RENDER
+  // --------------------------------------------------------------------------
+
+  const storageCircleRadius = 25;
+  const storageCircumference = 2 * Math.PI * storageCircleRadius;
+  const storageDashOffset =
+    storageCircumference - (heroStats.storagePct / 100) * storageCircumference;
+
+  return (
+    <div
+      className="min-h-screen w-full text-zinc-100 flex relative overflow-x-hidden transition-colors duration-300"
+      style={{
+        background:
+          'radial-gradient(circle at 84% 6%, var(--pinora-glow-1) 0%, transparent 42%), radial-gradient(circle at 12% 88%, var(--pinora-glow-2) 0%, transparent 45%), var(--pinora-bg)',
+      }}
+    >
+      <aside
+        className="hidden lg:flex w-[234px] shrink-0 backdrop-blur-xl border-r border-white/10 sticky top-0 h-screen transition-colors duration-300"
+        style={{ backgroundColor: 'var(--pinora-sidebar)' }}
+      >
+        {sidebarContent}
+      </aside>
+
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-900/35 backdrop-blur-sm"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <div className="relative w-[256px] max-w-[82vw] bg-[#0C0D11] h-full shadow-2xl border-r border-white/10 z-10">
+            <button
+              type="button"
+              aria-label="ปิดเมนู"
+              onClick={() => setMobileMenuOpen(false)}
+              className="absolute top-4 right-3 p-1.5 rounded-lg text-zinc-500 hover:bg-white/[0.07]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            {sidebarContent}
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        <header
+          className="sticky top-0 z-30 px-4 sm:px-6 lg:px-8 py-3.5 backdrop-blur-xl border-b border-white/[0.06] flex items-center justify-between gap-3 transition-colors duration-300"
+          style={{ backgroundColor: 'var(--pinora-header)' }}
+        >
+          <div className="flex items-center gap-2.5 flex-1 max-w-xl relative">
+            <button
+              type="button"
+              aria-label="เปิดเมนู"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-xl bg-zinc-900/90 border border-white/10 text-zinc-300 shadow-sm"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => window.setTimeout(() => setSearchFocused(false), 180)}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ค้นหาทุกอย่าง... (Ctrl + K)"
+                className="w-full pl-11 pr-9 py-2.5 rounded-full bg-zinc-900/90 border border-white/10 text-[13.5px] text-zinc-100 placeholder:text-zinc-500 shadow-[0_4px_20px_rgba(0,0,0,0.45)] focus:outline-none focus:ring-2 focus:ring-white/25 focus:border-white/30 transition-all"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="ล้างคำค้นหา"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-full text-zinc-500 hover:bg-white/[0.07]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {searchFocused && searchQuery.trim().length > 0 && (
+                <div className="absolute left-0 right-0 top-12 bg-[#121318] rounded-2xl shadow-2xl border border-white/15 p-2 z-40">
+                  <div className="px-3 py-1 text-[11px] font-semibold text-zinc-500">
+                    ผลการค้นหาทันที ({instantSearchHits.length})
+                  </div>
+                  {instantSearchHits.length === 0 ? (
+                    <div className="px-3 py-4 text-center text-[13px] text-zinc-500">
+                      ไม่พบข้อมูลที่ตรงกับ "{searchQuery}"
+                    </div>
+                  ) : (
+                    instantSearchHits.map((hit) => (
+                      <button
+                        key={hit.id}
+                        type="button"
+                        onMouseDown={() => {
+                          if (hit.looseItem) {
+                            openItemViewer(hit.looseItem, looseItems);
+                          } else {
+                            setSelectedBoardId(hit.boardId);
+                          }
+                          setSearchFocused(false);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl hover:bg-white/[0.07] flex items-center justify-between text-left"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-medium text-zinc-100 truncate">{hit.label}</p>
+                          <p className="text-[11px] text-zinc-500 truncate">{hit.sub}</p>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* Primary Google Sign-In / Sync Status Pill */}
+            <button
+              type="button"
+              onClick={() => (authUser ? handleManualSync() : setAuthModalOpen(true))}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-[12.5px] font-semibold border shadow-sm transition-all ${
+                authUser
+                  ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'bg-white/10 border-white/20 text-zinc-100 hover:bg-white/15'
+              }`}
+            >
+              {authUser ? (
+                <>
+                  <Cloud className="w-4 h-4" />
+                  <span className="hidden sm:inline">
+                    {syncStatus === 'syncing' ? 'กำลังซิงค์...' : 'ซิงค์ Google แล้ว'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <GoogleIcon className="w-4 h-4" />
+                  <span className="hidden sm:inline">เข้าสู่ระบบด้วย Google</span>
+                </>
+              )}
+            </button>
+
+            {/* Theme Switcher */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="เปลี่ยนธีมหน้าเว็บ"
+                title="เปลี่ยนธีมหน้าเว็บ"
+                onClick={() => {
+                  setThemeMenuOpen(!themeMenuOpen);
+                  setNotifOpen(false);
+                  setProfileMenuOpen(false);
+                }}
+                className="relative w-10 h-10 rounded-full bg-zinc-900/90 border border-white/10 flex items-center justify-center text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/90 shadow-sm transition-colors"
+              >
+                <Palette className="w-[18px] h-[18px]" />
+              </button>
+
+              {themeMenuOpen && (
+                <div className="absolute right-0 top-12 w-64 bg-[#121318]/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 p-2.5 z-40">
+                  <div className="px-2 py-1.5 mb-1 flex items-center justify-between">
+                    <span className="font-semibold text-[13px] text-zinc-100">ธีมหน้าเว็บ</span>
+                    <span className="text-[11px] text-zinc-500">บันทึกอัตโนมัติ</span>
+                  </div>
+                  <div className="space-y-1">
+                    {THEME_OPTIONS.map((t) => {
+                      const isSelected = theme === t.id;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => {
+                            setTheme(t.id);
+                            setThemeMenuOpen(false);
+                            showToast(`เปลี่ยนเป็นธีม${t.label}แล้ว`);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2.5 px-2.5 py-2 rounded-xl text-left transition-colors border ${
+                            isSelected
+                              ? 'bg-white/10 border-white/15 text-white'
+                              : 'border-transparent hover:bg-white/[0.06] text-zinc-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="w-6 h-6 rounded-full border border-white/20 shrink-0 flex items-center justify-center shadow-inner"
+                              style={{ backgroundColor: t.swatchBg }}
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full"
+                                style={{ backgroundColor: t.swatchAccent }}
+                              />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-semibold leading-tight truncate">
+                                {t.label}
+                              </div>
+                              <div className="text-[10.5px] text-zinc-500 truncate">
+                                {t.subtitle}
+                              </div>
+                            </div>
+                          </div>
+                          {isSelected && <Check className="w-4 h-4 shrink-0 text-emerald-400" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Notifications */}
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="การแจ้งเตือน"
+                onClick={() => {
+                  setNotifOpen(!notifOpen);
+                  setThemeMenuOpen(false);
+                  setProfileMenuOpen(false);
+                }}
+                className="relative w-10 h-10 rounded-full bg-zinc-900/90 border border-white/10 flex items-center justify-center text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/90 shadow-sm"
+              >
+                <Bell className="w-[18px] h-[18px]" />
+                {unreadNotifications > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-[#07080A]">
+                    {unreadNotifications}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 top-12 w-80 max-w-[90vw] bg-[#121318]/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 p-3 z-40">
+                  <div className="flex items-center justify-between mb-2 px-1">
+                    <span className="font-semibold text-[13.5px] text-zinc-100">การแจ้งเตือน</span>
+                    {state.notifications.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateState((prev) => ({
+                            ...prev,
+                            notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+                          }))
+                        }
+                        className="text-[11.5px] text-zinc-200 hover:underline"
+                      >
+                        อ่านทั้งหมด
+                      </button>
+                    )}
+                  </div>
+                  {state.notifications.length === 0 ? (
+                    <p className="text-center text-[12.5px] text-zinc-500 py-5">ยังไม่มีการแจ้งเตือน</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                      {state.notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          className={`p-2.5 rounded-xl text-[12.5px] ${
+                            n.read ? 'bg-zinc-900/60 text-zinc-400' : 'bg-white/[0.06] text-zinc-200'
+                          }`}
+                        >
+                          <p className="leading-snug">{n.text}</p>
+                          <p className="text-[11px] text-zinc-500 mt-1">{n.time}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Profile Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfileMenuOpen(!profileMenuOpen);
+                  setNotifOpen(false);
+                  setThemeMenuOpen(false);
+                }}
+                className="flex items-center gap-1.5 p-1 pr-2.5 rounded-full bg-zinc-900/90 border border-white/10 hover:bg-zinc-800/90 shadow-sm"
+              >
+                {displayAvatarUrl && !avatarError ? (
+                  <img
+                    src={displayAvatarUrl}
+                    alt={displayAccountName}
+                    referrerPolicy="no-referrer"
+                    onError={() => setAvatarError(true)}
+                    className="w-8 h-8 rounded-full object-cover ring-1 ring-white/20"
+                  />
+                ) : (
+                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-zinc-100 to-zinc-400 text-zinc-950 flex items-center justify-center">
+                    <UserIcon className="w-4 h-4" />
+                  </div>
+                )}
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="absolute right-0 top-12 w-60 bg-[#121318]/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-white/10 py-2 z-40 text-[13px]">
+                  <div className="px-3.5 py-2 border-b border-white/[0.08]">
+                    <p className="font-semibold text-zinc-100 truncate">{displayAccountName}</p>
+                    <p className="text-[11px] text-zinc-500 truncate">
+                      {authUser ? authUser.email : 'ยังไม่ได้ล็อกอิน (เก็บในเครื่อง)'}
+                    </p>
+                  </div>
+
+                  {!authUser && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditProfileName(state.profile.displayName);
+                        setProfileEditOpen(true);
+                        setProfileMenuOpen(false);
+                      }}
+                      className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                    >
+                      <Pencil className="w-4 h-4" /> แก้ไขชื่อโปรไฟล์
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThemeMenuOpen(true);
+                      setProfileMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Palette className="w-4 h-4" /> ธีมหน้าเว็บ
+                    </span>
+                    <span className="text-[11px] text-zinc-500">
+                      {THEME_OPTIONS.find((t) => t.id === theme)?.label}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthModalOpen(true);
+                      setProfileMenuOpen(false);
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <GoogleIcon className="w-4 h-4" /> {authUser ? 'สถานะซิงค์บัญชี Google' : 'ล็อกอินด้วย Google'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportJSON}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <Download className="w-4 h-4" /> สำรองข้อมูล (ส่งออกไฟล์)
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fileImportRef.current?.click()}
+                    className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <FileUp className="w-4 h-4" /> นำเข้าข้อมูลสำรอง
+                  </button>
+
+                  {authUser && (
+                    <>
+                      <div className="my-1 border-t border-white/[0.08]" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setConfirmDelete({
+                            title: 'ยืนยันออกจากระบบ?',
+                            description:
+                              'ข้อมูลที่ซิงค์บนคลาวด์และ Google Drive จะยังปลอดภัยเหมือนเดิม และระบบจะล้างแคชรูป/วิดีโอในเครื่องนี้ให้อัตโนมัติ',
+                            confirmLabel: 'ออกจากระบบ',
+                            onConfirm: () => {
+                              void handleSignOut();
+                            },
+                          });
+                        }}
+                        className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-rose-400 hover:bg-rose-500/15"
+                      >
+                        <LogOut className="w-4 h-4" /> ออกจากระบบ
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              <input
+                ref={fileImportRef}
+                type="file"
+                accept="application/json"
+                className="hidden"
+                onChange={handleImportJSON}
+              />
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 pb-10 space-y-6">
+          {nav === 'home' && quickFilter === 'all' && !searchQuery.trim() && (
+            <section
+              data-keep-dark="true"
+              className="relative rounded-[26px] overflow-hidden bg-[#050507] border border-white/15 shadow-[0_16px_48px_rgba(0,0,0,0.65)] min-h-[196px] flex flex-col md:flex-row items-stretch md:items-center justify-between p-6 sm:p-7 gap-5"
+            >
+              <img
+                src="/kirito-hero.jpg"
+                alt="Pinora Hero"
+                className="pointer-events-none absolute inset-y-0 right-0 w-full md:w-[58%] h-full object-cover object-[center_24%] opacity-85"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#050507] via-[#050507]/85 to-[#050507]/20" />
+
+              <div className="relative z-10 max-w-md">
+                <h1 className="text-2xl sm:text-[32px] font-bold text-white tracking-tight leading-tight">
+                  ยินดีต้อนรับ, {displayAccountName}!
+                </h1>
+                <p className="text-zinc-300 text-[15px] sm:text-[16px] mt-1 font-normal">
+                  เก็บทุกสิ่งที่น่าสนใจ ไว้ในที่เดียว
+                </p>
+                <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setCreateBoardOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white text-zinc-950 font-semibold text-[13.5px] shadow-[0_0_24px_rgba(255,255,255,0.22)] hover:bg-zinc-200 active:scale-[0.98] transition-all"
+                  >
+                    <span className="w-5 h-5 rounded-full bg-zinc-950 text-white flex items-center justify-center">
+                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                    </span>
+                    สร้างบอร์ดใหม่
+                  </button>
+                  {!authUser && (
+                    <button
+                      type="button"
+                      onClick={() => setAuthModalOpen(true)}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/15 backdrop-blur-md border border-white/30 text-white font-medium text-[13px] hover:bg-white/25 transition-all"
+                    >
+                      <GoogleIcon className="w-4 h-4 bg-white rounded-full p-0.5" />
+                      ซิงค์ด้วย Google
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="relative z-10 bg-[#0D0E12]/80 backdrop-blur-xl rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 border border-white/15 shadow-2xl grid grid-cols-4 gap-3 sm:gap-5 items-center">
+                <div className="flex flex-col items-start">
+                  <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-200 flex items-center justify-center mb-1.5">
+                    <Bookmark className="w-4 h-4 fill-white/15" />
+                  </div>
+                  <div className="text-[17px] sm:text-[19px] font-bold text-zinc-100 leading-none tabular-nums">
+                    {heroStats.boardsCount}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-1">บอร์ดทั้งหมด</div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setStorageModalOpen(true)}
+                  className="flex flex-col items-start border-l border-white/10 pl-3 sm:pl-4 py-1 -my-1 pr-2 rounded-xl hover:bg-white/[0.06] transition-colors text-left cursor-pointer"
+                  title="คลิกเพื่อดูรายละเอียดพื้นที่เก็บข้อมูล"
+                >
+                  <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-200 flex items-center justify-center mb-1.5">
+                    <Layers className="w-4 h-4" />
+                  </div>
+                  <div className="text-[15px] sm:text-[17px] font-bold text-zinc-100 leading-none whitespace-nowrap tabular-nums">
+                    {heroStats.usedLabel}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-1">ขนาดไฟล์รวม</div>
+                </button>
+
+                <div className="flex flex-col items-start border-l border-white/10 pl-3 sm:pl-4">
+                  <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-100 flex items-center justify-center mb-1.5">
+                    <Check className="w-4 h-4 stroke-[3]" />
+                  </div>
+                  <div className="text-[17px] sm:text-[19px] font-bold text-zinc-100 leading-none tabular-nums">
+                    {heroStats.completedCount}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-1">งานเสร็จแล้ว</div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setStorageModalOpen(true)}
+                  className="flex flex-col items-center border-l border-white/10 pl-3 sm:pl-4 py-1 -my-1 pr-1 rounded-xl hover:bg-white/[0.06] transition-colors cursor-pointer"
+                  title={`${heroStats.quotaTooltip} (คลิกเพื่อดูรายละเอียด)`}
+                >
+                  <div className="relative w-14 h-14 flex items-center justify-center">
+                    <svg className="w-14 h-14 -rotate-90" viewBox="0 0 60 60">
+                      <circle
+                        cx="30"
+                        cy="30"
+                        r={storageCircleRadius}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.14)"
+                        strokeWidth="5"
+                      />
+                      <circle
+                        cx="30"
+                        cy="30"
+                        r={storageCircleRadius}
+                        fill="none"
+                        stroke="#FFFFFF"
+                        strokeWidth="5"
+                        strokeLinecap="round"
+                        strokeDasharray={storageCircumference}
+                        strokeDashoffset={storageDashOffset}
+                      />
+                    </svg>
+                    <span className="absolute text-[12px] font-bold text-zinc-100 tabular-nums">
+                      {heroStats.storagePct}%
+                    </span>
+                  </div>
+                  <span className="text-[10.5px] text-zinc-400 -mt-0.5 whitespace-nowrap">
+                    {heroStats.quotaCaption}
+                  </span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {(nav !== 'home' || quickFilter !== 'all' || searchQuery.trim()) && (
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-xl font-bold text-zinc-100">
+                  {quickFilter !== 'all'
+                    ? `ตัวกรอง: ${{ image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์เอกสาร', link: 'ลิงก์', task: 'รายการงาน', all: 'ทั้งหมด' }[quickFilter]}`
+                    : nav === 'boards'
+                    ? 'บอร์ดของฉัน'
+                    : nav === 'starred'
+                    ? 'รายการโปรด'
+                    : nav === 'shared'
+                    ? 'แชร์กับฉัน'
+                    : nav === 'archive'
+                    ? 'คลังเก็บถาวร'
+                    : nav === 'trash'
+                    ? 'ถังขยะ'
+                    : `ผลการค้นหา "${searchQuery}"`}
+                </h2>
+                <p className="text-[12.5px] text-zinc-400">
+                  {quickFilter !== 'all'
+                    ? `พบ ${filteredFlatItems.length} รายการจากทุกบอร์ด`
+                    : nav === 'trash'
+                    ? `บอร์ด ${visibleBoards.length} รายการ • ไฟล์และรายการ ${state.trashedItems?.length ?? 0} รายการ`
+                    : `แสดง ${visibleBoards.length} บอร์ด`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {nav === 'trash' && quickFilter === 'all' && (
+                  <div className="w-48">
+                    <CustomSelect
+                      value={String(trashRetentionDays)}
+                      onChange={(val) => {
+                        const days = Number(val);
+                        updateState((prev) => ({
+                          ...prev,
+                          trashRetentionDays: Number.isFinite(days) ? days : 30,
+                        }));
+                        showToast(
+                          days <= 0
+                            ? 'ปิดการลบอัตโนมัติในถังขยะแล้ว'
+                            : `ตั้งลบอัตโนมัติในถังขยะเป็น ${days} วันแล้ว`
+                        );
+                      }}
+                      options={TRASH_RETENTION_OPTIONS}
+                    />
+                  </div>
+                )}
+                {nav === 'trash' &&
+                  quickFilter === 'all' &&
+                  (visibleBoards.length > 0 || (state.trashedItems?.length ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const totalBoards = visibleBoards.length;
+                        const totalItems = state.trashedItems?.length ?? 0;
+                        setConfirmDelete({
+                          title: 'ยืนยันล้างถังขยะทั้งหมด?',
+                          description: `บอร์ด ${totalBoards} รายการ และไฟล์/รายการ ${totalItems} รายการในถังขยะจะถูกลบถาวร รวมถึงไฟล์ต้นฉบับใน Google Drive / คลาวด์ด้วย (ไม่สามารถกู้คืนได้)`,
+                          confirmLabel: 'ล้างถังขยะทั้งหมด',
+                          onConfirm: () => emptyTrash(),
+                        });
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[12.5px] font-medium text-rose-300 inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      ล้างถังขยะทั้งหมด
+                    </button>
+                  )}
+                {quickFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setQuickFilter('all')}
+                    className="px-3.5 py-1.5 rounded-full bg-white/10 border border-white/15 text-[12.5px] font-medium text-zinc-100 hover:bg-white/20"
+                  >
+                    กลับไปดูบอร์ดทั้งหมด
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {quickFilter !== 'all' ? (
+            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              {filteredFlatItems.length === 0 ? (
+                <div className="col-span-full bg-[#111216]/80 rounded-2xl p-10 text-center border border-white/10">
+                  <p className="text-zinc-400 text-sm">ยังไม่มีรายการในหมวดหมู่นี้</p>
+                  <button
+                    type="button"
+                    onClick={() => openUniversalSave()}
+                    className="mt-3 px-4 py-2 rounded-xl bg-white text-zinc-950 text-xs font-semibold hover:bg-zinc-200"
+                  >
+                    + บันทึกรายการแรก
+                  </button>
+                </div>
+              ) : (
+                filteredFlatItems.map((entry, idx) =>
+                  entry.task ? (
+                    <div
+                      key={`${entry.board.id}-${entry.task.id}`}
+                      className="bg-zinc-900/90 rounded-2xl p-4 border border-white/10 shadow-sm flex items-start gap-3"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleChecklist(entry.board.id, entry.task!.id)}
+                        className="flex items-start gap-2.5 text-left flex-1"
+                      >
+                        <span
+                          className={`mt-0.5 w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                            entry.task.done
+                              ? 'bg-white text-zinc-950'
+                              : 'border-2 border-white/25 bg-zinc-900'
+                          }`}
+                        >
+                          {entry.task.done && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                        <div>
+                          <p
+                            className={`text-[13.5px] font-medium ${
+                              entry.task.done ? 'line-through text-zinc-500' : 'text-zinc-100'
+                            }`}
+                          >
+                            {entry.task.text}
+                          </p>
+                          <p className="text-[11.5px] text-zinc-200 mt-1">{entry.board.title}</p>
+                        </div>
+                      </button>
+                    </div>
+                  ) : entry.item ? (
+                    <div
+                      key={`${entry.board.id}-${entry.item.id}-${idx}`}
+                      onClick={() => setViewerItem(entry.item!)}
+                      className="bg-[#111216]/90 rounded-2xl p-3.5 border border-white/10 shadow-sm hover:border-white/25 transition-all cursor-pointer flex flex-col justify-between"
+                    >
+                      {entry.item.thumbnail && (
+                        <div className="rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07]">
+                          <img
+                            src={entry.item.thumbnail}
+                            alt={entry.item.title}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-100">
+                            {entry.board.title}
+                          </span>
+                          <span className="text-[11px] text-zinc-500">{entry.item.createdAt}</span>
+                        </div>
+                        <h4 className="font-semibold text-[13.5px] text-zinc-100 line-clamp-1">
+                          {entry.item.title}
+                        </h4>
+                        <p className="text-[12px] text-zinc-400 line-clamp-2 mt-0.5">
+                          {entry.item.subtitle || entry.item.content || entry.item.url}
+                        </p>
+                      </div>
+                    </div>
+                  ) : null
+                )
+              )}
+            </section>
+          ) : (
+            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 items-start">
+              {visibleBoards.map((board) => renderBoardCard(board))}
+
+              {nav !== 'archive' && nav !== 'trash' && nav !== 'starred' && (
+                <div
+                  onClick={() => openUniversalSave()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingOver(true);
+                  }}
+                  onDragLeave={() => setIsDraggingOver(false)}
+                  onDrop={handleDropOnCard}
+                  className={`min-h-[224px] rounded-[22px] border-2 border-dashed flex flex-col items-center justify-center p-6 text-center cursor-pointer transition-all duration-200 ${
+                    isDraggingOver
+                      ? 'border-white/50 bg-white/10 scale-[1.01] shadow-lg'
+                      : 'border-white/15 bg-zinc-900/45 hover:bg-zinc-900/75 hover:border-white/30'
+                  }`}
+                >
+                  <div className="w-12 h-12 rounded-full bg-gradient-to-br from-zinc-100 to-zinc-400 text-zinc-950 flex items-center justify-center shadow-lg shadow-white/10 mb-3.5">
+                    {isDraggingOver ? (
+                      <Upload className="w-5 h-5 animate-bounce" />
+                    ) : (
+                      <Plus className="w-6 h-6 stroke-[2.5]" />
+                    )}
+                  </div>
+                  <h3 className="font-semibold text-[15px] text-zinc-100">
+                    {isDraggingOver ? 'ปล่อยเพื่อบันทึกทันที!' : 'เพิ่มการ์ดใหม่'}
+                  </h3>
+                  <p className="text-[12.5px] text-zinc-500 mt-1 max-w-[210px]">
+                    ลากไฟล์ วางลิงก์ หรือจดโน้ตได้ทันที...
+                  </p>
+                </div>
+              )}
+
+              {visibleBoards.length === 0 && nav === 'home' && !searchQuery.trim() && (
+                <div className="md:col-span-1 xl:col-span-3 min-h-[224px] rounded-[22px] bg-[#111216]/80 backdrop-blur-md border border-white/10 p-7 flex flex-col justify-center items-start">
+                  <span className="px-3 py-1 rounded-full bg-white/10 text-zinc-100 text-[12px] font-semibold mb-3">
+                    เริ่มต้นใช้งาน Pinora
+                  </span>
+                  <h3 className="text-lg font-bold text-zinc-100">
+                    ยังไม่มีบอร์ด — เริ่มสร้างบอร์ดแรกของคุณได้เลย
+                  </h3>
+                  <p className="text-[13.5px] text-zinc-400 mt-1 max-w-xl">
+                    แยกหมวดหมู่ลิงก์ รูปภาพ วิดีโอ ไฟล์ และโน้ตสำคัญไว้เป็นระเบียบ ล็อกอินด้วย Google เพื่อซิงค์ข้ามมือถือและคอมได้ทันที
+                  </p>
+                  <div className="flex flex-wrap gap-2.5 mt-4">
+                    <button
+                      type="button"
+                      onClick={() => setCreateBoardOpen(true)}
+                      className="px-4 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[13px] font-medium shadow-sm hover:brightness-105"
+                    >
+                      + สร้างบอร์ดแรก
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openUniversalSave()}
+                      className="px-4 py-2 rounded-xl bg-white/[0.07] text-zinc-100 border border-white/15 text-[13px] font-medium hover:bg-white/10"
+                    >
+                      บันทึกด่วนทันที
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {visibleBoards.length === 0 &&
+                ((nav === 'trash' && (state.trashedItems?.length ?? 0) === 0) ||
+                  nav === 'starred' ||
+                  nav === 'archive' ||
+                  nav === 'shared' ||
+                  (searchQuery.trim() && visibleLooseItems.length === 0)) && (
+                <div className="col-span-full bg-[#111216]/80 rounded-2xl p-12 text-center border border-white/10">
+                  <p className="text-zinc-400 text-sm">
+                    {nav === 'starred'
+                      ? 'ยังไม่มีบอร์ดในรายการโปรด — กดรูปดาวบนการ์ดบอร์ดเพื่อเก็บไว้ดูตรงนี้'
+                      : nav === 'trash'
+                      ? 'ถังขยะว่างเปล่า'
+                      : nav === 'archive'
+                      ? 'ยังไม่มีบอร์ดในคลังเก็บถาวร'
+                      : nav === 'shared'
+                      ? 'ยังไม่มีบอร์ดที่แชร์ร่วมกัน'
+                      : `ไม่พบข้อมูลที่ตรงกับ "${searchQuery}"`}
+                  </p>
+                </div>
+              )}
+            </section>
+          )}
+
+          {(nav === 'home' || (searchQuery.trim() && nav !== 'trash' && nav !== 'archive')) &&
+            quickFilter === 'all' &&
+            visibleLooseItems.length > 0 && (
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-[15.5px] font-semibold text-zinc-100">
+                      รายการนอกบอร์ด ({visibleLooseItems.length})
+                    </h3>
+                    <p className="text-[12px] text-zinc-500">
+                      วางเดี่ยวบนหน้าหลัก • กดแก้ไขเพื่อย้ายเข้าบอร์ดได้ตลอด
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openUniversalSave(LOOSE_BOARD_ID)}
+                    className="px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    เพิ่มนอกบอร์ด
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {visibleLooseItems.map((item) => {
+                    const canDownload = Boolean(
+                      item.driveFileId ||
+                        item.storagePath ||
+                        item.localMediaId ||
+                        (item.url && item.type !== 'link') ||
+                        item.thumbnail
+                    );
+                    return (
+                      <div
+                        key={item.id}
+                        className="bg-[#111216]/90 rounded-2xl p-3.5 border border-white/10 hover:border-white/20 shadow-sm flex flex-col justify-between gap-3 transition-colors"
+                      >
+                        <div>
+                          {item.thumbnail ? (
+                            <button
+                              type="button"
+                              onClick={() => openItemViewer(item, visibleLooseItems)}
+                              className="relative w-full rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07] block group text-left"
+                            >
+                              <img
+                                src={item.thumbnail}
+                                alt={item.title}
+                                className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                              />
+                              {item.type === 'video' && (
+                                <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+                                  <span className="w-9 h-9 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow">
+                                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                                  </span>
+                                </span>
+                              )}
+                              {item.duration && (
+                                <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 text-[10.5px] font-medium text-white">
+                                  {item.duration}
+                                </span>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => openItemViewer(item, visibleLooseItems)}
+                              className="w-full rounded-xl aspect-[16/10] mb-2.5 bg-white/[0.05] border border-white/10 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:bg-white/[0.08] transition-colors"
+                            >
+                              {item.type === 'video' ? (
+                                <Video className="w-6 h-6" />
+                              ) : item.type === 'image' ? (
+                                <ImageIcon className="w-6 h-6" />
+                              ) : item.type === 'link' ? (
+                                <Link2 className="w-6 h-6" />
+                              ) : item.type === 'note' ? (
+                                <StickyNote className="w-6 h-6" />
+                              ) : (
+                                <FileText className="w-6 h-6" />
+                              )}
+                              <span className="text-[11px]">
+                                {item.fileSizeMB ? formatStorageMB(item.fileSizeMB) : 'แตะเพื่อเปิดดู'}
+                              </span>
+                            </button>
+                          )}
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-300">
+                              {{
+                                image: 'รูปภาพ',
+                                video: 'วิดีโอ',
+                                file: 'ไฟล์',
+                                link: 'ลิงก์',
+                                note: 'โน้ต',
+                              }[item.type]}
+                            </span>
+                            <span className="text-[11px] text-zinc-500 shrink-0">
+                              {item.fileSizeMB ? formatStorageMB(item.fileSizeMB) : item.createdAt}
+                            </span>
+                          </div>
+                          <h4
+                            onClick={() => openItemViewer(item, visibleLooseItems)}
+                            className="font-semibold text-[13.5px] text-zinc-100 line-clamp-1 cursor-pointer hover:underline"
+                          >
+                            {item.title}
+                          </h4>
+                          {(item.subtitle || item.content || item.url) && (
+                            <p className="text-[12px] text-zinc-400 line-clamp-2 mt-0.5">
+                              {item.subtitle || item.content || item.url}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openItemViewer(item, visibleLooseItems)}
+                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
+                            >
+                              <Maximize2 className="w-3 h-3" /> ดู
+                            </button>
+                            {canDownload && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadItems([item], item.title)}
+                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
+                              >
+                                <Download className="w-3 h-3" /> โหลด
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openEditItem(LOOSE_BOARD_ID, item)}
+                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-200 bg-white/[0.06] hover:bg-white/15 inline-flex items-center gap-1"
+                            >
+                              <Pencil className="w-3 h-3" /> ย้าย / แก้ไข
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label="ลบรายการ"
+                            onClick={() =>
+                              setConfirmDelete({
+                                title: `ย้าย "${item.title}" ไปถังขยะ?`,
+                                description:
+                                  'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                                confirmLabel: 'ย้ายไปถังขยะ',
+                                onConfirm: () => deleteLooseItem(item.id),
+                              })
+                            }
+                            className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+          {nav === 'trash' && quickFilter === 'all' && (state.trashedItems?.length ?? 0) > 0 && (
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[15px] font-semibold text-zinc-200">
+                  ไฟล์และรายการที่ลบไว้ ({state.trashedItems?.length ?? 0})
+                </h3>
+                <span className="text-[12px] text-zinc-500">
+                  กู้คืนกลับบอร์ดเดิม หรือกดลบถาวรเพื่อเคลียร์พื้นที่
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {(state.trashedItems ?? []).map((entry) => (
+                  <div
+                    key={entry.item.id}
+                    className="bg-[#111216]/90 rounded-2xl p-3.5 border border-white/10 shadow-sm flex flex-col justify-between gap-3"
+                  >
+                    <div>
+                      {entry.item.thumbnail ? (
+                        <button
+                          type="button"
+                          onClick={() => setViewerItem(entry.item)}
+                          className="relative w-full rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07] block group text-left"
+                        >
+                          <img
+                            src={entry.item.thumbnail}
+                            alt={entry.item.title}
+                            className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity"
+                          />
+                          {entry.item.type === 'video' && (
+                            <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+                              <span className="w-9 h-9 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow">
+                                <Play className="w-4 h-4 fill-current ml-0.5" />
+                              </span>
+                            </span>
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setViewerItem(entry.item)}
+                          className="w-full rounded-xl aspect-[16/10] mb-2.5 bg-white/[0.05] border border-white/10 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:bg-white/[0.08] transition-colors"
+                        >
+                          {entry.item.type === 'video' ? (
+                            <Video className="w-6 h-6" />
+                          ) : entry.item.type === 'image' ? (
+                            <ImageIcon className="w-6 h-6" />
+                          ) : entry.item.type === 'link' ? (
+                            <Link2 className="w-6 h-6" />
+                          ) : entry.item.type === 'note' ? (
+                            <StickyNote className="w-6 h-6" />
+                          ) : (
+                            <FileText className="w-6 h-6" />
+                          )}
+                          <span className="text-[11px]">{entry.item.fileSizeMB ? formatStorageMB(entry.item.fileSizeMB) : 'แตะเพื่อดู'}</span>
+                        </button>
+                      )}
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-300 truncate max-w-[65%]">
+                          จาก: {entry.sourceBoardTitle}
+                        </span>
+                        <span className="text-[11px] text-zinc-500 shrink-0">
+                          {entry.item.fileSizeMB ? formatStorageMB(entry.item.fileSizeMB) : entry.trashedAt}
+                        </span>
+                      </div>
+                      <h4 className="font-semibold text-[13.5px] text-zinc-100 line-clamp-1">
+                        {entry.item.title}
+                      </h4>
+                      <p className="text-[11.5px] text-zinc-500 mt-0.5">
+                        {entry.trashedAt} • {getTrashRemainingLabel(entry.trashedAtMs, trashRetentionDays)}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 pt-2 border-t border-white/10">
+                      <button
+                        type="button"
+                        onClick={() => restoreTrashedItem(entry.item.id)}
+                        className="flex-1 px-2.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-zinc-100 text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        กู้คืน
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setConfirmDelete({
+                            title: `ยืนยันลบถาวร "${entry.item.title}"?`,
+                            description:
+                              'รายการนี้และไฟล์ต้นฉบับใน Google Drive / คลาวด์จะถูกลบออกอย่างถาวร (ไม่สามารถกู้คืนได้)',
+                            confirmLabel: 'ยืนยันลบถาวร',
+                            onConfirm: () => permanentlyDeleteTrashedItem(entry.item.id),
+                          })
+                        }
+                        className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[12px] font-medium inline-flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        ลบถาวร
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </main>
+      </div>
+
+      {/* MODAL 1: BOARD DETAIL */}
+      {selectedBoard && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
+            onClick={() => setSelectedBoardId(null)}
+          />
+          <div className="relative z-10 w-full max-w-3xl max-h-[88vh] bg-[#121318]/95 backdrop-blur-xl rounded-[26px] shadow-2xl border border-white/10 flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-3 bg-zinc-900/90">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 shadow-sm flex items-center justify-center shrink-0">
+                  {renderBoardIcon(selectedBoard.iconKey)}
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-bold text-lg text-white truncate">{selectedBoard.title}</h2>
+                  <p className="text-[12px] text-zinc-400 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5" />
+                    {selectedBoard.items.length} รายการ • {selectedBoard.updatedAt}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {selectedBoard.items.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(bulkDownload)}
+                    onClick={() => handleDownloadBoard(selectedBoard)}
+                    className="px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
+                    title="ดาวน์โหลดไฟล์ทั้งหมดในบอร์ดนี้เป็นไฟล์ .zip"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span className="hidden md:inline">โหลดทั้งบอร์ด</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowBoardChecklist((prev) => !prev)}
+                  className={`px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border transition-colors ${
+                    showBoardChecklist
+                      ? 'bg-white/15 border-white/25 text-white'
+                      : 'bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                  title="เปิด/ซ่อน รายการที่ต้องทำ"
+                >
+                  <CheckSquare className="w-4 h-4" />
+                  <span className="hidden sm:inline">รายการที่ต้องทำ</span>
+                  {selectedBoard.checklist.length > 0 && (
+                    <span className="text-[11px] tabular-nums px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-200">
+                      {selectedBoard.checklist.filter((c) => c.done).length}/{selectedBoard.checklist.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openUniversalSave(selectedBoard.id)}
+                  className="px-3.5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12.5px] font-medium flex items-center gap-1.5 shadow-sm"
+                >
+                  <Plus className="w-4 h-4" /> เพิ่มรายการ
+                </button>
+                <button
+                  type="button"
+                  aria-label="ปิดหน้าต่าง"
+                  onClick={() => setSelectedBoardId(null)}
+                  className="p-2 rounded-xl text-zinc-500 hover:bg-white/[0.07]"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              {showBoardChecklist && (
+              <div className="bg-white/[0.05] rounded-2xl p-4 border border-white/10">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="font-semibold text-[13.5px] text-zinc-100 flex items-center gap-2">
+                    <CheckSquare className="w-4 h-4 text-zinc-200" />
+                    รายการที่ต้องทำ
+                  </span>
+                  <span className="text-[12.5px] font-bold text-zinc-100">
+                    {getBoardProgress(selectedBoard)}%
+                  </span>
+                </div>
+                <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden mb-3">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-zinc-400 to-white transition-all duration-300"
+                    style={{ width: `${getBoardProgress(selectedBoard)}%` }}
+                  />
+                </div>
+                <div className="space-y-2 mb-3">
+                  {selectedBoard.checklist.map((task) => (
+                    <div
+                      key={task.id}
+                      className="flex items-center justify-between gap-2 bg-[#111216]/85 px-3 py-2 rounded-xl border border-white/10"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleChecklist(selectedBoard.id, task.id)}
+                        className="flex items-center gap-2.5 text-left flex-1"
+                      >
+                        <span
+                          className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+                            task.done ? 'bg-white text-zinc-950' : 'border-2 border-white/25 bg-zinc-900'
+                          }`}
+                        >
+                          {task.done && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                        </span>
+                        <span
+                          className={`text-[13px] ${
+                            task.done ? 'line-through text-zinc-500' : 'text-zinc-200'
+                          }`}
+                        >
+                          {task.text}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="ลบงาน"
+                        onClick={() => deleteChecklistTask(selectedBoard.id, task.id)}
+                        className="p-1 text-slate-300 hover:text-rose-500"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    addChecklistTask(selectedBoard.id, newTaskInput);
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={newTaskInput}
+                    onChange={(e) => setNewTaskInput(e.target.value)}
+                    placeholder="เพิ่มงานใหม่ในรายการที่ต้องทำ..."
+                    className="flex-1 px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-white text-zinc-950 text-[12.5px] font-semibold hover:bg-zinc-200"
+                  >
+                    เพิ่ม
+                  </button>
+                </form>
+              </div>
+              )}
+
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(['all', 'link', 'image', 'video', 'file', 'note'] as const).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setDetailFilter(t)}
+                        className={`px-3 py-1 rounded-full text-[12px] font-medium transition-all ${
+                          detailFilter === t
+                            ? 'bg-white text-zinc-950'
+                            : 'bg-white/[0.07] text-zinc-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {t === 'all'
+                          ? 'ทั้งหมด'
+                          : { link: 'ลิงก์', image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์', note: 'โน้ต' }[t]}
+                      </button>
+                    ))}
+                  </div>
+
+                  {selectedBoard.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectMode((prev) => {
+                          if (prev) setSelectedItemIds([]);
+                          return !prev;
+                        });
+                      }}
+                      className={`px-3 py-1 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                        selectMode
+                          ? 'bg-white text-zinc-950 border-white'
+                          : 'bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {selectMode ? 'เสร็จสิ้นการเลือก' : 'เลือกหลายรายการ'}
+                    </button>
+                  )}
+                </div>
+
+                {selectMode && (() => {
+                  const boardVisibleItems = selectedBoard.items.filter(
+                    (it) => detailFilter === 'all' || it.type === detailFilter
+                  );
+                  const selectedObjects = selectedBoard.items.filter((it) =>
+                    selectedItemIds.includes(it.id)
+                  );
+                  const allVisibleSelected =
+                    boardVisibleItems.length > 0 &&
+                    boardVisibleItems.every((it) => selectedItemIds.includes(it.id));
+                  return (
+                    <div className="mb-3.5 px-3.5 py-2.5 rounded-2xl bg-white/[0.06] border border-white/15 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-[12.5px]">
+                        <span className="font-semibold text-white tabular-nums">
+                          เลือกแล้ว {selectedObjects.length} รายการ
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (allVisibleSelected) {
+                              setSelectedItemIds([]);
+                            } else {
+                              setSelectedItemIds(boardVisibleItems.map((it) => it.id));
+                            }
+                          }}
+                          className="text-[12px] text-zinc-300 hover:text-white underline underline-offset-2"
+                        >
+                          {allVisibleSelected ? 'ล้างที่เลือก' : `เลือกทั้งหมด (${boardVisibleItems.length})`}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={selectedObjects.length === 0 || Boolean(bulkDownload)}
+                          onClick={() =>
+                            handleDownloadItems(
+                              selectedObjects,
+                              `${selectedBoard.title}-เลือก-${selectedObjects.length}-รายการ`
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          ดาวน์โหลดที่เลือก{selectedObjects.length > 1 ? ' (.zip)' : ''}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedObjects.length === 0}
+                          onClick={() =>
+                            setConfirmDelete({
+                              title: `ย้าย ${selectedObjects.length} รายการไปถังขยะ?`,
+                              description:
+                                'รายการที่เลือกจะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                              confirmLabel: `ย้าย ${selectedObjects.length} รายการไปถังขยะ`,
+                              onConfirm: () => handleDeleteSelectedItems(selectedBoard.id),
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[12px] font-medium inline-flex items-center gap-1 disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> ลบ
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {selectedBoard.items.filter((it) => detailFilter === 'all' || it.type === detailFilter)
+                  .length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-white/15 p-8 text-center text-[13px] text-zinc-500">
+                    ยังไม่มีรายการในบอร์ดนี้ กดปุ่ม "+ เพิ่มรายการ" ด้านบนได้เลย
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    {(() => {
+                      const boardVisibleItems = selectedBoard.items.filter(
+                        (it) => detailFilter === 'all' || it.type === detailFilter
+                      );
+                      return boardVisibleItems.map((item) => {
+                        const isSelected = selectedItemIds.includes(item.id);
+                        return (
+                        <div
+                          key={item.id}
+                          draggable={!selectMode}
+                          onDragStart={(e) => {
+                            if (selectMode) return;
+                            e.stopPropagation();
+                            setDraggingItemId(item.id);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/pinora-item', item.id);
+                          }}
+                          onDragOver={(e) => {
+                            if (selectMode || !draggingItemId || draggingItemId === item.id) return;
+                            e.preventDefault();
+                            setDragOverItemId(item.id);
+                          }}
+                          onDragLeave={() => {
+                            if (dragOverItemId === item.id) setDragOverItemId(null);
+                          }}
+                          onDrop={(e) => {
+                            if (selectMode) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (draggingItemId && draggingItemId !== item.id) {
+                              reorderItemsInBoard(selectedBoard.id, draggingItemId, item.id);
+                            }
+                            setDraggingItemId(null);
+                            setDragOverItemId(null);
+                          }}
+                          onDragEnd={() => {
+                            setDraggingItemId(null);
+                            setDragOverItemId(null);
+                          }}
+                          onClick={() => {
+                            if (selectMode) {
+                              toggleSelectItem(item.id);
+                            } else {
+                              openItemViewer(item, boardVisibleItems);
+                            }
+                          }}
+                          className={`group relative rounded-2xl border bg-[#16181F] p-3.5 shadow-sm flex flex-col justify-between gap-2 cursor-pointer transition-all ${
+                            isSelected
+                              ? 'border-white ring-2 ring-white/50 bg-white/[0.06]'
+                              : draggingItemId === item.id
+                              ? 'opacity-45 border-white/30 scale-[0.98]'
+                              : dragOverItemId === item.id
+                              ? 'border-white ring-2 ring-white/40 scale-[1.01]'
+                              : 'border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          {selectMode && (
+                            <button
+                              type="button"
+                              aria-label={isSelected ? 'ยกเลิกการเลือก' : 'เลือกรายการนี้'}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleSelectItem(item.id);
+                              }}
+                              className={`absolute top-2.5 left-2.5 z-20 w-6 h-6 rounded-full border-2 flex items-center justify-center shadow-md transition-all ${
+                                isSelected
+                                  ? 'bg-white border-white text-zinc-950 scale-105'
+                                  : 'bg-black/60 border-white/60 text-transparent hover:border-white'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5 stroke-[3]" />
+                            </button>
+                          )}
+                          <div>
+                            {item.thumbnail && (
+                              <div className="relative rounded-xl overflow-hidden aspect-[16/9] mb-2.5 bg-zinc-950 border border-white/10">
+                                <img
+                                  src={item.thumbnail}
+                                  alt={item.title}
+                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                                />
+                                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
+                                  {item.type === 'video' ? (
+                                    <span className="w-10 h-10 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow-lg">
+                                      <Play className="w-4 h-4 fill-zinc-950 ml-0.5" />
+                                    </span>
+                                  ) : (
+                                    <span className="opacity-0 group-hover:opacity-100 transition-opacity px-2.5 py-1 rounded-full bg-black/75 text-white text-[11px] font-medium inline-flex items-center gap-1 border border-white/20">
+                                      <Maximize2 className="w-3 h-3" /> เปิดดู / ซูม
+                                    </span>
+                                  )}
+                                </div>
+                                {item.type === 'video' && item.duration && (
+                                  <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/75 text-white text-[10.5px] font-medium">
+                                    {item.duration}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            <div className="flex items-center justify-between gap-2 mb-1">
+                              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.08] text-zinc-100">
+                                {item.type === 'link' && <Link2 className="w-3 h-3" />}
+                                {item.type === 'image' && <ImageIcon className="w-3 h-3" />}
+                                {item.type === 'video' && <Video className="w-3 h-3" />}
+                                {item.type === 'file' && <FileText className="w-3 h-3" />}
+                                {item.type === 'note' && <StickyNote className="w-3 h-3" />}
+                                {{ link: 'ลิงก์', image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์', note: 'โน้ต' }[item.type]}
+                              </span>
+                              <span className="text-[11px] text-zinc-500">
+                                {item.driveFileId
+                                  ? 'Google Drive'
+                                  : item.storagePath
+                                  ? 'คลาวด์'
+                                  : item.localMediaId
+                                  ? 'ในเครื่อง'
+                                  : item.createdAt}
+                              </span>
+                            </div>
+                            <h4 className="font-semibold text-[13.5px] text-zinc-100 break-words">{item.title}</h4>
+                            {item.content && (
+                              <p className="text-[12.5px] text-zinc-300 mt-1 whitespace-pre-wrap line-clamp-3">
+                                {item.content}
+                              </p>
+                            )}
+                            {item.subtitle && !item.content && (
+                              <p className="text-[12px] text-zinc-400 mt-0.5 truncate">{item.subtitle}</p>
+                            )}
+                            {item.tags && item.tags.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mt-2">
+                                {item.tags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-300 text-[10.5px]"
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div
+                            className="flex items-center justify-end gap-1.5 pt-2 border-t border-white/[0.08]"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openItemViewer(item, boardVisibleItems)}
+                              className="px-2.5 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1"
+                            >
+                              {item.type === 'video' ? (
+                                <>
+                                  <Play className="w-3 h-3" /> เล่น
+                                </>
+                              ) : (
+                                <>
+                                  <Maximize2 className="w-3 h-3" /> เปิดดู
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="ดาวน์โหลดไฟล์นี้"
+                              title="ดาวน์โหลดไฟล์นี้"
+                              disabled={Boolean(bulkDownload)}
+                              onClick={() => handleDownloadItems([item], item.title)}
+                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 disabled:opacity-40"
+                            >
+                              <Download className="w-3 h-3" /> โหลด
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="แก้ไขหรือย้ายบอร์ด"
+                              onClick={() => openEditItem(selectedBoard.id, item)}
+                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1"
+                            >
+                              <Pencil className="w-3 h-3" /> แก้ไข
+                            </button>
+                            {(item.url || item.content) && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(item.url || item.content || item.title)}
+                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1"
+                              >
+                                <Copy className="w-3 h-3" /> คัดลอก
+                              </button>
+                            )}
+                            {item.url && /^https?:\/\//i.test(item.url) && (
+                              <a
+                                href={item.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
+                              >
+                                <ExternalLink className="w-3 h-3" /> ลิงก์
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              aria-label="ลบรายการ"
+                              onClick={() =>
+                                setConfirmDelete({
+                                  title: `ย้าย "${item.title}" ไปถังขยะ?`,
+                                  description:
+                                    'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                                  confirmLabel: 'ย้ายไปถังขยะ',
+                                  onConfirm: () => deleteItemFromBoard(selectedBoard.id, item.id),
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                      });
+                    })()}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: CREATE NEW BOARD */}
+      {createBoardOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
+            onClick={() => setCreateBoardOpen(false)}
+          />
+          <form
+            onSubmit={handleCreateBoard}
+            className="relative z-10 w-full max-w-md bg-[#121318]/95 backdrop-blur-xl rounded-[24px] shadow-2xl border border-white/10 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg text-white">สร้างบอร์ดใหม่</h3>
+              <button
+                type="button"
+                onClick={() => setCreateBoardOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-500 hover:bg-white/[0.07]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">ชื่อบอร์ด</label>
+              <input
+                type="text"
+                required
+                value={newBoardTitle}
+                onChange={(e) => setNewBoardTitle(e.target.value)}
+                placeholder="เช่น เครื่องมือ AI, ลิงก์สำคัญ, แพลนเที่ยว..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">หมวดหมู่</label>
+                <CustomSelect
+                  value={newBoardIcon}
+                  onChange={(val) => setNewBoardIcon(val as Board['iconKey'])}
+                  options={BOARD_ICON_OPTIONS}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">รูปแบบการ์ด</label>
+                <CustomSelect
+                  value={newBoardLayout}
+                  onChange={(val) => setNewBoardLayout(val as BoardLayout)}
+                  options={BOARD_LAYOUT_OPTIONS}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
+                รายการที่ต้องทำเริ่มต้น (ไม่บังคับ — 1 บรรทัดต่อ 1 งาน)
+              </label>
+              <textarea
+                rows={3}
+                value={newBoardTasks}
+                onChange={(e) => setNewBoardTasks(e.target.value)}
+                placeholder="เช่น รวบรวมลิงก์อ้างอิง&#10;สรุปประเด็นสำคัญ"
+                className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCreateBoardOpen(false)}
+                className="px-4 py-2 rounded-xl text-[13px] font-medium text-zinc-300 hover:bg-white/10"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[13px] font-semibold shadow-md"
+              >
+                สร้างบอร์ด
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 3: UNIVERSAL SAVE (Multi-file Drag & Drop + Thumbnails + Upload Progress) */}
+      {universalSaveOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          onDragOver={(e) => {
+            e.preventDefault();
+            setModalDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target) setModalDragging(false);
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setModalDragging(false);
+            const files = e.dataTransfer.files;
+            const text = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
+            void processDroppedFilesOrText(files, text, true);
+          }}
+        >
+          <div
+            className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm"
+            onClick={() => !uploadProgress?.active && setUniversalSaveOpen(false)}
+          />
+          <form
+            onSubmit={handleUniversalSaveSubmit}
+            onPaste={(e) => {
+              const files = e.clipboardData?.files;
+              if (files && files.length > 0) {
+                e.preventDefault();
+                void processDroppedFilesOrText(files, undefined, true);
+              }
+            }}
+            className={`relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto bg-[#121318] rounded-[24px] shadow-2xl border p-6 space-y-4 transition-all ${
+              modalDragging ? 'border-white ring-2 ring-white/40' : 'border-white/10'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-bold text-lg text-white">บันทึกด่วน</h3>
+                <p className="text-[12px] text-zinc-400">
+                  ลากหลายไฟล์มาวางในหน้าต่างนี้ กด Ctrl+V วางรูป หรือวางลิงก์ได้เลย
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={uploadProgress?.active}
+                onClick={() => setUniversalSaveOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/[0.08]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {queuedFiles.length === 0 && (
+              <div className="grid grid-cols-5 gap-1.5">
+                {(
+                  [
+                    { id: 'link', label: 'ลิงก์', icon: Link2 },
+                    { id: 'image', label: 'รูปภาพ', icon: ImageIcon },
+                    { id: 'video', label: 'วิดีโอ', icon: Video },
+                    { id: 'file', label: 'ไฟล์', icon: FileText },
+                    { id: 'note', label: 'โน้ต', icon: StickyNote },
+                  ] as const
+                ).map((t) => {
+                  const Icon = t.icon;
+                  const active = saveType === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSaveType(t.id)}
+                      className={`py-2 rounded-xl text-[12px] font-medium flex flex-col items-center gap-1 border transition-all ${
+                        active
+                          ? 'bg-white text-zinc-950 border-white font-semibold shadow-sm'
+                          : 'bg-zinc-900/80 border-white/10 text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
+                ตำแหน่งที่บันทึก
+              </label>
+              <CustomSelect
+                value={saveTargetBoardId}
+                onChange={setSaveTargetBoardId}
+                options={[
+                  {
+                    value: LOOSE_BOARD_ID,
+                    label: 'หน้าหลัก (นอกบอร์ด)',
+                    sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
+                  },
+                  ...activeBoards.map((b) => ({
+                    value: b.id,
+                    label: b.title,
+                    sublabel: `${b.items.length} รายการ`,
+                  })),
+                  {
+                    value: '__new__',
+                    label: '+ สร้างบอร์ดใหม่ตรงนี้...',
+                    accent: true,
+                  },
+                ]}
+              />
+              {saveTargetBoardId === '__new__' && (
+                <input
+                  type="text"
+                  required
+                  value={inlineNewBoardName}
+                  onChange={(e) => setInlineNewBoardName(e.target.value)}
+                  placeholder="พิมพ์ชื่อบอร์ดใหม่ เช่น คลิปหน้าจอ, งานด่วน..."
+                  className="mt-2 w-full px-3.5 py-2.5 rounded-2xl bg-zinc-950/90 border border-white/25 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                />
+              )}
+            </div>
+
+            {/* Hidden File Inputs placed OUTSIDE clickable dropzone so mobile buttons never bubble */}
+            <input
+              ref={galleryFileInputRef}
+              type="file"
+              multiple
+              accept="image/*,video/*"
+              className="hidden"
+              onChange={(e) => {
+                void processDroppedFilesOrText(e.target.files, undefined, true);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={universalFileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                void processDroppedFilesOrText(e.target.files, undefined, true);
+                e.target.value = '';
+              }}
+            />
+
+            {/* Drag & Drop Multi-file Zone */}
+            <div
+              onClick={() => !uploadProgress?.active && universalFileInputRef.current?.click()}
+              className={`rounded-2xl border-2 border-dashed p-4 text-center cursor-pointer transition-all ${
+                modalDragging
+                  ? 'border-white bg-white/10'
+                  : 'border-white/15 bg-zinc-950/60 hover:border-white/30 hover:bg-white/[0.04]'
+              }`}
+            >
+              <div className="flex flex-col items-center gap-1.5">
+                <div className="w-10 h-10 rounded-xl bg-white/10 text-zinc-100 flex items-center justify-center">
+                  <Upload className="w-5 h-5" />
+                </div>
+                <p className="text-[13px] font-medium text-zinc-100">
+                  {modalDragging
+                    ? 'ปล่อยไฟล์ที่นี่ได้เลย!'
+                    : 'คลิกเลือกไฟล์ หรือลากไฟล์มาวางที่นี่ (เลือกได้หลายไฟล์พร้อมกัน)'}
+                </p>
+                <p className="text-[11.5px] text-zinc-500">
+                  รองรับรูปภาพ วิดีโอ (.mp4/.webm) PDF และไฟล์ทั่วไป — กดที่ภาพปกในคิวเพื่อพรีวิวเล่นได้เลย
+                </p>
+              </div>
+            </div>
+
+            {/* Mobile-only direct Photo Picker & All-Files buttons (hidden on desktop) */}
+            <div className="grid grid-cols-2 gap-2 md:hidden">
+              <button
+                type="button"
+                disabled={Boolean(uploadProgress?.active)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  galleryFileInputRef.current?.click();
+                }}
+                className="py-2.5 px-3 rounded-xl bg-white text-zinc-950 font-semibold text-[12.5px] flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] disabled:opacity-50"
+              >
+                <ImageIcon className="w-4 h-4" />
+                รูป / วิดีโอ (แกลเลอรี)
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(uploadProgress?.active)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  universalFileInputRef.current?.click();
+                }}
+                className="py-2.5 px-3 rounded-xl bg-white/[0.08] border border-white/15 text-zinc-100 font-medium text-[12.5px] flex items-center justify-center gap-1.5 active:scale-[0.98] disabled:opacity-50"
+              >
+                <FileText className="w-4 h-4" />
+                ไฟล์อื่น
+              </button>
+            </div>
+
+            {/* Queued Multi-File Preview List */}
+            {queuedFiles.length > 0 && (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                <div className="flex items-center justify-between text-[12px] text-zinc-400">
+                  <span>ไฟล์ที่รออัปโหลด ({queuedFiles.length} ไฟล์) • กดที่ปกเพื่อเล่น/ดูตัวอย่าง</span>
+                  <button
+                    type="button"
+                    disabled={uploadProgress?.active}
+                    onClick={() => setQueuedFiles([])}
+                    className="text-rose-400 hover:text-rose-300 text-[11.5px] shrink-0 ml-2"
+                  >
+                    ล้างทั้งหมด
+                  </button>
+                </div>
+                {queuedFiles.map((q) => (
+                  <div
+                    key={q.id}
+                    className="flex items-center gap-3 p-2.5 rounded-xl bg-zinc-900/90 border border-white/10"
+                  >
+                    <button
+                      type="button"
+                      title="กดเพื่อเปิดดู / เล่นตัวอย่าง"
+                      onClick={() =>
+                        openItemViewer(
+                          {
+                            id: q.id,
+                            type: q.type,
+                            title: q.title || q.file.name,
+                            subtitle: `${q.sizeMB.toFixed(2)} MB`,
+                            thumbnail: q.thumbnail || undefined,
+                            fileSizeMB: q.sizeMB,
+                            duration: q.duration,
+                            mimeType: q.file.type || undefined,
+                            fileName: q.file.name,
+                            createdAt: 'ตัวอย่างก่อนบันทึก',
+                          },
+                          [],
+                          q.file
+                        )
+                      }
+                      className="group relative w-16 h-11 rounded-lg overflow-hidden bg-zinc-950 border border-white/15 hover:border-white/50 flex items-center justify-center shrink-0 transition-all"
+                    >
+                      {q.thumbnail ? (
+                        <>
+                          <img
+                            src={q.thumbnail}
+                            alt={q.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute inset-0 bg-black/35 group-hover:bg-black/50 flex items-center justify-center transition-colors">
+                            {q.type === 'video' ? (
+                              <Play className="w-4 h-4 text-white fill-white" />
+                            ) : (
+                              <Maximize2 className="w-3.5 h-3.5 text-white" />
+                            )}
+                          </span>
+                        </>
+                      ) : q.type === 'video' ? (
+                        <Play className="w-4 h-4 text-white fill-white" />
+                      ) : q.type === 'image' ? (
+                        <ImageIcon className="w-4 h-4 text-zinc-300" />
+                      ) : (
+                        <FileText className="w-4 h-4 text-zinc-300" />
+                      )}
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <input
+                        type="text"
+                        value={q.title}
+                        disabled={uploadProgress?.active}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setQueuedFiles((prev) =>
+                            prev.map((item) => (item.id === q.id ? { ...item, title: v } : item))
+                          );
+                        }}
+                        className="w-full bg-transparent text-[13px] font-medium text-zinc-100 focus:outline-none border-b border-transparent focus:border-white/30 truncate"
+                      />
+                      <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                        {q.sizeMB.toFixed(2)} MB
+                        {q.duration ? ` • ${q.duration}` : ''}
+                        {driveConnected
+                          ? ' • ซิงค์ขึ้น Google Drive'
+                          : q.sizeMB > 48
+                          ? ' • เก็บในเครื่อง (เชื่อมต่อ Drive เพื่อซิงค์)'
+                          : ''}
+                        {q.status === 'uploading' && ' • กำลังอัปโหลด...'}
+                        {q.status === 'done' && ' • เสร็จแล้ว'}
+                      </p>
+                    </div>
+                    {q.status === 'uploading' ? (
+                      <Loader2 className="w-4 h-4 text-white animate-spin shrink-0" />
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={uploadProgress?.active}
+                        aria-label="เอาไฟล์ออก"
+                        onClick={() =>
+                          setQueuedFiles((prev) => prev.filter((item) => item.id !== q.id))
+                        }
+                        className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-400 hover:bg-white/10 shrink-0"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Optional Tags Input */}
+            <div>
+              <label className="block text-[12px] font-medium text-zinc-400 mb-1">
+                แท็ก <span className="text-zinc-500 font-normal">(ไม่บังคับ — คั่นด้วยเว้นวรรค เช่น งาน สำคัญ)</span>
+              </label>
+              <input
+                type="text"
+                value={saveTagsInput}
+                onChange={(e) => setSaveTagsInput(e.target.value)}
+                placeholder="เช่น คลิปสอน ไอเดีย ดูทีหลัง"
+                className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+              />
+            </div>
+
+            {/* URL / Note Inputs (shown when not uploading queued files) */}
+            {queuedFiles.length === 0 && (
+              <>
+                <div>
+                  <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
+                    ชื่อรายการ <span className="text-zinc-500 font-normal">(ไม่บังคับ — ตั้งให้อัตโนมัติ)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={saveTitle}
+                    onChange={(e) => setSaveTitle(e.target.value)}
+                    placeholder="เช่น เว็บหาฟอนต์ฟรี หรือปล่อยว่างให้ดึงจากลิงก์/โน้ต"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
+                    {saveType === 'note'
+                      ? 'เนื้อหาโน้ต'
+                      : 'วางลิงก์ (รองรับ YouTube และลิงก์เว็บทั่วไป)'}
+                  </label>
+                  {saveType === 'note' ? (
+                    <textarea
+                      rows={3}
+                      value={saveUrlOrContent}
+                      onChange={(e) => setSaveUrlOrContent(e.target.value)}
+                      placeholder="พิมพ์โน้ตสำคัญที่อยากจำ..."
+                      className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      value={saveUrlOrContent}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSaveUrlOrContent(val);
+                        if (/^https?:\/\//i.test(val.trim())) {
+                          setSaveType(detectItemTypeFromInput(val));
+                          const yt = getYouTubeThumbnail(val.trim());
+                          if (yt) setSaveThumbnail(yt);
+                        }
+                      }}
+                      placeholder="https://..."
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                    />
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Upload Progress Bar */}
+            {uploadProgress?.active && (
+              <div className="rounded-xl bg-white/[0.06] border border-white/15 p-3 space-y-2">
+                <div className="flex items-center justify-between text-[12px] text-zinc-200">
+                  <span className="flex items-center gap-2 truncate">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span className="truncate">{uploadProgress.label}</span>
+                  </span>
+                  <span className="font-semibold tabular-nums shrink-0 ml-2">
+                    {uploadProgress.percent !== undefined
+                      ? `${uploadProgress.percent}%`
+                      : uploadProgress.total > 0
+                      ? `${Math.round((uploadProgress.current / uploadProgress.total) * 100)}%`
+                      : ''}
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-white transition-all duration-200"
+                    style={{
+                      width: `${
+                        uploadProgress.percent !== undefined
+                          ? Math.max(4, uploadProgress.percent)
+                          : uploadProgress.total > 0
+                          ? Math.max(12, Math.round((uploadProgress.current / uploadProgress.total) * 100))
+                          : 35
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={uploadProgress?.active}
+                onClick={() => setUniversalSaveOpen(false)}
+                className="px-4 py-2 rounded-xl text-[13px] font-medium text-zinc-300 hover:bg-white/10 disabled:opacity-50"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  uploadProgress?.active ||
+                  (queuedFiles.length === 0 && !saveUrlOrContent.trim() && !saveTitle.trim())
+                }
+                className="px-5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[13px] font-semibold shadow-md disabled:opacity-40 inline-flex items-center gap-2"
+              >
+                {uploadProgress?.active && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {queuedFiles.length > 1
+                  ? `บันทึกทั้งหมด (${queuedFiles.length} ไฟล์)`
+                  : 'บันทึกเลย'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 4: GOOGLE LOGIN & CROSS-DEVICE SYNC */}
+      {authModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
+            onClick={() => setAuthModalOpen(false)}
+          />
+          <div className="relative z-10 w-full max-w-md bg-[#121318]/95 backdrop-blur-xl rounded-[24px] shadow-2xl border border-white/10 p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <GoogleIcon className="w-5 h-5" />
+                <h3 className="font-bold text-lg text-white">ล็อกอินด้วย Google</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-500 hover:bg-white/[0.07]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {!isCloudConfigured ? (
+              <div className="space-y-3 text-[13px] text-zinc-300 leading-relaxed">
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200/80 text-amber-900">
+                  ยังไม่ได้เชื่อมต่อคีย์ <strong>Supabase</strong> ในไฟล์ <code className="px-1 bg-white rounded">.env</code> (ตอนนี้ข้อมูลยังบันทึกในเครื่องให้ตามปกติ)
+                </div>
+                <p className="font-medium text-zinc-200">เปิดใช้งานล็อกอินด้วย Google ฟรี (ดูวิธีละเอียดใน README.md):</p>
+                <ol className="list-decimal list-inside space-y-1 text-[12.5px] text-zinc-300">
+                  <li>สร้างโปรเจกต์ฟรีที่ <strong>supabase.com</strong> แล้วรัน <code className="px-1 bg-white/[0.07] rounded">supabase-schema.sql</code></li>
+                  <li>เปิด <strong>Google Provider</strong> ใน Supabase Authentication</li>
+                  <li>ใส่ <code className="px-1 bg-white/[0.07] rounded">VITE_SUPABASE_URL</code> และ <code className="px-1 bg-white/[0.07] rounded">VITE_SUPABASE_ANON_KEY</code> ลงไฟล์ <code className="px-1 bg-white/[0.07] rounded">.env</code> แล้วรีสตาร์ตแอป</li>
+                </ol>
+              </div>
+            ) : authUser ? (
+              <div className="space-y-4">
+                <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 text-[13px] text-emerald-100 flex items-center gap-3">
+                  {displayAvatarUrl && !avatarError && (
+                    <img
+                      src={displayAvatarUrl}
+                      alt={displayAccountName}
+                      referrerPolicy="no-referrer"
+                      onError={() => setAvatarError(true)}
+                      className="w-10 h-10 rounded-full object-cover border border-emerald-400/40"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-semibold text-white truncate">{displayAccountName}</p>
+                    <p className="text-[12px] text-emerald-300 truncate">{authUser.email}</p>
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-2xl bg-zinc-900/90 border border-white/10 text-[12.5px] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-zinc-100">พื้นที่เก็บไฟล์ Google Drive</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        driveConnected
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {driveConnected ? 'เชื่อมต่อแล้ว' : 'ยังไม่เชื่อมต่อ'}
+                    </span>
+                  </div>
+                  <p className="text-zinc-400 text-[12px]">
+                    {driveConnected
+                      ? driveQuota
+                        ? `ใช้ไป ${formatStorageMB(driveQuota.usageMB)} / ${driveQuota.isUnlimited ? 'ไม่จำกัด' : formatStorageMB(driveQuota.limitMB)} • เก็บในโฟลเดอร์ "Pinora Media" ไม่จำกัดขนาดต่อไฟล์`
+                        : 'พร้อมอัปโหลดรูปและวิดีโอขนาดใหญ่ลงโฟลเดอร์ "Pinora Media" ใน Google Drive ของคุณ'
+                      : 'กดเชื่อมต่อสิทธิ์ Google Drive เพื่ออัปโหลดคลิป 200 MB+ / หลาย GB ซิงค์ข้ามมือถือและคอมได้ทันที'}
+                  </p>
+                  {!driveConnected && (
+                    <button
+                      type="button"
+                      disabled={authLoading}
+                      onClick={handleGoogleLogin}
+                      className="w-full py-2 px-3 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 font-semibold text-[12.5px] flex items-center justify-center gap-2"
+                    >
+                      <GoogleIcon className="w-4 h-4" />
+                      เชื่อมต่อ Google Drive (ไม่จำกัดขนาดไฟล์)
+                    </button>
+                  )}
+                  <div className="pt-2 border-t border-white/10 space-y-1.5">
+                    <label className="block text-[11.5px] font-medium text-zinc-300">
+                      ตั้งเพดานกันเต็มสำหรับ Pinora
+                    </label>
+                    <CustomSelect
+                      value={String(state.driveCapMB || 0)}
+                      onChange={(val) => {
+                        const nextCap = Number(val) || 0;
+                        updateState((prev) => ({ ...prev, driveCapMB: nextCap }));
+                        showToast(
+                          nextCap === 0
+                            ? 'ปรับเป็นใช้ตามพื้นที่จริงของ Google Drive แล้ว'
+                            : `ตั้งเพดานกันเต็มไว้ที่ ${formatStorageMB(nextCap)} แล้ว`
+                        );
+                      }}
+                      options={DRIVE_CAP_OPTIONS}
+                    />
+                    <p className="text-[11px] text-zinc-500">
+                      เมื่อกดออกจากระบบ แอปจะล้างแคชไฟล์รูปและวิดีโอในเครื่องนี้ให้เกลี้ยงอัตโนมัติ
+                    </p>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={handleManualSync}
+                    className="flex-1 py-2.5 rounded-xl bg-white text-zinc-950 text-[13px] font-semibold hover:bg-zinc-200"
+                  >
+                    ซิงค์ข้อมูลตอนนี้
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthModalOpen(false);
+                      setConfirmDelete({
+                        title: 'ยืนยันออกจากระบบ?',
+                        description:
+                          'ข้อมูลที่ซิงค์บนคลาวด์และ Google Drive จะยังปลอดภัยเหมือนเดิม และระบบจะล้างแคชรูป/วิดีโอในเครื่องนี้ให้อัตโนมัติ',
+                        confirmLabel: 'ออกจากระบบ',
+                        onConfirm: () => {
+                          void handleSignOut();
+                        },
+                      });
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-300 text-[13px] font-medium hover:bg-rose-500/25"
+                  >
+                    ออกจากระบบ
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <p className="text-[13px] text-zinc-400">
+                  เข้าสู่ระบบด้วยบัญชี Google เพื่อซิงค์บอร์ด ลิงก์ รูปภาพ และโน้ตทั้งหมดข้ามมือถือและคอมพิวเตอร์อัตโนมัติ
+                </p>
+
+                <button
+                  type="button"
+                  disabled={authLoading}
+                  onClick={handleGoogleLogin}
+                  className="w-full py-3 px-4 rounded-xl bg-white border border-white/20 hover:bg-zinc-200 text-zinc-950 font-semibold text-[14px] flex items-center justify-center gap-2.5 shadow-sm transition-all"
+                >
+                  <GoogleIcon className="w-5 h-5" />
+                  {authLoading ? 'กำลังเปิดหน้าล็อกอิน Google...' : 'ดำเนินการต่อด้วย Google'}
+                </button>
+
+                {authError && (
+                  <p className="text-[12.5px] text-rose-300 bg-rose-500/15 border border-rose-400/30 p-3 rounded-xl">{authError}</p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 5: EDIT LOCAL PROFILE NAME */}
+      {profileEditOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
+            onClick={() => setProfileEditOpen(false)}
+          />
+          <form
+            onSubmit={handleSaveProfileName}
+            className="relative z-10 w-full max-w-sm bg-[#121318]/95 backdrop-blur-xl rounded-[24px] shadow-2xl border border-white/10 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg text-white">แก้ไขชื่อโปรไฟล์</h3>
+              <button
+                type="button"
+                onClick={() => setProfileEditOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-500 hover:bg-white/[0.07]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">ชื่อที่แสดง</label>
+              <input
+                type="text"
+                required
+                value={editProfileName}
+                onChange={(e) => setEditProfileName(e.target.value)}
+                placeholder="เช่น ชื่อเล่นของคุณ"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setProfileEditOpen(false)}
+                className="px-4 py-2 rounded-xl text-[13px] text-zinc-300 hover:bg-white/10"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[13px] font-semibold"
+              >
+                บันทึก
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 6: EDIT & MOVE ITEM */}
+      {editingItem && (
+        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setEditingItem(null)}
+          />
+          <form
+            onSubmit={handleSaveEditedItem}
+            className="relative z-10 w-full max-w-md bg-[#121318] rounded-[24px] shadow-2xl border border-white/15 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg text-white">แก้ไข / ย้ายบอร์ด</h3>
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/[0.08]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">ชื่อรายการ</label>
+              <input
+                type="text"
+                required
+                value={editItemTitle}
+                onChange={(e) => setEditItemTitle(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
+                ตำแหน่ง / บอร์ด
+              </label>
+              <CustomSelect
+                value={editItemTargetBoardId}
+                onChange={setEditItemTargetBoardId}
+                options={[
+                  {
+                    value: LOOSE_BOARD_ID,
+                    label: 'หน้าหลัก (นอกบอร์ด)',
+                    sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
+                  },
+                  ...activeBoards.map((b) => ({
+                    value: b.id,
+                    label: b.title,
+                    sublabel: `${b.items.length} รายการ`,
+                  })),
+                ]}
+              />
+            </div>
+
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
+                แท็ก <span className="text-zinc-500 font-normal">(คั่นด้วยเว้นวรรคหรือจุลภาค เช่น งาน, สำคัญ)</span>
+              </label>
+              <input
+                type="text"
+                value={editItemTags}
+                onChange={(e) => setEditItemTags(e.target.value)}
+                placeholder="เช่น คลิปสอน, โปรเจกต์, ดูทีหลัง"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+              />
+            </div>
+
+            {(editingItem.item.type === 'note' || editingItem.item.type === 'link') && (
+              <div>
+                <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
+                  {editingItem.item.type === 'note' ? 'เนื้อหาโน้ต' : 'ลิงก์'}
+                </label>
+                {editingItem.item.type === 'note' ? (
+                  <textarea
+                    rows={3}
+                    value={editItemUrlOrContent}
+                    onChange={(e) => setEditItemUrlOrContent(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    value={editItemUrlOrContent}
+                    onChange={(e) => setEditItemUrlOrContent(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingItem(null)}
+                className="px-4 py-2 rounded-xl text-[13px] text-zinc-300 hover:bg-white/10"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[13px] font-semibold"
+              >
+                บันทึกการเปลี่ยนแปลง
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 7: EDIT BOARD */}
+      {editingBoard && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+            onClick={() => setEditingBoard(null)}
+          />
+          <form
+            onSubmit={handleSaveEditedBoard}
+            className="relative z-10 w-full max-w-md bg-[#121318] rounded-[24px] shadow-2xl border border-white/15 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-lg text-white">แก้ไขบอร์ด</h3>
+              <button
+                type="button"
+                onClick={() => setEditingBoard(null)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/[0.08]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">ชื่อบอร์ด</label>
+              <input
+                type="text"
+                required
+                value={editBoardTitle}
+                onChange={(e) => setEditBoardTitle(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">หมวดหมู่</label>
+                <CustomSelect
+                  value={editBoardIcon}
+                  onChange={(val) => setEditBoardIcon(val as Board['iconKey'])}
+                  options={BOARD_ICON_OPTIONS}
+                />
+              </div>
+              <div>
+                <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">รูปแบบการ์ด</label>
+                <CustomSelect
+                  value={editBoardLayout}
+                  onChange={(val) => setEditBoardLayout(val as BoardLayout)}
+                  options={BOARD_LAYOUT_OPTIONS}
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditingBoard(null)}
+                className="px-4 py-2 rounded-xl text-[13px] text-zinc-300 hover:bg-white/10"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[13px] font-semibold"
+              >
+                บันทึกบอร์ด
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 8: STORAGE BREAKDOWN */}
+      {storageModalOpen && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/65 backdrop-blur-sm"
+            onClick={() => setStorageModalOpen(false)}
+          />
+          <div className="relative z-10 w-full max-w-xl max-h-[88vh] bg-[#121318] rounded-[26px] shadow-2xl border border-white/15 flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between bg-zinc-900/90">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/10 text-zinc-100 flex items-center justify-center">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-[16px] text-white">สรุปพื้นที่เก็บข้อมูล</h3>
+                  <p className="text-[11.5px] text-zinc-400">
+                    แยกดูตามประเภทไฟล์ บอร์ด และไฟล์ขนาดใหญ่ที่สุด
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStorageModalOpen(false)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/[0.08]"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5">
+              {/* Overview Card */}
+              <div className="rounded-2xl bg-zinc-900/90 border border-white/10 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-[12px] text-zinc-400">
+                      {driveQuota ? 'พื้นที่ Google Drive ทั้งบัญชี' : 'พื้นที่คลาวด์'}
+                    </p>
+                    <p className="text-[18px] font-bold text-white tabular-nums">
+                      {driveQuota
+                        ? `${formatStorageMB(driveQuota.usageMB)} / ${driveQuota.isUnlimited ? 'ไม่จำกัด' : formatStorageMB(driveQuota.limitMB)}`
+                        : `${heroStats.cloudLabel} / 1 GB`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStorageModalOpen(false);
+                      setAuthModalOpen(true);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium"
+                  >
+                    ตั้งเพดานกันเต็ม
+                  </button>
+                </div>
+
+                <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-white transition-all duration-300"
+                    style={{ width: `${Math.max(heroStats.storagePct, heroStats.storagePct > 0 ? 3 : 0)}%` }}
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 pt-1 text-[11.5px]">
+                  <div className="rounded-xl bg-white/[0.04] border border-white/[0.08] p-2.5">
+                    <p className="text-zinc-400">ใน Google Drive</p>
+                    <p className="font-semibold text-zinc-100 mt-0.5 tabular-nums">
+                      {formatStorageMB(storageBreakdown.gdriveMB)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/[0.04] border border-white/[0.08] p-2.5">
+                    <p className="text-zinc-400">คลาวด์เดิม</p>
+                    <p className="font-semibold text-zinc-100 mt-0.5 tabular-nums">
+                      {formatStorageMB(storageBreakdown.supabaseMB)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white/[0.04] border border-white/[0.08] p-2.5">
+                    <p className="text-zinc-400">เก็บในเครื่อง</p>
+                    <p className="font-semibold text-zinc-100 mt-0.5 tabular-nums">
+                      {formatStorageMB(storageBreakdown.localOnlyMB)}
+                    </p>
+                  </div>
+                </div>
+
+                {storageBreakdown.localMigratableItems.length > 0 && (
+                  <div className="pt-2 border-t border-white/10 space-y-2">
+                    {migratingDrive?.active ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[12px] text-zinc-200">
+                          <span className="flex items-center gap-2 truncate">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <span className="truncate">{migratingDrive.label}</span>
+                          </span>
+                          <span className="font-semibold tabular-nums shrink-0 ml-2">
+                            {migratingDrive.percent}%
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-white transition-all duration-200"
+                            style={{ width: `${Math.max(4, migratingDrive.percent)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleMigrateLocalToDrive}
+                        className="w-full py-2.5 px-4 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12.5px] font-semibold flex items-center justify-center gap-2 transition-all"
+                      >
+                        <Upload className="w-4 h-4" />
+                        ย้าย {storageBreakdown.localMigratableItems.length} ไฟล์ในเครื่อง ({formatStorageMB(storageBreakdown.localOnlyMB)}) ขึ้น Google Drive
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* By File Type */}
+              <div className="space-y-2.5">
+                <h4 className="text-[13px] font-semibold text-zinc-200">แยกตามประเภทไฟล์ใน Pinora</h4>
+                <div className="space-y-2">
+                  {([
+                    { id: 'video', label: 'วิดีโอ', icon: Video },
+                    { id: 'image', label: 'รูปภาพ', icon: ImageIcon },
+                    { id: 'file', label: 'ไฟล์เอกสาร', icon: FileText },
+                    { id: 'link', label: 'ลิงก์', icon: Link2 },
+                    { id: 'note', label: 'โน้ต', icon: StickyNote },
+                  ] as const).map((cat) => {
+                    const Icon = cat.icon;
+                    const stat = storageBreakdown.byType[cat.id];
+                    const pct =
+                      storageBreakdown.totalMB > 0
+                        ? Math.round((stat.mb / storageBreakdown.totalMB) * 100)
+                        : 0;
+                    return (
+                      <div key={cat.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-[12.5px]">
+                          <span className="flex items-center gap-2 text-zinc-200">
+                            <Icon className="w-3.5 h-3.5 text-zinc-400" />
+                            {cat.label}
+                            <span className="text-zinc-500 text-[11.5px]">({stat.count} รายการ)</span>
+                          </span>
+                          <span className="font-semibold text-zinc-100 tabular-nums">
+                            {formatStorageMB(stat.mb)} <span className="text-zinc-500 font-normal">({pct}%)</span>
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-zinc-200"
+                            style={{ width: `${stat.mb > 0 ? Math.max(3, pct) : 0}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* By Board */}
+              {storageBreakdown.byBoard.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-[13px] font-semibold text-zinc-200">แยกตามบอร์ด (เรียงจากใหญ่สุด)</h4>
+                  <div className="space-y-1.5">
+                    {storageBreakdown.byBoard.map(({ board, mb, count }) => (
+                      <button
+                        key={board.id}
+                        type="button"
+                        onClick={() => {
+                          setStorageModalOpen(false);
+                          if (board.id === LOOSE_BOARD_ID) {
+                            setNav('home');
+                            setQuickFilter('all');
+                          } else {
+                            setSelectedBoardId(board.id);
+                          }
+                        }}
+                        className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-zinc-900/80 hover:bg-white/[0.07] border border-white/[0.08] text-left transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-7 h-7 rounded-lg bg-white/[0.07] flex items-center justify-center shrink-0">
+                            {renderBoardIcon(board.iconKey)}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="text-[13px] font-medium text-zinc-100 truncate">{board.title}</p>
+                            <p className="text-[11px] text-zinc-500">{count} รายการ</p>
+                          </div>
+                        </div>
+                        <span className="text-[12.5px] font-semibold text-zinc-200 tabular-nums shrink-0 ml-2">
+                          {formatStorageMB(mb)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Largest Files */}
+              {storageBreakdown.largestFiles.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-[13px] font-semibold text-zinc-200">ไฟล์ขนาดใหญ่ที่สุด</h4>
+                  <div className="space-y-1.5">
+                    {storageBreakdown.largestFiles.map(({ board, item, mb }) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-zinc-900/80 border border-white/[0.08]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStorageModalOpen(false);
+                            openItemViewer(item, board.items);
+                          }}
+                          className="min-w-0 flex-1 text-left hover:opacity-85"
+                        >
+                          <p className="text-[12.5px] font-medium text-zinc-100 truncate">{item.title}</p>
+                          <p className="text-[11px] text-zinc-500 truncate">
+                            {board.title} • {item.driveFileId ? 'Google Drive' : item.storagePath ? 'คลาวด์' : 'ในเครื่อง'}
+                          </p>
+                        </button>
+                        <span className="text-[12px] font-semibold text-zinc-200 tabular-nums shrink-0">
+                          {formatStorageMB(mb)}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="ลบไฟล์นี้"
+                          title="ลบไฟล์นี้"
+                          onClick={() =>
+                            setConfirmDelete({
+                              title: `ย้าย "${item.title}" ไปถังขยะ?`,
+                              description:
+                                'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                              confirmLabel: 'ย้ายไปถังขยะ',
+                              onConfirm: () =>
+                                board.id === LOOSE_BOARD_ID
+                                  ? deleteLooseItem(item.id)
+                                  : deleteItemFromBoard(board.id, item.id),
+                            })
+                          }
+                          className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/15 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {(() => {
+        const currentIdx = viewerItem ? viewerList.findIndex((x) => x.id === viewerItem.id) : -1;
+        const hasPrev = currentIdx > 0;
+        const hasNext = currentIdx >= 0 && currentIdx < viewerList.length - 1;
+        return (
+          <MediaViewerModal
+            item={viewerItem}
+            userId={authUser?.id}
+            previewFile={viewerPreviewFile}
+            onClose={closeItemViewer}
+            onCopy={handleCopyText}
+            onEdit={(it) => {
+              const ownerBoard = state.boards.find((b) => b.items.some((x) => x.id === it.id));
+              if (ownerBoard) {
+                openEditItem(ownerBoard.id, it);
+              } else if (looseItems.some((x) => x.id === it.id)) {
+                openEditItem(LOOSE_BOARD_ID, it);
+              }
+            }}
+            hasPrev={hasPrev}
+            hasNext={hasNext}
+            onPrev={hasPrev ? () => setViewerItem(viewerList[currentIdx - 1]) : undefined}
+            onNext={hasNext ? () => setViewerItem(viewerList[currentIdx + 1]) : undefined}
+          />
+        );
+      })()}
+
+      {bulkDownload && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[80] w-[92vw] max-w-sm px-4 py-3 rounded-2xl bg-[#121318] border border-white/15 shadow-2xl space-y-2">
+          <div className="flex items-center justify-between gap-2 text-[12.5px]">
+            <span className="flex items-center gap-2 text-zinc-100 font-medium truncate">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              กำลังเตรียมดาวน์โหลด ({bulkDownload.current}/{bulkDownload.total})
+            </span>
+            <span className="text-[11.5px] text-zinc-400 tabular-nums shrink-0">
+              {Math.round((bulkDownload.current / Math.max(1, bulkDownload.total)) * 100)}%
+            </span>
+          </div>
+          <p className="text-[11px] text-zinc-400 truncate">{bulkDownload.label}</p>
+          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-white transition-all duration-200"
+              style={{
+                width: `${Math.round((bulkDownload.current / Math.max(1, bulkDownload.total)) * 100)}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {confirmDelete && (
+        <div className="fixed inset-0 z-[90] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setConfirmDelete(null)}
+          />
+          <div className="relative z-10 w-full max-w-sm bg-[#121318] rounded-[24px] shadow-2xl border border-white/15 p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                  confirmDelete.variant === 'primary'
+                    ? 'bg-white/10 border-white/15 text-white'
+                    : 'bg-rose-500/15 border-rose-500/25 text-rose-400'
+                }`}
+              >
+                {confirmDelete.variant === 'primary' ? (
+                  <Download className="w-5 h-5" />
+                ) : (
+                  <Trash2 className="w-5 h-5" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <h3 className="font-bold text-[15px] text-white leading-snug break-words">
+                  {confirmDelete.title}
+                </h3>
+                <p className="text-[12.5px] text-zinc-400 mt-1 leading-relaxed">
+                  {confirmDelete.description}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(null)}
+                className="px-4 py-2 rounded-xl bg-white/[0.07] hover:bg-white/15 text-zinc-200 text-[13px] font-medium"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = confirmDelete.onConfirm;
+                  setConfirmDelete(null);
+                  fn();
+                }}
+                className={`px-4 py-2 rounded-xl text-[13px] font-semibold shadow-sm ${
+                  confirmDelete.variant === 'primary'
+                    ? 'bg-white hover:bg-zinc-200 text-zinc-950'
+                    : 'bg-rose-500 hover:bg-rose-600 text-white'
+                }`}
+              >
+                {confirmDelete.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-2xl bg-white text-zinc-950 backdrop-blur-md text-[13px] font-medium shadow-xl flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-zinc-900" />
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

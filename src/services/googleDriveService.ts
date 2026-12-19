@@ -1,0 +1,331 @@
+// Google Drive API (drive.file scope) — Resumable Upload & Cross-Device Playback
+// Stores Pinora media files in the user's own Google Drive ("Pinora Media" folder)
+// No 50 MB limit — supports large videos (200 MB, 500 MB, multi-GB) up to user's Drive quota!
+
+import { supabase } from '../lib/supabase';
+
+const TOKEN_STORAGE_KEY = 'pinora_gdrive_token_v1';
+const FOLDER_STORAGE_KEY = 'pinora_gdrive_folder_v1';
+const PINORA_FOLDER_NAME = 'Pinora Media';
+
+interface StoredToken {
+  userId: string;
+  accessToken: string;
+  savedAt: number;
+}
+
+export interface DriveQuotaInfo {
+  usageMB: number;
+  limitMB: number;
+  percent: number;
+  isUnlimited: boolean;
+}
+
+let inFlightRefresh: Promise<string | null> | null = null;
+
+export function saveDriveToken(userId: string, accessToken: string): void {
+  if (!userId || !accessToken) return;
+  try {
+    const payload: StoredToken = { userId, accessToken, savedAt: Date.now() };
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function getDriveToken(userId?: string | null): string | null {
+  if (!userId) return null;
+  try {
+    const raw = window.localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredToken;
+    if (parsed.userId !== userId || !parsed.accessToken) return null;
+    // Google OAuth access tokens typically live 60 minutes; treat > 55m as needing refresh
+    if (Date.now() - parsed.savedAt > 55 * 60 * 1000) {
+      return null;
+    }
+    return parsed.accessToken;
+  } catch {
+    return null;
+  }
+}
+
+export function clearDriveToken(): void {
+  try {
+    window.localStorage.removeItem(TOKEN_STORAGE_KEY);
+    window.localStorage.removeItem(FOLDER_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function saveDriveRefreshToken(userId: string, refreshToken: string): Promise<void> {
+  if (!supabase || !userId || !refreshToken) return;
+  try {
+    await supabase.from('pinora_drive_tokens').upsert(
+      {
+        user_id: userId,
+        refresh_token: refreshToken,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'user_id' }
+    );
+  } catch {
+    // Table may not be created yet; fail silently
+  }
+}
+
+export async function clearDriveRefreshToken(userId: string): Promise<void> {
+  if (!supabase || !userId) return;
+  try {
+    await supabase.from('pinora_drive_tokens').delete().eq('user_id', userId);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+export async function refreshDriveTokenFromServer(userId?: string | null): Promise<string | null> {
+  if (!supabase || !userId) return null;
+  if (inFlightRefresh) return inFlightRefresh;
+
+  inFlightRefresh = (async () => {
+    try {
+      const { data, error } = await supabase.functions.invoke('refresh-google-drive-token', {
+        method: 'POST',
+      });
+      if (error || !data?.access_token) return null;
+      const accessToken = String(data.access_token);
+      saveDriveToken(userId, accessToken);
+      return accessToken;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
+}
+
+async function getOrCreatePinoraFolder(accessToken: string, userId: string): Promise<string> {
+  // Check cached folder ID for this user
+  try {
+    const raw = window.localStorage.getItem(FOLDER_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { userId: string; folderId: string };
+      if (parsed.userId === userId && parsed.folderId) {
+        return parsed.folderId;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // Search existing "Pinora Media" folder created by this app
+  const q = encodeURIComponent(
+    `name = '${PINORA_FOLDER_NAME}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+  );
+  const searchRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }
+  );
+
+  if (searchRes.status === 401 || searchRes.status === 403) {
+    clearDriveToken();
+    throw new Error('DRIVE_AUTH_EXPIRED');
+  }
+
+  if (searchRes.ok) {
+    const data = (await searchRes.json()) as { files?: { id: string }[] };
+    if (data.files && data.files.length > 0) {
+      const folderId = data.files[0].id;
+      try {
+        window.localStorage.setItem(FOLDER_STORAGE_KEY, JSON.stringify({ userId, folderId }));
+      } catch {
+        // Ignore
+      }
+      return folderId;
+    }
+  }
+
+  // Create new "Pinora Media" folder
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: PINORA_FOLDER_NAME,
+      mimeType: 'application/vnd.google-apps.folder',
+    }),
+  });
+
+  if (!createRes.ok) {
+    if (createRes.status === 401 || createRes.status === 403) {
+      clearDriveToken();
+      throw new Error('DRIVE_AUTH_EXPIRED');
+    }
+    throw new Error(`สร้างโฟลเดอร์ Google Drive ไม่สำเร็จ (${createRes.status})`);
+  }
+
+  const created = (await createRes.json()) as { id: string };
+  try {
+    window.localStorage.setItem(
+      FOLDER_STORAGE_KEY,
+      JSON.stringify({ userId, folderId: created.id })
+    );
+  } catch {
+    // Ignore
+  }
+  return created.id;
+}
+
+/**
+ * Resumable upload to Google Drive with real-time byte progress (supports 200 MB / multi-GB files!)
+ */
+export async function uploadFileToGoogleDrive(
+  file: File,
+  accessToken: string,
+  userId: string,
+  onProgress?: (pct: number, loadedMB: number, totalMB: number) => void
+): Promise<{ fileId: string }> {
+  const folderId = await getOrCreatePinoraFolder(accessToken, userId);
+
+  // Step 1: Initiate resumable upload session
+  const initRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': file.type || 'application/octet-stream',
+        'X-Upload-Content-Length': String(file.size),
+      },
+      body: JSON.stringify({
+        name: file.name,
+        parents: [folderId],
+      }),
+    }
+  );
+
+  if (initRes.status === 401 || initRes.status === 403) {
+    clearDriveToken();
+    throw new Error('DRIVE_AUTH_EXPIRED');
+  }
+
+  if (!initRes.ok) {
+    throw new Error(`เริ่มอัปโหลดขึ้น Google Drive ไม่สำเร็จ (${initRes.status})`);
+  }
+
+  const uploadUrl = initRes.headers.get('Location');
+  if (!uploadUrl) {
+    throw new Error('ไม่ได้รับลิงก์อัปโหลดจาก Google Drive');
+  }
+
+  // Step 2: Upload binary via XHR so we get real-time upload percentage!
+  const fileId = await new Promise<string>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl, true);
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+        onProgress(pct, +(ev.loaded / (1024 * 1024)).toFixed(1), +(ev.total / (1024 * 1024)).toFixed(1));
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const parsed = JSON.parse(xhr.responseText) as { id?: string };
+          if (parsed.id) {
+            onProgress?.(100, +(file.size / (1024 * 1024)).toFixed(1), +(file.size / (1024 * 1024)).toFixed(1));
+            resolve(parsed.id);
+            return;
+          }
+        } catch {
+          // Fall through
+        }
+        reject(new Error('ตอบกลับจาก Google Drive ไม่สมบูรณ์'));
+      } else if (xhr.status === 401 || xhr.status === 403) {
+        clearDriveToken();
+        reject(new Error('DRIVE_AUTH_EXPIRED'));
+      } else {
+        reject(new Error(`อัปโหลดขึ้น Google Drive ไม่สำเร็จ (${xhr.status})`));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('เชื่อมต่อ Google Drive ไม่สำเร็จ'));
+    xhr.send(file);
+  });
+
+  return { fileId };
+}
+
+export async function fetchDriveFileBlob(
+  fileId: string,
+  accessToken: string
+): Promise<Blob | null> {
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (res.status === 401 || res.status === 403) {
+      clearDriveToken();
+      return null;
+    }
+    if (!res.ok) return null;
+    return await res.blob();
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteDriveFile(fileId: string, accessToken: string): Promise<void> {
+  try {
+    await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+export async function fetchDriveQuota(accessToken: string): Promise<DriveQuotaInfo | null> {
+  try {
+    const res = await fetch(
+      'https://www.googleapis.com/drive/v3/about?fields=storageQuota',
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (res.status === 401 || res.status === 403) {
+      clearDriveToken();
+      return null;
+    }
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      storageQuota?: { usage?: string; limit?: string };
+    };
+    const usageBytes = Number(data.storageQuota?.usage || 0);
+    const limitBytes = Number(data.storageQuota?.limit || 0);
+    const usageMB = usageBytes / (1024 * 1024);
+    if (!limitBytes) {
+      return { usageMB, limitMB: 0, percent: 0, isUnlimited: true };
+    }
+    const limitMB = limitBytes / (1024 * 1024);
+    const percent = Math.min(100, Math.max(usageMB > 0 ? 1 : 0, Math.round((usageMB / limitMB) * 100)));
+    return { usageMB, limitMB, percent, isUnlimited: false };
+  } catch {
+    return null;
+  }
+}

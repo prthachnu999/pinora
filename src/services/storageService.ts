@@ -1,0 +1,85 @@
+import { supabase } from '../lib/supabase';
+import type { PinoraState } from '../types/pinora';
+
+const STORAGE_KEY_PREFIX = 'pinora_user_data_v2';
+
+function getStorageKey(accountId?: string | null): string {
+  return `${STORAGE_KEY_PREFIX}:${accountId || 'guest'}`;
+}
+
+export const EMPTY_STATE: PinoraState = {
+  version: 1,
+  profile: {
+    displayName: 'โปรไฟล์ของฉัน',
+  },
+  boards: [],
+  looseItems: [],
+  trashedItems: [],
+  trashRetentionDays: 30,
+  maxStorageMB: 1024,
+  notifications: [],
+  updatedAt: Date.now(),
+};
+
+function normalizePinoraState(raw: Partial<PinoraState>): PinoraState {
+  return {
+    version: raw.version ?? 1,
+    profile: raw.profile ?? EMPTY_STATE.profile,
+    boards: Array.isArray(raw.boards) ? raw.boards : [],
+    looseItems: Array.isArray(raw.looseItems) ? raw.looseItems : [],
+    trashedItems: Array.isArray(raw.trashedItems) ? raw.trashedItems : [],
+    trashRetentionDays: typeof raw.trashRetentionDays === 'number' ? raw.trashRetentionDays : 30,
+    maxStorageMB: raw.maxStorageMB && raw.maxStorageMB >= 1024 ? raw.maxStorageMB : 1024,
+    driveCapMB: typeof raw.driveCapMB === 'number' ? raw.driveCapMB : undefined,
+    notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
+    updatedAt: raw.updatedAt ?? Date.now(),
+  };
+}
+
+export function loadLocalState(accountId?: string | null): PinoraState {
+  try {
+    const raw = window.localStorage.getItem(getStorageKey(accountId));
+    if (!raw) return EMPTY_STATE;
+    const parsed = JSON.parse(raw) as Partial<PinoraState>;
+    if (!parsed || !Array.isArray(parsed.boards)) return EMPTY_STATE;
+    return normalizePinoraState(parsed);
+  } catch {
+    return EMPTY_STATE;
+  }
+}
+
+export function saveLocalState(state: PinoraState, accountId?: string | null): void {
+  try {
+    window.localStorage.setItem(getStorageKey(accountId), JSON.stringify(state));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export async function pullCloudState(userId: string): Promise<PinoraState | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('pinora_workspaces')
+    .select('data')
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (error || !data?.data) return null;
+  const remote = data.data as Partial<PinoraState>;
+  if (!Array.isArray(remote.boards)) return null;
+
+  return normalizePinoraState(remote);
+}
+
+export async function pushCloudState(userId: string, state: PinoraState): Promise<boolean> {
+  if (!supabase) return false;
+  const { error } = await supabase.from('pinora_workspaces').upsert(
+    {
+      user_id: userId,
+      data: state,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id' }
+  );
+  return !error;
+}
