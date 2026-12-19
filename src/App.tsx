@@ -135,6 +135,33 @@ const BOARD_LAYOUT_OPTIONS: CustomSelectOption[] = [
   { value: 'video-feature', label: 'การ์ดวิดีโอเด่น' },
 ];
 
+const BOARD_COLOR_PALETTE: { hex: string; name: string }[] = [
+  { hex: '#AC725E', name: 'น้ำตาลดิน' },
+  { hex: '#D06B64', name: 'แดงกุหลาบ' },
+  { hex: '#F83A22', name: 'แดงสด' },
+  { hex: '#FA573C', name: 'ส้มแดง' },
+  { hex: '#FF7537', name: 'ส้มเข้ม' },
+  { hex: '#FFAD46', name: 'ส้มทอง' },
+  { hex: '#FAD165', name: 'เหลืองอุ่น' },
+  { hex: '#FBE983', name: 'เหลืองพาสเทล' },
+  { hex: '#B3DC6C', name: 'เขียวมะนาว' },
+  { hex: '#7BD148', name: 'เขียวใบไม้' },
+  { hex: '#16A765', name: 'เขียวมรกต' },
+  { hex: '#42D692', name: 'เขียวมินต์' },
+  { hex: '#92E1C0', name: 'เขียวอ่อน' },
+  { hex: '#9FE1E7', name: 'ฟ้าไอซ์' },
+  { hex: '#9FC6E7', name: 'ฟ้าอ่อน' },
+  { hex: '#4986E7', name: 'น้ำเงินสด' },
+  { hex: '#9A9CFF', name: 'ม่วงคราม' },
+  { hex: '#B99AFF', name: 'ม่วงลาเวนเดอร์' },
+  { hex: '#A47AE2', name: 'ม่วงเข้ม' },
+  { hex: '#CD74E6', name: 'ม่วงออร์คิด' },
+  { hex: '#F691B2', name: 'ชมพูสด' },
+  { hex: '#CCA6AC', name: 'ชมพูตุ่น' },
+  { hex: '#CABDBF', name: 'เทาอุ่น' },
+  { hex: '#C2C2C2', name: 'เทาเงิน' },
+];
+
 const DRIVE_CAP_OPTIONS: CustomSelectOption[] = [
   { value: '0', label: 'ไม่จำกัด (ตามพื้นที่จริงของ Google Drive)', sublabel: 'แนะนำ' },
   { value: '5120', label: 'จำกัด 5 GB', sublabel: 'กันพื้นที่ไว้รับอีเมล/รูป' },
@@ -414,10 +441,12 @@ export default function App() {
   const [editingBoard, setEditingBoard] = useState<Board | null>(null);
   const [editBoardTitle, setEditBoardTitle] = useState('');
   const [editBoardIcon, setEditBoardIcon] = useState<Board['iconKey']>('folder');
+  const [editBoardColor, setEditBoardColor] = useState<string>('');
   const [editBoardLayout, setEditBoardLayout] = useState<BoardLayout>('cover-simple');
 
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [newBoardIcon, setNewBoardIcon] = useState<Board['iconKey']>('folder');
+  const [newBoardColor, setNewBoardColor] = useState<string>('');
   const [newBoardLayout, setNewBoardLayout] = useState<BoardLayout>('cover-simple');
   const [newBoardTasks, setNewBoardTasks] = useState('');
 
@@ -621,15 +650,60 @@ export default function App() {
     };
   }, [state, authUser]);
 
-  // Handle PWA Web Share Target parameters (?share_title=...&share_text=...&share_url=...)
+  // Handle PWA Web Share Target (both POST files+text via Service Worker and GET links/text)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    if (params.get('shared_target') === '1' && 'caches' in window) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+      (async () => {
+        try {
+          const cache = await caches.open('pinora-share-target-v1');
+          const metaRes = await cache.match('./__shared_meta');
+          if (!metaRes) return;
+          const meta = (await metaRes.json()) as {
+            title?: string;
+            text?: string;
+            url?: string;
+            files?: { key: string; name: string; type: string }[];
+          };
+          const sharedFiles: File[] = [];
+          for (const f of meta.files || []) {
+            const fileRes = await cache.match(f.key);
+            if (!fileRes) continue;
+            const blob = await fileRes.blob();
+            sharedFiles.push(new File([blob], f.name, { type: f.type || blob.type }));
+          }
+          await caches.delete('pinora-share-target-v1');
+
+          const combined = (meta.url || meta.text || '').trim();
+          if (sharedFiles.length > 0) {
+            void processDroppedFilesOrText(sharedFiles, combined || undefined);
+            if (meta.title?.trim() && sharedFiles.length === 1) {
+              setSaveTitle(meta.title.trim());
+            }
+          } else if (combined || meta.title?.trim()) {
+            const detected = detectItemTypeFromInput(combined || meta.title || '');
+            setSaveTargetBoardId(LOOSE_BOARD_ID);
+            setSaveType(detected);
+            setSaveTitle((meta.title || '').trim());
+            setSaveUrlOrContent(combined);
+            setSaveThumbnail(getYouTubeThumbnail(combined) || '');
+            setUniversalSaveOpen(true);
+          }
+        } catch {
+          // Ignore cache read errors
+        }
+      })();
+      return;
+    }
+
     const sharedUrl = params.get('share_url') || '';
     const sharedText = params.get('share_text') || '';
     const sharedTitle = params.get('share_title') || '';
     const combined = (sharedUrl || sharedText).trim();
     if (combined || sharedTitle.trim()) {
       const detected = detectItemTypeFromInput(combined || sharedTitle);
+      setSaveTargetBoardId(LOOSE_BOARD_ID);
       setSaveType(detected);
       setSaveTitle(sharedTitle.trim());
       setSaveUrlOrContent(combined);
@@ -637,6 +711,7 @@ export default function App() {
       setUniversalSaveOpen(true);
       window.history.replaceState({}, document.title, window.location.pathname);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -1460,6 +1535,7 @@ export default function App() {
       id: uid('board'),
       title,
       iconKey: newBoardIcon,
+      color: newBoardColor || undefined,
       layout: newBoardLayout,
       updatedAt: 'อัปเดตเมื่อสักครู่',
       items: [],
@@ -1476,6 +1552,7 @@ export default function App() {
     }));
 
     setNewBoardTitle('');
+    setNewBoardColor('');
     setNewBoardTasks('');
     setCreateBoardOpen(false);
     setNav('home');
@@ -1606,10 +1683,22 @@ export default function App() {
     );
   };
 
+  const updateBoardColor = (boardId: string, color?: string) => {
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id !== boardId ? b : { ...b, color: color || undefined, updatedAt: 'อัปเดตเมื่อสักครู่' }
+      ),
+    }));
+    setOpenMenuBoardId(null);
+    showToast(color ? 'เปลี่ยนสีบอร์ดเรียบร้อย' : 'รีเซ็ตสีบอร์ดเป็นค่าเริ่มต้นแล้ว');
+  };
+
   const openEditBoard = (board: Board) => {
     setEditingBoard(board);
     setEditBoardTitle(board.title);
     setEditBoardIcon(board.iconKey);
+    setEditBoardColor(board.color || '');
     setEditBoardLayout(board.layout);
     setOpenMenuBoardId(null);
   };
@@ -1628,6 +1717,7 @@ export default function App() {
               ...b,
               title: cleanTitle,
               iconKey: editBoardIcon,
+              color: editBoardColor || undefined,
               layout: editBoardLayout,
               updatedAt: 'อัปเดตเมื่อสักครู่',
             }
@@ -2127,7 +2217,15 @@ export default function App() {
           setSelectedBoardId(board.id);
           setDetailFilter('all');
         }}
-        className={`group relative bg-[#111216]/90 backdrop-blur-md rounded-[22px] p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
+        style={
+          board.color && !isDragTarget
+            ? {
+                borderColor: `${board.color}55`,
+                backgroundImage: `linear-gradient(180deg, ${board.color}18 0%, rgba(17,18,22,0.94) 48%)`,
+              }
+            : undefined
+        }
+        className={`group relative bg-[#111216]/90 backdrop-blur-md rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
           isDraggingThis
             ? 'opacity-45 scale-[0.98] border-white/30'
             : isDragTarget
@@ -2135,27 +2233,39 @@ export default function App() {
             : 'border-white/10 hover:border-white/25 hover:shadow-[0_14px_34px_rgba(255,255,255,0.06)] hover:-translate-y-0.5'
         }`}
       >
-        <div className="flex items-start justify-between gap-2 mb-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-start justify-between gap-1.5 sm:gap-2 mb-2 sm:mb-3">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             {!board.isTrashed && !board.isArchived && (
               <span
                 title="ลากเพื่อสลับลำดับบอร์ด"
-                className="text-zinc-600 group-hover:text-zinc-300 cursor-grab active:cursor-grabbing -ml-1 transition-colors shrink-0"
+                className="hidden sm:inline-flex text-zinc-600 group-hover:text-zinc-300 cursor-grab active:cursor-grabbing -ml-1 transition-colors shrink-0"
               >
                 <GripVertical className="w-4 h-4" />
               </span>
             )}
-            <div className="w-8 h-8 rounded-xl bg-white/[0.07] border border-white/10 flex items-center justify-center shrink-0">
+            <div
+              style={
+                board.color
+                  ? {
+                      backgroundColor: `${board.color}28`,
+                      borderColor: `${board.color}66`,
+                      color: board.color,
+                    }
+                  : undefined
+              }
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/[0.07] border border-white/10 flex items-center justify-center shrink-0"
+            >
               {renderBoardIcon(board.iconKey)}
             </div>
             <div className="min-w-0">
-              <h3 className="font-semibold text-[15px] text-zinc-100 truncate leading-tight">
+              <h3 className="font-semibold text-[13.5px] sm:text-[15px] text-zinc-100 truncate leading-tight">
                 {board.title}
               </h3>
-              <p className="text-[11.5px] text-zinc-500 mt-0.5">
+              <p className="text-[10.5px] sm:text-[11.5px] text-zinc-500 mt-0.5 truncate">
                 {board.isTrashed
                   ? `${board.items.length} รายการ • ${getTrashRemainingLabel(board.trashedAtMs, trashRetentionDays)}`
-                  : `${board.items.length} รายการ • ${board.updatedAt}`}
+                  : `${board.items.length} รายการ`}
+                <span className="hidden sm:inline">{!board.isTrashed ? ` • ${board.updatedAt}` : ''}</span>
               </p>
             </div>
           </div>
@@ -2168,14 +2278,14 @@ export default function App() {
                 e.stopPropagation();
                 setOpenMenuBoardId(openMenuBoardId === board.id ? null : board.id);
               }}
-              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.07] transition-colors"
+              className="p-1 sm:p-1.5 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-white/[0.07] transition-colors"
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
             {openMenuBoardId === board.id && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="absolute right-0 top-8 z-30 w-44 bg-[#121318]/95 backdrop-blur-xl rounded-xl shadow-xl border border-white/10 py-1.5 text-[13px]"
+                className="absolute right-0 top-8 z-30 w-56 bg-[#121318]/95 backdrop-blur-xl rounded-xl shadow-2xl border border-white/15 py-1.5 text-[13px]"
               >
                 {!board.isTrashed && !board.isArchived ? (
                   <>
@@ -2219,6 +2329,40 @@ export default function App() {
                     >
                       <Archive className="w-3.5 h-3.5" /> เก็บเข้าคลังถาวร
                     </button>
+                    <div className="my-1.5 border-t border-white/[0.08]" />
+                    <div className="px-3 py-1.5">
+                      <div className="flex items-center justify-between mb-2">
+                        <span className="text-[11.5px] font-medium text-zinc-400">สีของบอร์ด</span>
+                        {board.color && (
+                          <button
+                            type="button"
+                            onClick={() => updateBoardColor(board.id, undefined)}
+                            className="text-[11px] text-zinc-400 hover:text-white underline"
+                          >
+                            รีเซ็ต
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-8 gap-1.5">
+                        {BOARD_COLOR_PALETTE.map((swatch) => {
+                          const isSelected = board.color?.toLowerCase() === swatch.hex.toLowerCase();
+                          return (
+                            <button
+                              key={swatch.hex}
+                              type="button"
+                              title={swatch.name}
+                              onClick={() => updateBoardColor(board.id, swatch.hex)}
+                              style={{ backgroundColor: swatch.hex }}
+                              className={`w-5 h-5 rounded-full transition-transform hover:scale-115 flex items-center justify-center ${
+                                isSelected ? 'ring-2 ring-white ring-offset-2 ring-offset-[#121318] scale-110' : ''
+                              }`}
+                            >
+                              {isSelected && <Check className="w-3 h-3 text-zinc-950 stroke-[3]" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                     <div className="my-1 border-t border-white/[0.08]" />
                     <button
                       type="button"
@@ -2292,17 +2436,27 @@ export default function App() {
           </div>
         ) : (
           <div
-            className={`rounded-2xl mb-3 aspect-[16/8.5] bg-gradient-to-br ${getBoardGradient(
-              board.iconKey
-            )} p-4 flex flex-col justify-between text-white relative overflow-hidden`}
+            style={
+              board.color
+                ? {
+                    background: `linear-gradient(135deg, ${board.color}55 0%, ${board.color}22 55%, rgba(15,16,20,0.92) 100%)`,
+                  }
+                : undefined
+            }
+            className={`rounded-xl sm:rounded-2xl mb-2 sm:mb-3 aspect-[4/3] sm:aspect-[16/8.5] ${
+              board.color ? '' : `bg-gradient-to-br ${getBoardGradient(board.iconKey)}`
+            } p-2.5 sm:p-4 flex flex-col justify-between text-white relative overflow-hidden`}
           >
-            <div className="w-8 h-8 rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center">
-              <Sparkles className="w-4 h-4 text-white" />
+            <div
+              style={board.color ? { backgroundColor: `${board.color}44` } : undefined}
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg sm:rounded-xl bg-white/20 backdrop-blur-md flex items-center justify-center"
+            >
+              <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-white" />
             </div>
             <div>
-              <p className="font-semibold text-[14px] truncate">{board.title}</p>
-              <p className="text-[11.5px] text-white/80">
-                {board.items.length === 0 ? 'คลิกเพื่อเพิ่มลิงก์ รูปภาพ หรือโน้ต' : `${board.items.length} รายการที่เก็บไว้`}
+              <p className="font-semibold text-[12.5px] sm:text-[14px] truncate">{board.title}</p>
+              <p className="text-[10.5px] sm:text-[11.5px] text-white/80 line-clamp-1">
+                {board.items.length === 0 ? 'แตะเพื่อเพิ่มรายการ' : `${board.items.length} รายการที่เก็บไว้`}
               </p>
             </div>
           </div>
@@ -3008,16 +3162,24 @@ export default function App() {
                 <p className="text-zinc-300 text-[15px] sm:text-[16px] mt-1 font-normal">
                   เก็บทุกสิ่งที่น่าสนใจ ไว้ในที่เดียว
                 </p>
-                <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                <div className="mt-4 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setCreateBoardOpen(true)}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white text-zinc-950 font-semibold text-[13.5px] shadow-[0_0_24px_rgba(255,255,255,0.22)] hover:bg-zinc-200 active:scale-[0.98] transition-all"
+                    className="inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-full bg-white text-zinc-950 font-semibold text-[13px] sm:text-[13.5px] shadow-[0_0_24px_rgba(255,255,255,0.22)] hover:bg-zinc-200 active:scale-[0.98] transition-all"
                   >
                     <span className="w-5 h-5 rounded-full bg-zinc-950 text-white flex items-center justify-center">
                       <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
                     </span>
                     สร้างบอร์ดใหม่
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openUniversalSave()}
+                    className="inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 rounded-full bg-white/15 backdrop-blur-md border border-white/25 text-white font-semibold text-[13px] sm:text-[13.5px] hover:bg-white/25 active:scale-[0.98] transition-all"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    อัปไฟล์ / บันทึกด่วน
                   </button>
                   {!authUser && (
                     <button
@@ -3270,7 +3432,7 @@ export default function App() {
               )}
             </section>
           ) : (
-            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 items-start">
+            <section className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start">
               {visibleBoards.map((board) => renderBoardCard(board))}
 
               {nav !== 'archive' && nav !== 'trash' && nav !== 'starred' && (
@@ -3282,7 +3444,7 @@ export default function App() {
                   }}
                   onDragLeave={() => setIsDraggingOver(false)}
                   onDrop={handleDropOnCard}
-                  className={`min-h-[224px] rounded-[22px] border-2 border-dashed flex flex-col items-center justify-center p-6 text-center cursor-pointer transition-all duration-200 ${
+                  className={`hidden sm:flex min-h-[224px] rounded-[22px] border-2 border-dashed flex-col items-center justify-center p-6 text-center cursor-pointer transition-all duration-200 ${
                     isDraggingOver
                       ? 'border-white/50 bg-white/10 scale-[1.01] shadow-lg'
                       : 'border-white/15 bg-zinc-900/45 hover:bg-zinc-900/75 hover:border-white/30'
@@ -4166,6 +4328,40 @@ export default function App() {
             </div>
 
             <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-[12.5px] font-medium text-zinc-300">สีของบอร์ด (ไม่บังคับ)</label>
+                {newBoardColor && (
+                  <button
+                    type="button"
+                    onClick={() => setNewBoardColor('')}
+                    className="text-[11px] text-zinc-400 hover:text-white underline"
+                  >
+                    ใช้สีเริ่มต้น
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-8 gap-2 p-2.5 rounded-xl bg-zinc-950/90 border border-white/10">
+                {BOARD_COLOR_PALETTE.map((swatch) => {
+                  const active = newBoardColor.toLowerCase() === swatch.hex.toLowerCase();
+                  return (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      title={swatch.name}
+                      onClick={() => setNewBoardColor(active ? '' : swatch.hex)}
+                      style={{ backgroundColor: swatch.hex }}
+                      className={`w-6 h-6 rounded-full mx-auto transition-transform hover:scale-110 flex items-center justify-center ${
+                        active ? 'ring-2 ring-white ring-offset-2 ring-offset-zinc-950 scale-110' : ''
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5 text-zinc-950 stroke-[3]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
               <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
                 รายการที่ต้องทำเริ่มต้น (ไม่บังคับ — 1 บรรทัดต่อ 1 งาน)
               </label>
@@ -4996,6 +5192,39 @@ export default function App() {
                 />
               </div>
             </div>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-[12.5px] font-medium text-zinc-300">สีของบอร์ด</label>
+                {editBoardColor && (
+                  <button
+                    type="button"
+                    onClick={() => setEditBoardColor('')}
+                    className="text-[11px] text-zinc-400 hover:text-white underline"
+                  >
+                    ใช้สีเริ่มต้น
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-8 gap-2 p-2.5 rounded-xl bg-zinc-950/90 border border-white/10">
+                {BOARD_COLOR_PALETTE.map((swatch) => {
+                  const active = editBoardColor.toLowerCase() === swatch.hex.toLowerCase();
+                  return (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      title={swatch.name}
+                      onClick={() => setEditBoardColor(active ? '' : swatch.hex)}
+                      style={{ backgroundColor: swatch.hex }}
+                      className={`w-6 h-6 rounded-full mx-auto transition-transform hover:scale-110 flex items-center justify-center ${
+                        active ? 'ring-2 ring-white ring-offset-2 ring-offset-zinc-950 scale-110' : ''
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5 text-zinc-950 stroke-[3]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -5293,6 +5522,18 @@ export default function App() {
           />
         );
       })()}
+
+      {/* Mobile Floating Action Button (Quick Upload / Save from anywhere) */}
+      {!selectedBoardId && !universalSaveOpen && !createBoardOpen && !viewerItem && (
+        <button
+          type="button"
+          aria-label="อัปโหลดหรือบันทึกด่วน"
+          onClick={() => openUniversalSave()}
+          className="sm:hidden fixed bottom-5 right-5 z-40 w-14 h-14 rounded-full bg-white text-zinc-950 shadow-[0_8px_28px_rgba(255,255,255,0.28)] flex items-center justify-center active:scale-95 transition-transform"
+        >
+          <Plus className="w-7 h-7 stroke-[2.5]" />
+        </button>
+      )}
 
       {bulkDownload && (
         <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[80] w-[92vw] max-w-sm px-4 py-3 rounded-2xl bg-[#121318] border border-white/15 shadow-2xl space-y-2">

@@ -33,6 +33,7 @@ export interface Board {
   id: string;
   title: string;
   iconKey: 'gamepad' | 'plane' | 'grad' | 'briefcase' | 'bulb' | 'film' | 'heart' | 'folder';
+  color?: string;
   layout: BoardLayout;
   updatedAt: string;
   coverImage?: string;
