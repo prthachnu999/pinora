@@ -86,6 +86,7 @@ import {
   renameDriveFolder,
   saveDriveRefreshToken,
   saveDriveToken,
+  setDriveFolderColor,
   uploadFileToGoogleDrive,
   type DriveQuotaInfo,
 } from './services/googleDriveService';
@@ -1090,6 +1091,9 @@ export default function App() {
             if (board.driveFolderId !== folderId) {
               boardFolderUpdates.set(board.id, folderId);
             }
+            if (board.color) {
+              await setDriveFolderColor(folderId, board.color, token);
+            }
             for (const item of board.items) {
               if (!item.driveFileId || cancelled) continue;
               await moveDriveFileToSubfolder(
@@ -1797,12 +1801,16 @@ export default function App() {
     if (authUser?.id) {
       const uidForDrive = authUser.id;
       const createdBoardId = newBoard.id;
+      const createdBoardColor = newBoard.color;
       void (async () => {
         try {
           const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
           if (!token) return;
           const folderId = await getOrCreatePinoraSubfolder(token, uidForDrive, title);
           if (folderId) {
+            if (createdBoardColor) {
+              await setDriveFolderColor(folderId, createdBoardColor, token);
+            }
             updateState((prev) => ({
               ...prev,
               boards: prev.boards.map((b) =>
@@ -1975,12 +1983,35 @@ export default function App() {
   };
 
   const updateBoardColor = (boardId: string, color?: string) => {
+    const targetBoard = state.boards.find((b) => b.id === boardId);
+    const nextColor = color || undefined;
     updateState((prev) => ({
       ...prev,
       boards: prev.boards.map((b) =>
-        b.id !== boardId ? b : { ...b, color: color || undefined, updatedAt: 'อัปเดตเมื่อสักครู่' }
+        b.id !== boardId ? b : { ...b, color: nextColor, updatedAt: 'อัปเดตเมื่อสักครู่' }
       ),
     }));
+    if (targetBoard && authUser?.id) {
+      const uidForDrive = authUser.id;
+      void (async () => {
+        const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+        if (!token) return;
+        const folderId =
+          targetBoard.driveFolderId ||
+          (await getOrCreatePinoraSubfolder(token, uidForDrive, targetBoard.title));
+        if (folderId) {
+          if (!targetBoard.driveFolderId) {
+            updateState((prev) => ({
+              ...prev,
+              boards: prev.boards.map((b) =>
+                b.id === boardId && !b.driveFolderId ? { ...b, driveFolderId: folderId } : b
+              ),
+            }));
+          }
+          await setDriveFolderColor(folderId, nextColor, token);
+        }
+      })();
+    }
     setOpenMenuBoardId(null);
     showToast(color ? 'เปลี่ยนสีบอร์ดเรียบร้อย' : 'รีเซ็ตสีบอร์ดเป็นค่าเริ่มต้นแล้ว');
   };
@@ -1999,29 +2030,47 @@ export default function App() {
     if (!editingBoard) return;
     const cleanTitle = editBoardTitle.trim();
     if (!cleanTitle) return;
+    const nextColor = editBoardColor || undefined;
     const renamedBoard = cleanTitle !== editingBoard.title;
-    const folderIdToRename = editingBoard.driveFolderId;
+    const colorChanged = nextColor !== editingBoard.color;
+    const editedBoardId = editingBoard.id;
+    const existingFolderId = editingBoard.driveFolderId;
     updateState((prev) => ({
       ...prev,
       boards: prev.boards.map((b) =>
-        b.id !== editingBoard.id
+        b.id !== editedBoardId
           ? b
           : {
               ...b,
               title: cleanTitle,
               iconKey: editBoardIcon,
-              color: editBoardColor || undefined,
+              color: nextColor,
               layout: editBoardLayout,
               updatedAt: 'อัปเดตเมื่อสักครู่',
             }
       ),
     }));
-    if (renamedBoard && folderIdToRename && authUser?.id) {
+    if ((renamedBoard || colorChanged) && authUser?.id) {
       const uidForDrive = authUser.id;
       void (async () => {
         const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
-        if (token) {
-          await renameDriveFolder(folderIdToRename, cleanTitle, token);
+        if (!token) return;
+        let folderId = existingFolderId;
+        if (!folderId) {
+          folderId = await getOrCreatePinoraSubfolder(token, uidForDrive, cleanTitle);
+          if (folderId) {
+            updateState((prev) => ({
+              ...prev,
+              boards: prev.boards.map((b) =>
+                b.id === editedBoardId && !b.driveFolderId ? { ...b, driveFolderId: folderId } : b
+              ),
+            }));
+          }
+        } else if (renamedBoard) {
+          await renameDriveFolder(folderId, cleanTitle, token);
+        }
+        if (folderId && colorChanged) {
+          await setDriveFolderColor(folderId, nextColor, token);
         }
       })();
     }

@@ -328,6 +328,34 @@ export async function renameDriveFolder(
   }
 }
 
+const DEFAULT_DRIVE_FOLDER_COLOR = '#5f6368';
+
+export async function setDriveFolderColor(
+  folderId: string,
+  colorHex: string | undefined,
+  accessToken: string
+): Promise<boolean> {
+  if (!folderId) return false;
+  try {
+    const folderColorRgb =
+      colorHex && /^#[0-9a-fA-F]{6}$/.test(colorHex) ? colorHex : DEFAULT_DRIVE_FOLDER_COLOR;
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ folderColorRgb }),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resumable upload to Google Drive with real-time byte progress (supports 200 MB / multi-GB files!)
  */
