@@ -481,6 +481,177 @@ export default function App() {
   }, []);
 
   // --------------------------------------------------------------------------
+  // ANDROID / BROWSER BACK BUTTON HANDLER FOR MODALS, DRAWERS & SUB-VIEWS
+  // Prevents swiping back on mobile PWA from immediately exiting the app
+  // --------------------------------------------------------------------------
+  const hasActiveLayer = Boolean(
+    confirmDelete ||
+      viewerItem ||
+      editingItem ||
+      editingBoard ||
+      universalSaveOpen ||
+      createBoardOpen ||
+      storageModalOpen ||
+      authModalOpen ||
+      profileEditOpen ||
+      selectedBoardId ||
+      mobileMenuOpen ||
+      notifOpen ||
+      themeMenuOpen ||
+      profileMenuOpen ||
+      openMenuBoardId ||
+      nav !== 'home' ||
+      quickFilter !== 'all'
+  );
+  const hasSentinelRef = useRef(false);
+  const ignoreNextPopRef = useRef(false);
+  const layerStateRef = useRef({
+    confirmDelete,
+    viewerItem,
+    editingItem,
+    editingBoard,
+    universalSaveOpen,
+    uploadActive: Boolean(uploadProgress?.active),
+    createBoardOpen,
+    storageModalOpen,
+    authModalOpen,
+    profileEditOpen,
+    selectedBoardId,
+    mobileMenuOpen,
+    notifOpen,
+    themeMenuOpen,
+    profileMenuOpen,
+    openMenuBoardId,
+    nav,
+    quickFilter,
+  });
+  layerStateRef.current = {
+    confirmDelete,
+    viewerItem,
+    editingItem,
+    editingBoard,
+    universalSaveOpen,
+    uploadActive: Boolean(uploadProgress?.active),
+    createBoardOpen,
+    storageModalOpen,
+    authModalOpen,
+    profileEditOpen,
+    selectedBoardId,
+    mobileMenuOpen,
+    notifOpen,
+    themeMenuOpen,
+    profileMenuOpen,
+    openMenuBoardId,
+    nav,
+    quickFilter,
+  };
+
+  useEffect(() => {
+    if (hasActiveLayer && !hasSentinelRef.current) {
+      window.history.pushState({ __pinoraLayer: true }, '');
+      hasSentinelRef.current = true;
+    } else if (!hasActiveLayer && hasSentinelRef.current) {
+      hasSentinelRef.current = false;
+      if (window.history.state && (window.history.state as { __pinoraLayer?: boolean }).__pinoraLayer) {
+        ignoreNextPopRef.current = true;
+        window.history.back();
+      }
+    }
+  }, [hasActiveLayer]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (ignoreNextPopRef.current) {
+        ignoreNextPopRef.current = false;
+        return;
+      }
+      const cur = layerStateRef.current;
+      let closedLayer: string | null = null;
+
+      if (cur.confirmDelete) {
+        setConfirmDelete(null);
+        closedLayer = 'confirmDelete';
+      } else if (cur.viewerItem) {
+        setViewerItem(null);
+        setViewerPreviewFile(null);
+        closedLayer = 'viewerItem';
+      } else if (cur.editingItem) {
+        setEditingItem(null);
+        closedLayer = 'editingItem';
+      } else if (cur.editingBoard) {
+        setEditingBoard(null);
+        closedLayer = 'editingBoard';
+      } else if (cur.universalSaveOpen) {
+        if (!cur.uploadActive) {
+          setUniversalSaveOpen(false);
+        }
+        closedLayer = 'universalSaveOpen';
+      } else if (cur.createBoardOpen) {
+        setCreateBoardOpen(false);
+        closedLayer = 'createBoardOpen';
+      } else if (cur.storageModalOpen) {
+        setStorageModalOpen(false);
+        closedLayer = 'storageModalOpen';
+      } else if (cur.authModalOpen) {
+        setAuthModalOpen(false);
+        closedLayer = 'authModalOpen';
+      } else if (cur.profileEditOpen) {
+        setProfileEditOpen(false);
+        closedLayer = 'profileEditOpen';
+      } else if (cur.selectedBoardId) {
+        setSelectedBoardId(null);
+        closedLayer = 'selectedBoardId';
+      } else if (cur.mobileMenuOpen) {
+        setMobileMenuOpen(false);
+        closedLayer = 'mobileMenuOpen';
+      } else if (cur.notifOpen || cur.themeMenuOpen || cur.profileMenuOpen || cur.openMenuBoardId) {
+        setNotifOpen(false);
+        setThemeMenuOpen(false);
+        setProfileMenuOpen(false);
+        setOpenMenuBoardId(null);
+        closedLayer = 'menus';
+      } else if (cur.nav !== 'home' || cur.quickFilter !== 'all') {
+        setNav('home');
+        setQuickFilter('all');
+        closedLayer = 'nav';
+      }
+
+      if (!closedLayer) {
+        hasSentinelRef.current = false;
+        return;
+      }
+
+      const willStillHaveLayer = Boolean(
+        (closedLayer !== 'confirmDelete' && cur.confirmDelete) ||
+          (closedLayer !== 'viewerItem' && cur.viewerItem) ||
+          (closedLayer !== 'editingItem' && cur.editingItem) ||
+          (closedLayer !== 'editingBoard' && cur.editingBoard) ||
+          (closedLayer !== 'universalSaveOpen' && cur.universalSaveOpen) ||
+          (closedLayer === 'universalSaveOpen' && cur.uploadActive) ||
+          (closedLayer !== 'createBoardOpen' && cur.createBoardOpen) ||
+          (closedLayer !== 'storageModalOpen' && cur.storageModalOpen) ||
+          (closedLayer !== 'authModalOpen' && cur.authModalOpen) ||
+          (closedLayer !== 'profileEditOpen' && cur.profileEditOpen) ||
+          (closedLayer !== 'selectedBoardId' && cur.selectedBoardId) ||
+          (closedLayer !== 'mobileMenuOpen' && cur.mobileMenuOpen) ||
+          (closedLayer !== 'menus' &&
+            (cur.notifOpen || cur.themeMenuOpen || cur.profileMenuOpen || cur.openMenuBoardId)) ||
+          (closedLayer !== 'nav' && (cur.nav !== 'home' || cur.quickFilter !== 'all'))
+      );
+
+      if (willStillHaveLayer) {
+        window.history.pushState({ __pinoraLayer: true }, '');
+        hasSentinelRef.current = true;
+      } else {
+        hasSentinelRef.current = false;
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // --------------------------------------------------------------------------
   // GOOGLE LOGIN & SUPABASE CLOUD SYNC
   // --------------------------------------------------------------------------
 
