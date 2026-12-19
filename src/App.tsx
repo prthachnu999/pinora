@@ -78,6 +78,7 @@ import {
   clearDriveToken,
   fetchDriveQuota,
   getDriveToken,
+  listPinoraDriveFiles,
   refreshDriveTokenFromServer,
   saveDriveRefreshToken,
   saveDriveToken,
@@ -365,6 +366,7 @@ export default function App() {
   const [universalSaveOpen, setUniversalSaveOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [storageModalOpen, setStorageModalOpen] = useState(false);
+  const [importingDriveFiles, setImportingDriveFiles] = useState(false);
   const [migratingDrive, setMigratingDrive] = useState<{
     active: boolean;
     current: number;
@@ -1024,6 +1026,130 @@ export default function App() {
       largestFiles,
     };
   }, [state.boards, looseItems, looseVirtualBoard]);
+
+  const handleImportFromDrive = async () => {
+    if (importingDriveFiles) return;
+    if (!authUser) {
+      setStorageModalOpen(false);
+      setAuthModalOpen(true);
+      return;
+    }
+    setImportingDriveFiles(true);
+    try {
+      let token = getDriveToken(authUser.id) || (await refreshDriveTokenFromServer(authUser.id));
+      if (!token) {
+        showToast('กรุณาเชื่อมต่อ Google Drive ก่อนดึงไฟล์');
+        setImportingDriveFiles(false);
+        return;
+      }
+
+      let driveFiles;
+      try {
+        driveFiles = await listPinoraDriveFiles(token);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+          const renewed = await refreshDriveTokenFromServer(authUser.id);
+          if (!renewed) {
+            setDriveConnected(false);
+            showToast('สิทธิ์ Google Drive หมดอายุ กรุณากดเชื่อมต่อใหม่อีกครั้ง');
+            setImportingDriveFiles(false);
+            return;
+          }
+          token = renewed;
+          driveFiles = await listPinoraDriveFiles(token);
+        } else {
+          throw err;
+        }
+      }
+
+      const existingIds = new Set<string>();
+      for (const b of stateRef.current.boards) {
+        for (const it of b.items) {
+          if (it.driveFileId) existingIds.add(it.driveFileId);
+        }
+      }
+      for (const it of stateRef.current.looseItems ?? []) {
+        if (it.driveFileId) existingIds.add(it.driveFileId);
+      }
+      for (const t of stateRef.current.trashedItems ?? []) {
+        if (t.item.driveFileId) existingIds.add(t.item.driveFileId);
+      }
+
+      const missing = driveFiles.filter((f) => !existingIds.has(f.id));
+      if (missing.length === 0) {
+        showToast(
+          driveFiles.length === 0
+            ? 'ไม่พบไฟล์ในโฟลเดอร์ Pinora Media บน Google Drive'
+            : `ไฟล์ทั้งหมด ${driveFiles.length} รายการจาก Google Drive อยู่ใน Pinora ครบแล้ว`
+        );
+        setImportingDriveFiles(false);
+        return;
+      }
+
+      const formatDuration = (ms?: number): string | undefined => {
+        if (!ms || !Number.isFinite(ms) || ms <= 0) return undefined;
+        const totalSec = Math.max(1, Math.round(ms / 1000));
+        const mins = Math.floor(totalSec / 60);
+        const secs = totalSec % 60;
+        return `${mins}:${String(secs).padStart(2, '0')}`;
+      };
+
+      const formatDriveDate = (iso?: string): string => {
+        if (!iso) return 'ดึงจาก Google Drive';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return 'ดึงจาก Google Drive';
+        return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
+      };
+
+      const recoveredItems: SavedItem[] = missing.map((f) => {
+        const lowerMime = (f.mimeType || '').toLowerCase();
+        const type: ItemType = lowerMime.startsWith('image/')
+          ? 'image'
+          : lowerMime.startsWith('video/')
+          ? 'video'
+          : 'file';
+        const sizeMB = Math.max(0.01, +(f.sizeBytes / (1024 * 1024)).toFixed(2));
+        return {
+          id: uid('item'),
+          type,
+          title: f.name.replace(/\.[^.]+$/, '') || f.name,
+          subtitle: `ดึงกลับจาก Google Drive (${formatStorageMB(sizeMB)})`,
+          fileName: f.name,
+          mimeType: f.mimeType,
+          fileSizeMB: sizeMB,
+          driveFileId: f.id,
+          thumbnail: f.thumbnailLink || undefined,
+          duration: formatDuration(f.videoDurationMillis),
+          createdAt: formatDriveDate(f.createdTime),
+        };
+      });
+
+      updateState((prev) => ({
+        ...prev,
+        looseItems: [...recoveredItems, ...(prev.looseItems ?? [])],
+        notifications: [
+          {
+            id: uid('n'),
+            text: `ดึงไฟล์จาก Google Drive (Pinora Media) กลับมาแล้ว ${recoveredItems.length} ไฟล์`,
+            time: 'เมื่อสักครู่',
+            read: false,
+          },
+          ...prev.notifications.slice(0, 19),
+        ],
+      }));
+
+      setStorageModalOpen(false);
+      setAuthModalOpen(false);
+      setSelectedBoardId(null);
+      setNav('home');
+      setQuickFilter('all');
+      showToast(`ดึงไฟล์จาก Google Drive กลับมาแล้ว ${recoveredItems.length} ไฟล์!`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ดึงไฟล์จาก Google Drive ไม่สำเร็จ');
+    } finally {
+      setImportingDriveFiles(false);
+    }
+  };
 
   const handleMigrateLocalToDrive = async () => {
     if (migratingDrive?.active) return;
@@ -4896,7 +5022,7 @@ export default function App() {
                         : 'พร้อมอัปโหลดรูปและวิดีโอขนาดใหญ่ลงโฟลเดอร์ "Pinora Media" ใน Google Drive ของคุณ'
                       : 'กดเชื่อมต่อสิทธิ์ Google Drive เพื่ออัปโหลดคลิป 200 MB+ / หลาย GB ซิงค์ข้ามมือถือและคอมได้ทันที'}
                   </p>
-                  {!driveConnected && (
+                  {!driveConnected ? (
                     <button
                       type="button"
                       disabled={authLoading}
@@ -4905,6 +5031,22 @@ export default function App() {
                     >
                       <GoogleIcon className="w-4 h-4" />
                       เชื่อมต่อ Google Drive (ไม่จำกัดขนาดไฟล์)
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={importingDriveFiles}
+                      onClick={handleImportFromDrive}
+                      className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[12.5px] flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                    >
+                      {importingDriveFiles ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      )}
+                      {importingDriveFiles
+                        ? 'กำลังสแกนโฟลเดอร์ Pinora Media...'
+                        : 'ดึงไฟล์ที่ค้างใน Pinora Media (Drive) กลับมา'}
                     </button>
                   )}
                   <div className="pt-2 border-t border-white/10 space-y-1.5">
@@ -5326,6 +5468,26 @@ export default function App() {
                     </p>
                   </div>
                 </div>
+
+                {authUser && (
+                  <div className="pt-2 border-t border-white/10">
+                    <button
+                      type="button"
+                      disabled={importingDriveFiles}
+                      onClick={handleImportFromDrive}
+                      className="w-full py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 text-[12.5px] font-medium flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                    >
+                      {importingDriveFiles ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <RotateCcw className="w-4 h-4" />
+                      )}
+                      {importingDriveFiles
+                        ? 'กำลังสแกนไฟล์ใน Google Drive...'
+                        : 'สแกนดึงไฟล์จาก Google Drive (Pinora Media) กลับมา'}
+                    </button>
+                  </div>
+                )}
 
                 {storageBreakdown.localMigratableItems.length > 0 && (
                   <div className="pt-2 border-t border-white/10 space-y-2">

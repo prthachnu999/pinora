@@ -329,3 +329,79 @@ export async function fetchDriveQuota(accessToken: string): Promise<DriveQuotaIn
     return null;
   }
 }
+
+export interface DriveFileSummary {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdTime?: string;
+  thumbnailLink?: string;
+  videoDurationMillis?: number;
+}
+
+/**
+ * Lists all non-trashed files created by Pinora in Google Drive (drive.file scope).
+ * Used to recover/import files sitting in "Pinora Media" that are missing from Pinora boards.
+ */
+export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFileSummary[]> {
+  const results: DriveFileSummary[] = [];
+  let pageToken: string | undefined;
+
+  const q = encodeURIComponent(
+    "trashed = false and mimeType != 'application/vnd.google-apps.folder'"
+  );
+  const fields = encodeURIComponent(
+    'nextPageToken,files(id,name,mimeType,size,createdTime,thumbnailLink,videoMediaMetadata)'
+  );
+
+  do {
+    const url = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&orderBy=createdTime%20desc&pageSize=100${
+      pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''
+    }`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      clearDriveToken();
+      throw new Error('DRIVE_AUTH_EXPIRED');
+    }
+
+    if (!res.ok) {
+      throw new Error(`ไม่สามารถอ่านรายการไฟล์จาก Google Drive ได้ (${res.status})`);
+    }
+
+    const data = (await res.json()) as {
+      nextPageToken?: string;
+      files?: {
+        id: string;
+        name?: string;
+        mimeType?: string;
+        size?: string;
+        createdTime?: string;
+        thumbnailLink?: string;
+        videoMediaMetadata?: { durationMillis?: string };
+      }[];
+    };
+
+    for (const f of data.files || []) {
+      if (!f.id) continue;
+      results.push({
+        id: f.id,
+        name: f.name || 'ไฟล์จาก Google Drive',
+        mimeType: f.mimeType || 'application/octet-stream',
+        sizeBytes: Number(f.size || 0),
+        createdTime: f.createdTime,
+        thumbnailLink: f.thumbnailLink,
+        videoDurationMillis: f.videoMediaMetadata?.durationMillis
+          ? Number(f.videoMediaMetadata.durationMillis)
+          : undefined,
+      });
+    }
+
+    pageToken = data.nextPageToken;
+  } while (pageToken && results.length < 500);
+
+  return results;
+}
