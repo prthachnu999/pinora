@@ -400,3 +400,48 @@ export async function removeMediaAssets(item: SavedItem, userId?: string | null)
     await supabase.storage.from(MEDIA_BUCKET).remove([item.storagePath]);
   }
 }
+
+export interface SupabaseMediaFileSummary {
+  storagePath: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt?: string;
+}
+
+export async function listSupabaseMediaFiles(
+  userId: string
+): Promise<SupabaseMediaFileSummary[]> {
+  if (!supabase || !userId) return [];
+  try {
+    const { data, error } = await supabase.storage
+      .from(MEDIA_BUCKET)
+      .list(userId, { limit: 200, sortBy: { column: 'created_at', order: 'desc' } });
+    if (error || !data) return [];
+    return data
+      .filter((f) => Boolean(f.name && !f.name.endsWith('/') && f.id))
+      .map((f) => {
+        const meta = (f.metadata || {}) as { mimetype?: string; size?: number };
+        return {
+          storagePath: `${userId}/${f.name}`,
+          name: f.name,
+          mimeType: meta.mimetype || '',
+          sizeBytes: Number(meta.size || 0),
+          createdAt: f.created_at || undefined,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+export async function downloadSupabaseMediaBlob(storagePath: string): Promise<Blob | null> {
+  if (!supabase || !storagePath) return null;
+  try {
+    const { data, error } = await supabase.storage.from(MEDIA_BUCKET).download(storagePath);
+    if (error || !data) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}

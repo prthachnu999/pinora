@@ -66,10 +66,12 @@ import {
 import {
   classifyFile,
   clearAllLocalBlobs,
+  downloadSupabaseMediaBlob,
   generateImageThumbnail,
   generateVideoPoster,
   getLocalBlob,
   getYouTubeThumbnail,
+  listSupabaseMediaFiles,
   removeMediaAssets,
   uploadMediaFile,
 } from './services/mediaService';
@@ -1036,54 +1038,21 @@ export default function App() {
     }
     setImportingDriveFiles(true);
     try {
-      let token = getDriveToken(authUser.id) || (await refreshDriveTokenFromServer(authUser.id));
-      if (!token) {
-        showToast('กรุณาเชื่อมต่อ Google Drive ก่อนดึงไฟล์');
-        setImportingDriveFiles(false);
-        return;
-      }
-
-      let driveFiles;
-      try {
-        driveFiles = await listPinoraDriveFiles(token);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
-          const renewed = await refreshDriveTokenFromServer(authUser.id);
-          if (!renewed) {
-            setDriveConnected(false);
-            showToast('สิทธิ์ Google Drive หมดอายุ กรุณากดเชื่อมต่อใหม่อีกครั้ง');
-            setImportingDriveFiles(false);
-            return;
-          }
-          token = renewed;
-          driveFiles = await listPinoraDriveFiles(token);
-        } else {
-          throw err;
-        }
-      }
-
-      const existingIds = new Set<string>();
+      const existingDriveIds = new Set<string>();
+      const existingStoragePaths = new Set<string>();
       for (const b of stateRef.current.boards) {
         for (const it of b.items) {
-          if (it.driveFileId) existingIds.add(it.driveFileId);
+          if (it.driveFileId) existingDriveIds.add(it.driveFileId);
+          if (it.storagePath) existingStoragePaths.add(it.storagePath);
         }
       }
       for (const it of stateRef.current.looseItems ?? []) {
-        if (it.driveFileId) existingIds.add(it.driveFileId);
+        if (it.driveFileId) existingDriveIds.add(it.driveFileId);
+        if (it.storagePath) existingStoragePaths.add(it.storagePath);
       }
       for (const t of stateRef.current.trashedItems ?? []) {
-        if (t.item.driveFileId) existingIds.add(t.item.driveFileId);
-      }
-
-      const missing = driveFiles.filter((f) => !existingIds.has(f.id));
-      if (missing.length === 0) {
-        showToast(
-          driveFiles.length === 0
-            ? 'ไม่พบไฟล์ในโฟลเดอร์ Pinora Media บน Google Drive'
-            : `ไฟล์ทั้งหมด ${driveFiles.length} รายการจาก Google Drive อยู่ใน Pinora ครบแล้ว`
-        );
-        setImportingDriveFiles(false);
-        return;
+        if (t.item.driveFileId) existingDriveIds.add(t.item.driveFileId);
+        if (t.item.storagePath) existingStoragePaths.add(t.item.storagePath);
       }
 
       const formatDuration = (ms?: number): string | undefined => {
@@ -1094,35 +1063,105 @@ export default function App() {
         return `${mins}:${String(secs).padStart(2, '0')}`;
       };
 
-      const formatDriveDate = (iso?: string): string => {
-        if (!iso) return 'ดึงจาก Google Drive';
+      const formatCloudDate = (iso?: string, fallback = 'ดึงกลับจากคลาวด์'): string => {
+        if (!iso) return fallback;
         const d = new Date(iso);
-        if (Number.isNaN(d.getTime())) return 'ดึงจาก Google Drive';
+        if (Number.isNaN(d.getTime())) return fallback;
         return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
       };
 
-      const recoveredItems: SavedItem[] = missing.map((f) => {
-        const lowerMime = (f.mimeType || '').toLowerCase();
-        const type: ItemType = lowerMime.startsWith('image/')
-          ? 'image'
-          : lowerMime.startsWith('video/')
-          ? 'video'
-          : 'file';
-        const sizeMB = Math.max(0.01, +(f.sizeBytes / (1024 * 1024)).toFixed(2));
-        return {
+      const recoveredItems: SavedItem[] = [];
+
+      // 1. Scan Google Drive (Pinora Media)
+      let token = getDriveToken(authUser.id) || (await refreshDriveTokenFromServer(authUser.id));
+      let totalFoundInCloud = 0;
+      if (token) {
+        let driveFiles = [] as Awaited<ReturnType<typeof listPinoraDriveFiles>>;
+        try {
+          driveFiles = await listPinoraDriveFiles(token);
+        } catch (err) {
+          if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+            const renewed = await refreshDriveTokenFromServer(authUser.id);
+            if (renewed) {
+              token = renewed;
+              driveFiles = await listPinoraDriveFiles(token);
+            } else {
+              setDriveConnected(false);
+            }
+          }
+        }
+        totalFoundInCloud += driveFiles.length;
+        for (const f of driveFiles) {
+          if (existingDriveIds.has(f.id)) continue;
+          const lowerMime = (f.mimeType || '').toLowerCase();
+          const type: ItemType = lowerMime.startsWith('image/')
+            ? 'image'
+            : lowerMime.startsWith('video/')
+            ? 'video'
+            : 'file';
+          const sizeMB = Math.max(0.01, +(f.sizeBytes / (1024 * 1024)).toFixed(2));
+          recoveredItems.push({
+            id: uid('item'),
+            type,
+            title: f.name.replace(/\.[^.]+$/, '') || f.name,
+            subtitle: `ดึงกลับจาก Google Drive (${formatStorageMB(sizeMB)})`,
+            fileName: f.name,
+            mimeType: f.mimeType,
+            fileSizeMB: sizeMB,
+            driveFileId: f.id,
+            thumbnail: f.thumbnailLink || undefined,
+            duration: formatDuration(f.videoDurationMillis),
+            createdAt: formatCloudDate(f.createdTime, 'ดึงจาก Google Drive'),
+          });
+        }
+      }
+
+      // 2. Scan Supabase Storage (pinora-media bucket) for older images/files
+      const supabaseFiles = await listSupabaseMediaFiles(authUser.id);
+      totalFoundInCloud += supabaseFiles.length;
+      for (const sf of supabaseFiles) {
+        if (existingStoragePaths.has(sf.storagePath)) continue;
+        const ext = sf.name.split('.').pop()?.toLowerCase() || '';
+        const lowerMime = (sf.mimeType || '').toLowerCase();
+        const type: ItemType =
+          lowerMime.startsWith('image/') || ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp'].includes(ext)
+            ? 'image'
+            : lowerMime.startsWith('video/') || ['mp4', 'webm', 'mov', 'mkv', 'm4v'].includes(ext)
+            ? 'video'
+            : 'file';
+        const sizeMB = Math.max(0.01, +(sf.sizeBytes / (1024 * 1024)).toFixed(2));
+        let thumb: string | undefined;
+        if (type === 'image') {
+          const blob = await downloadSupabaseMediaBlob(sf.storagePath);
+          if (blob) {
+            const tempFile = new File([blob], sf.name, { type: sf.mimeType || blob.type || 'image/png' });
+            const generated = await generateImageThumbnail(tempFile);
+            if (generated) thumb = generated;
+          }
+        }
+        recoveredItems.push({
           id: uid('item'),
           type,
-          title: f.name.replace(/\.[^.]+$/, '') || f.name,
-          subtitle: `ดึงกลับจาก Google Drive (${formatStorageMB(sizeMB)})`,
-          fileName: f.name,
-          mimeType: f.mimeType,
+          title: sf.name.replace(/\.[^.]+$/, '') || sf.name,
+          subtitle: `ดึงกลับจากคลาวด์เดิม (${formatStorageMB(sizeMB)})`,
+          fileName: sf.name,
+          mimeType: sf.mimeType || undefined,
           fileSizeMB: sizeMB,
-          driveFileId: f.id,
-          thumbnail: f.thumbnailLink || undefined,
-          duration: formatDuration(f.videoDurationMillis),
-          createdAt: formatDriveDate(f.createdTime),
-        };
-      });
+          storagePath: sf.storagePath,
+          thumbnail: thumb,
+          createdAt: formatCloudDate(sf.createdAt, 'ดึงจากคลาวด์เดิม'),
+        });
+      }
+
+      if (recoveredItems.length === 0) {
+        showToast(
+          totalFoundInCloud === 0
+            ? 'ไม่พบไฟล์ค้างใน Google Drive หรือคลาวด์เดิม'
+            : `ไฟล์ทั้งหมด ${totalFoundInCloud} รายการจากคลาวด์อยู่ใน Pinora ครบแล้ว`
+        );
+        setImportingDriveFiles(false);
+        return;
+      }
 
       updateState((prev) => ({
         ...prev,
@@ -1130,7 +1169,7 @@ export default function App() {
         notifications: [
           {
             id: uid('n'),
-            text: `ดึงไฟล์จาก Google Drive (Pinora Media) กลับมาแล้ว ${recoveredItems.length} ไฟล์`,
+            text: `ดึงไฟล์จากคลาวด์กลับมาแล้ว ${recoveredItems.length} ไฟล์`,
             time: 'เมื่อสักครู่',
             read: false,
           },
@@ -1143,9 +1182,9 @@ export default function App() {
       setSelectedBoardId(null);
       setNav('home');
       setQuickFilter('all');
-      showToast(`ดึงไฟล์จาก Google Drive กลับมาแล้ว ${recoveredItems.length} ไฟล์!`);
+      showToast(`ดึงไฟล์กลับมาแล้ว ${recoveredItems.length} ไฟล์!`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'ดึงไฟล์จาก Google Drive ไม่สำเร็จ');
+      showToast(err instanceof Error ? err.message : 'ดึงไฟล์จากคลาวด์ไม่สำเร็จ');
     } finally {
       setImportingDriveFiles(false);
     }
