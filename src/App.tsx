@@ -111,6 +111,7 @@ import type {
 } from './types/pinora';
 
 const LOOSE_BOARD_ID = '__loose__';
+const PRIVATE_LOOSE_BOARD_ID = '__private_loose__';
 
 const TRASH_RETENTION_OPTIONS: CustomSelectOption[] = [
   { value: '7', label: 'ลบอัตโนมัติ 7 วัน' },
@@ -430,8 +431,23 @@ export default function App() {
   const [privateAutoLockDraft, setPrivateAutoLockDraft] = useState<number>(5);
   const [newBoardIsPrivate, setNewBoardIsPrivate] = useState(false);
   const [pendingPrivateBoardId, setPendingPrivateBoardId] = useState<string | null>(null);
+  const [pendingPrivateBoardIds, setPendingPrivateBoardIds] = useState<string[]>([]);
   const logoTapRef = useRef<{ count: number; lastMs: number }>({ count: 0, lastMs: 0 });
   const privateLastActiveRef = useRef<number>(Date.now());
+
+  // Multi-select mode on Home / Boards / Private Space (boards & loose items)
+  const [boardSelectMode, setBoardSelectMode] = useState(false);
+  const [selectedBoardIds, setSelectedBoardIds] = useState<string[]>([]);
+  const [looseSelectMode, setLooseSelectMode] = useState(false);
+  const [selectedLooseItemIds, setSelectedLooseItemIds] = useState<string[]>([]);
+  const [bulkLooseMoveTarget, setBulkLooseMoveTarget] = useState<string>(LOOSE_BOARD_ID);
+
+  useEffect(() => {
+    setBoardSelectMode(false);
+    setSelectedBoardIds([]);
+    setLooseSelectMode(false);
+    setSelectedLooseItemIds([]);
+  }, [nav, quickFilter, privateUnlocked]);
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemeId | null;
     return saved && ['obsidian', 'midnight', 'emerald', 'violet', 'light'].includes(saved)
@@ -548,6 +564,8 @@ export default function App() {
       themeMenuOpen ||
       profileMenuOpen ||
       openMenuBoardId ||
+      boardSelectMode ||
+      looseSelectMode ||
       nav !== 'home' ||
       quickFilter !== 'all'
   );
@@ -571,6 +589,8 @@ export default function App() {
     themeMenuOpen,
     profileMenuOpen,
     openMenuBoardId,
+    boardSelectMode,
+    looseSelectMode,
     nav,
     quickFilter,
   });
@@ -592,6 +612,8 @@ export default function App() {
     themeMenuOpen,
     profileMenuOpen,
     openMenuBoardId,
+    boardSelectMode,
+    looseSelectMode,
     nav,
     quickFilter,
   };
@@ -670,6 +692,12 @@ export default function App() {
         setProfileMenuOpen(false);
         setOpenMenuBoardId(null);
         closedLayer = 'menus';
+      } else if (cur.boardSelectMode || cur.looseSelectMode) {
+        setBoardSelectMode(false);
+        setSelectedBoardIds([]);
+        setLooseSelectMode(false);
+        setSelectedLooseItemIds([]);
+        closedLayer = 'selectModes';
       } else if (cur.nav !== 'home' || cur.quickFilter !== 'all') {
         setNav('home');
         setQuickFilter('all');
@@ -697,6 +725,7 @@ export default function App() {
           (closedLayer !== 'mobileMenuOpen' && cur.mobileMenuOpen) ||
           (closedLayer !== 'menus' &&
             (cur.notifOpen || cur.themeMenuOpen || cur.profileMenuOpen || cur.openMenuBoardId)) ||
+          (closedLayer !== 'selectModes' && (cur.boardSelectMode || cur.looseSelectMode)) ||
           (closedLayer !== 'nav' && (cur.nav !== 'home' || cur.quickFilter !== 'all'))
       );
 
@@ -1109,6 +1138,15 @@ export default function App() {
   }, [createBoardOpen]);
 
   const looseItems = useMemo(() => state.looseItems ?? [], [state.looseItems]);
+  const privateLooseItems = useMemo(() => state.privateLooseItems ?? [], [state.privateLooseItems]);
+  const visibleTrashedItems = useMemo(() => {
+    const all = state.trashedItems ?? [];
+    if (privateUnlocked) return all;
+    const privateBoardIds = new Set(state.boards.filter((b) => b.isPrivate).map((b) => b.id));
+    return all.filter(
+      (t) => t.sourceBoardId !== PRIVATE_LOOSE_BOARD_ID && !privateBoardIds.has(t.sourceBoardId)
+    );
+  }, [state.trashedItems, state.boards, privateUnlocked]);
   const trashRetentionDays = state.trashRetentionDays ?? 30;
   const privateAutoLockMinutes = state.privateAutoLockMinutes ?? 5;
 
@@ -1652,6 +1690,20 @@ export default function App() {
     );
   }, [looseItems, searchQuery]);
 
+  const visiblePrivateLooseItems = useMemo(() => {
+    if (!privateUnlocked) return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return privateLooseItems;
+    return privateLooseItems.filter(
+      (it) =>
+        it.title.toLowerCase().includes(q) ||
+        (it.subtitle || '').toLowerCase().includes(q) ||
+        (it.content || '').toLowerCase().includes(q) ||
+        (it.url || '').toLowerCase().includes(q) ||
+        (it.tags || []).some((t) => t.toLowerCase().includes(q))
+    );
+  }, [privateLooseItems, searchQuery, privateUnlocked]);
+
   const filteredFlatItems = useMemo(() => {
     if (quickFilter === 'all') return [];
     const q = searchQuery.trim().toLowerCase();
@@ -1947,11 +1999,30 @@ export default function App() {
     showToast('ย้ายรายการไปที่ถังขยะแล้ว');
   };
 
+  const deletePrivateLooseItem = (itemId: string) => {
+    const targetItem = (state.privateLooseItems ?? []).find((it) => it.id === itemId);
+    if (!targetItem) return;
+    const trashedEntry: TrashedItem = {
+      item: targetItem,
+      sourceBoardId: PRIVATE_LOOSE_BOARD_ID,
+      sourceBoardTitle: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
+      trashedAt: 'ลบเมื่อสักครู่',
+      trashedAtMs: Date.now(),
+    };
+    updateState((prev) => ({
+      ...prev,
+      privateLooseItems: (prev.privateLooseItems ?? []).filter((it) => it.id !== itemId),
+      trashedItems: [trashedEntry, ...(prev.trashedItems ?? [])],
+    }));
+    showToast('ย้ายรายการไปที่ถังขยะแล้ว');
+  };
+
   const restoreTrashedItem = (itemId: string) => {
     const entry = (state.trashedItems ?? []).find((t) => t.item.id === itemId);
     if (!entry) return;
     const isFromLoose = entry.sourceBoardId === LOOSE_BOARD_ID;
-    const originalBoard = !isFromLoose
+    const isFromPrivateLoose = entry.sourceBoardId === PRIVATE_LOOSE_BOARD_ID;
+    const originalBoard = !isFromLoose && !isFromPrivateLoose
       ? state.boards.find((b) => b.id === entry.sourceBoardId && !b.isTrashed)
       : undefined;
     updateState((prev) => {
@@ -1967,6 +2038,13 @@ export default function App() {
           trashedItems: remainingTrash,
         };
       }
+      if (isFromPrivateLoose) {
+        return {
+          ...prev,
+          privateLooseItems: [entry.item, ...(prev.privateLooseItems ?? [])],
+          trashedItems: remainingTrash,
+        };
+      }
       return {
         ...prev,
         looseItems: [entry.item, ...(prev.looseItems ?? [])],
@@ -1975,11 +2053,219 @@ export default function App() {
     });
     if (originalBoard) {
       showToast(`กู้คืน "${entry.item.title}" กลับไปที่บอร์ด "${originalBoard.title}" แล้ว`);
+    } else if (isFromPrivateLoose) {
+      showToast(`กู้คืน "${entry.item.title}" กลับไปที่พื้นที่ส่วนตัว (นอกบอร์ด) แล้ว`);
     } else if (isFromLoose) {
       showToast(`กู้คืน "${entry.item.title}" กลับไปที่หน้าหลัก (นอกบอร์ด) แล้ว`);
     } else {
       showToast(`บอร์ดเดิมไม่อยู่แล้ว — กู้คืน "${entry.item.title}" ไว้ที่หน้าหลัก (นอกบอร์ด) แทนแล้ว`);
     }
+  };
+
+  // --------------------------------------------------------------------------
+  // BULK MULTI-SELECT HANDLERS (BOARDS & LOOSE ITEMS)
+  // --------------------------------------------------------------------------
+
+  const toggleSelectBoard = (boardId: string) => {
+    setSelectedBoardIds((prev) =>
+      prev.includes(boardId) ? prev.filter((id) => id !== boardId) : [...prev, boardId]
+    );
+  };
+
+  const handleBulkToggleBoardsPrivate = (makePrivate: boolean) => {
+    if (selectedBoardIds.length === 0) return;
+    if (makePrivate && !state.privatePasscodeHash) {
+      setPendingPrivateBoardIds([...selectedBoardIds]);
+      setPrivateAutoLockDraft(privateAutoLockMinutes);
+      setPrivatePassInput('');
+      setPrivatePassConfirm('');
+      setPrivatePassError(null);
+      setShowPrivatePass(false);
+      setPrivateModalMode('setup');
+      return;
+    }
+    const idSet = new Set(selectedBoardIds);
+    const count = selectedBoardIds.length;
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        idSet.has(b.id)
+          ? { ...b, isPrivate: makePrivate || undefined, isArchived: makePrivate ? false : b.isArchived }
+          : b
+      ),
+    }));
+    setBoardSelectMode(false);
+    setSelectedBoardIds([]);
+    showToast(
+      makePrivate
+        ? `ย้าย ${count} บอร์ดเข้าพื้นที่ส่วนตัวแล้ว`
+        : `นำ ${count} บอร์ดออกจากพื้นที่ส่วนตัวแล้ว`
+    );
+  };
+
+  const handleBulkArchiveBoards = () => {
+    if (selectedBoardIds.length === 0) return;
+    const idSet = new Set(selectedBoardIds);
+    const count = selectedBoardIds.length;
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => (idSet.has(b.id) ? { ...b, isArchived: true } : b)),
+    }));
+    setBoardSelectMode(false);
+    setSelectedBoardIds([]);
+    showToast(`เก็บ ${count} บอร์ดเข้าคลังถาวรแล้ว`);
+  };
+
+  const handleBulkTrashBoards = () => {
+    if (selectedBoardIds.length === 0) return;
+    const idSet = new Set(selectedBoardIds);
+    const count = selectedBoardIds.length;
+    const nowMs = Date.now();
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        idSet.has(b.id) ? { ...b, isTrashed: true, trashedAtMs: nowMs } : b
+      ),
+    }));
+    if (selectedBoardId && idSet.has(selectedBoardId)) {
+      setSelectedBoardId(null);
+    }
+    setBoardSelectMode(false);
+    setSelectedBoardIds([]);
+    showToast(`ย้าย ${count} บอร์ดไปที่ถังขยะแล้ว`);
+  };
+
+  const toggleSelectLooseItem = (itemId: string) => {
+    setSelectedLooseItemIds((prev) =>
+      prev.includes(itemId) ? prev.filter((id) => id !== itemId) : [...prev, itemId]
+    );
+  };
+
+  const handleBulkMoveLooseItems = (sourceIsPrivate: boolean, targetBoardId: string) => {
+    if (selectedLooseItemIds.length === 0) return;
+    const fromId = sourceIsPrivate ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID;
+    if (targetBoardId === fromId) {
+      showToast('รายการเหล่านี้อยู่ในตำแหน่งนี้แล้ว');
+      return;
+    }
+    const idSet = new Set(selectedLooseItemIds);
+    const sourceList = sourceIsPrivate ? privateLooseItems : looseItems;
+    const itemsToMove = sourceList.filter((it) => idSet.has(it.id));
+    if (itemsToMove.length === 0) return;
+
+    updateState((prev) => {
+      const nextLoose = sourceIsPrivate
+        ? prev.looseItems ?? []
+        : (prev.looseItems ?? []).filter((it) => !idSet.has(it.id));
+      const nextPrivateLoose = sourceIsPrivate
+        ? (prev.privateLooseItems ?? []).filter((it) => !idSet.has(it.id))
+        : prev.privateLooseItems ?? [];
+
+      if (targetBoardId === LOOSE_BOARD_ID) {
+        return {
+          ...prev,
+          looseItems: [...itemsToMove, ...nextLoose],
+          privateLooseItems: nextPrivateLoose,
+        };
+      }
+      if (targetBoardId === PRIVATE_LOOSE_BOARD_ID) {
+        return {
+          ...prev,
+          looseItems: nextLoose,
+          privateLooseItems: [...itemsToMove, ...nextPrivateLoose],
+        };
+      }
+      const firstThumb = itemsToMove.find((it) => it.thumbnail)?.thumbnail;
+      return {
+        ...prev,
+        looseItems: nextLoose,
+        privateLooseItems: nextPrivateLoose,
+        boards: prev.boards.map((b) =>
+          b.id === targetBoardId
+            ? {
+                ...b,
+                updatedAt: 'อัปเดตเมื่อสักครู่',
+                items: [...itemsToMove, ...b.items],
+                coverImage: !b.coverImage && firstThumb ? firstThumb : b.coverImage,
+              }
+            : b
+        ),
+      };
+    });
+
+    if (authUser?.id) {
+      const uidForDrive = authUser.id;
+      const destBoard =
+        targetBoardId === LOOSE_BOARD_ID || targetBoardId === PRIVATE_LOOSE_BOARD_ID
+          ? undefined
+          : state.boards.find((b) => b.id === targetBoardId);
+      const targetFolderName = destBoard ? destBoard.title : undefined;
+      const driveItems = itemsToMove.filter((it) => it.driveFileId);
+      if (driveItems.length > 0) {
+        void (async () => {
+          const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+          if (!token) return;
+          let resolvedId = destBoard?.driveFolderId;
+          for (const it of driveItems) {
+            const movedId = await moveDriveFileToSubfolder(
+              it.driveFileId!,
+              token,
+              uidForDrive,
+              targetFolderName,
+              resolvedId
+            );
+            if (movedId && !resolvedId) resolvedId = movedId;
+          }
+          if (resolvedId && destBoard && !destBoard.driveFolderId) {
+            updateState((prev) => ({
+              ...prev,
+              boards: prev.boards.map((b) =>
+                b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedId } : b
+              ),
+            }));
+          }
+        })();
+      }
+    }
+
+    const destLabel =
+      targetBoardId === LOOSE_BOARD_ID
+        ? 'หน้าหลัก (นอกบอร์ด)'
+        : targetBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? 'พื้นที่ส่วนตัว (นอกบอร์ด)'
+        : state.boards.find((b) => b.id === targetBoardId)?.title || 'บอร์ดปลายทาง';
+    setLooseSelectMode(false);
+    setSelectedLooseItemIds([]);
+    showToast(`ย้าย ${itemsToMove.length} รายการไปที่ "${destLabel}" แล้ว`);
+  };
+
+  const handleBulkTrashLooseItems = (sourceIsPrivate: boolean) => {
+    if (selectedLooseItemIds.length === 0) return;
+    const idSet = new Set(selectedLooseItemIds);
+    const sourceList = sourceIsPrivate ? privateLooseItems : looseItems;
+    const itemsToTrash = sourceList.filter((it) => idSet.has(it.id));
+    if (itemsToTrash.length === 0) return;
+    const nowMs = Date.now();
+    const entries: TrashedItem[] = itemsToTrash.map((it) => ({
+      item: it,
+      sourceBoardId: sourceIsPrivate ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID,
+      sourceBoardTitle: sourceIsPrivate ? 'พื้นที่ส่วนตัว (นอกบอร์ด)' : 'หน้าหลัก (นอกบอร์ด)',
+      trashedAt: 'ลบเมื่อสักครู่',
+      trashedAtMs: nowMs,
+    }));
+    updateState((prev) => ({
+      ...prev,
+      looseItems: sourceIsPrivate
+        ? prev.looseItems
+        : (prev.looseItems ?? []).filter((it) => !idSet.has(it.id)),
+      privateLooseItems: sourceIsPrivate
+        ? (prev.privateLooseItems ?? []).filter((it) => !idSet.has(it.id))
+        : prev.privateLooseItems,
+      trashedItems: [...entries, ...(prev.trashedItems ?? [])],
+    }));
+    setLooseSelectMode(false);
+    setSelectedLooseItemIds([]);
+    showToast(`ย้าย ${itemsToTrash.length} รายการไปที่ถังขยะแล้ว`);
   };
 
   const permanentlyDeleteTrashedItem = (itemId: string) => {
@@ -1995,8 +2281,10 @@ export default function App() {
   };
 
   const emptyTrash = () => {
-    const trashedBoards = state.boards.filter((b) => b.isTrashed);
-    const trashedItemsList = state.trashedItems ?? [];
+    const trashedBoards = state.boards.filter((b) => b.isTrashed && (!b.isPrivate || privateUnlocked));
+    const trashedBoardIds = new Set(trashedBoards.map((b) => b.id));
+    const trashedItemsList = visibleTrashedItems;
+    const trashedItemIds = new Set(trashedItemsList.map((entry) => entry.item.id));
     trashedBoards.forEach((b) => {
       b.items.forEach((it) => {
         void removeMediaAssets(it, authUser?.id);
@@ -2007,8 +2295,8 @@ export default function App() {
     });
     updateState((prev) => ({
       ...prev,
-      boards: prev.boards.filter((b) => !b.isTrashed),
-      trashedItems: [],
+      boards: prev.boards.filter((b) => !trashedBoardIds.has(b.id)),
+      trashedItems: (prev.trashedItems ?? []).filter((t) => !trashedItemIds.has(t.item.id)),
     }));
     showToast('ล้างถังขยะทั้งหมดเรียบร้อย');
   };
@@ -2025,6 +2313,7 @@ export default function App() {
     setPrivatePassError(null);
     setShowPrivatePass(false);
     setPendingPrivateBoardId(null);
+    setPendingPrivateBoardIds([]);
   }, []);
 
   const lockPrivateSpace = useCallback(
@@ -2036,11 +2325,17 @@ export default function App() {
         const found = state.boards.find((b) => b.id === curId);
         return found?.isPrivate ? null : curId;
       });
+      setViewerItem((curItem) => {
+        if (!curItem) return null;
+        const inPrivateLoose = (state.privateLooseItems ?? []).some((x) => x.id === curItem.id);
+        const inPrivateBoard = state.boards.some((b) => b.isPrivate && b.items.some((x) => x.id === curItem.id));
+        return inPrivateLoose || inPrivateBoard ? null : curItem;
+      });
       if (!silent) {
         showToast('ล็อกพื้นที่ส่วนตัวแล้ว');
       }
     },
-    [state.boards, showToast]
+    [state.boards, state.privateLooseItems, showToast]
   );
 
   const openPrivateSpace = useCallback(() => {
@@ -2111,21 +2406,31 @@ export default function App() {
       return;
     }
     const hash = await hashPasscode(pass);
-    const moveBoardId = pendingPrivateBoardId;
+    const idsToMove = new Set<string>([
+      ...(pendingPrivateBoardId ? [pendingPrivateBoardId] : []),
+      ...pendingPrivateBoardIds,
+    ]);
     updateState((prev) => ({
       ...prev,
       privatePasscodeHash: hash,
       privateAutoLockMinutes: privateAutoLockDraft,
-      boards: moveBoardId
-        ? prev.boards.map((b) => (b.id === moveBoardId ? { ...b, isPrivate: true, isArchived: false } : b))
-        : prev.boards,
+      boards:
+        idsToMove.size > 0
+          ? prev.boards.map((b) => (idsToMove.has(b.id) ? { ...b, isPrivate: true, isArchived: false } : b))
+          : prev.boards,
     }));
     privateLastActiveRef.current = Date.now();
     setPrivateUnlocked(true);
+    setBoardSelectMode(false);
+    setSelectedBoardIds([]);
     setNav('private');
     setQuickFilter('all');
     closePrivateModal();
-    showToast(moveBoardId ? 'ตั้งรหัสและย้ายบอร์ดเข้าพื้นที่ส่วนตัวแล้ว' : 'ตั้งรหัสและเปิดพื้นที่ส่วนตัวแล้ว');
+    showToast(
+      idsToMove.size > 0
+        ? `ตั้งรหัสและย้าย ${idsToMove.size} บอร์ดเข้าพื้นที่ส่วนตัวแล้ว`
+        : 'ตั้งรหัสและเปิดพื้นที่ส่วนตัวแล้ว'
+    );
   };
 
   const handlePrivateUnlockSubmit = async (e: React.FormEvent) => {
@@ -2351,77 +2656,63 @@ export default function App() {
     };
 
     updateState((prev) => {
-      const prevLoose = prev.looseItems ?? [];
-      if (fromBoardId === LOOSE_BOARD_ID && toBoardId === LOOSE_BOARD_ID) {
-        return {
-          ...prev,
-          looseItems: prevLoose.map((it) => (it.id === item.id ? updatedItem : it)),
-        };
-      }
-      if (fromBoardId === LOOSE_BOARD_ID && toBoardId !== LOOSE_BOARD_ID) {
-        return {
-          ...prev,
-          looseItems: prevLoose.filter((it) => it.id !== item.id),
-          boards: prev.boards.map((b) =>
-            b.id === toBoardId
-              ? {
-                  ...b,
-                  updatedAt: 'อัปเดตเมื่อสักครู่',
-                  items: [updatedItem, ...b.items],
-                  coverImage: !b.coverImage && updatedItem.thumbnail ? updatedItem.thumbnail : b.coverImage,
-                }
-              : b
-          ),
-        };
-      }
-      if (fromBoardId !== LOOSE_BOARD_ID && toBoardId === LOOSE_BOARD_ID) {
-        return {
-          ...prev,
-          boards: prev.boards.map((b) =>
+      let nextLoose = prev.looseItems ?? [];
+      let nextPrivateLoose = prev.privateLooseItems ?? [];
+      let nextBoards = prev.boards;
+
+      if (fromBoardId === toBoardId) {
+        if (fromBoardId === LOOSE_BOARD_ID) {
+          nextLoose = nextLoose.map((it) => (it.id === item.id ? updatedItem : it));
+        } else if (fromBoardId === PRIVATE_LOOSE_BOARD_ID) {
+          nextPrivateLoose = nextPrivateLoose.map((it) => (it.id === item.id ? updatedItem : it));
+        } else {
+          nextBoards = nextBoards.map((b) =>
             b.id === fromBoardId
-              ? {
-                  ...b,
-                  updatedAt: 'อัปเดตเมื่อสักครู่',
-                  items: b.items.filter((it) => it.id !== item.id),
-                }
+              ? { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: b.items.map((it) => (it.id === item.id ? updatedItem : it)) }
               : b
-          ),
-          looseItems: [updatedItem, ...prevLoose],
-        };
+          );
+        }
+        return { ...prev, looseItems: nextLoose, privateLooseItems: nextPrivateLoose, boards: nextBoards };
       }
-      return {
-        ...prev,
-        boards: prev.boards.map((b) => {
-          if (fromBoardId === toBoardId && b.id === fromBoardId) {
-            return {
-              ...b,
-              updatedAt: 'อัปเดตเมื่อสักครู่',
-              items: b.items.map((it) => (it.id === item.id ? updatedItem : it)),
-            };
-          }
-          if (b.id === fromBoardId) {
-            return {
-              ...b,
-              updatedAt: 'อัปเดตเมื่อสักครู่',
-              items: b.items.filter((it) => it.id !== item.id),
-            };
-          }
-          if (b.id === toBoardId) {
-            return {
-              ...b,
-              updatedAt: 'อัปเดตเมื่อสักครู่',
-              items: [updatedItem, ...b.items],
-              coverImage: !b.coverImage && updatedItem.thumbnail ? updatedItem.thumbnail : b.coverImage,
-            };
-          }
-          return b;
-        }),
-      };
+
+      if (fromBoardId === LOOSE_BOARD_ID) {
+        nextLoose = nextLoose.filter((it) => it.id !== item.id);
+      } else if (fromBoardId === PRIVATE_LOOSE_BOARD_ID) {
+        nextPrivateLoose = nextPrivateLoose.filter((it) => it.id !== item.id);
+      } else {
+        nextBoards = nextBoards.map((b) =>
+          b.id === fromBoardId
+            ? { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: b.items.filter((it) => it.id !== item.id) }
+            : b
+        );
+      }
+
+      if (toBoardId === LOOSE_BOARD_ID) {
+        nextLoose = [updatedItem, ...nextLoose];
+      } else if (toBoardId === PRIVATE_LOOSE_BOARD_ID) {
+        nextPrivateLoose = [updatedItem, ...nextPrivateLoose];
+      } else {
+        nextBoards = nextBoards.map((b) =>
+          b.id === toBoardId
+            ? {
+                ...b,
+                updatedAt: 'อัปเดตเมื่อสักครู่',
+                items: [updatedItem, ...b.items],
+                coverImage: !b.coverImage && updatedItem.thumbnail ? updatedItem.thumbnail : b.coverImage,
+              }
+            : b
+        );
+      }
+
+      return { ...prev, looseItems: nextLoose, privateLooseItems: nextPrivateLoose, boards: nextBoards };
     });
 
     if (fromBoardId !== toBoardId && item.driveFileId && authUser?.id) {
       const uidForDrive = authUser.id;
-      const destBoard = toBoardId === LOOSE_BOARD_ID ? undefined : state.boards.find((b) => b.id === toBoardId);
+      const destBoard =
+        toBoardId === LOOSE_BOARD_ID || toBoardId === PRIVATE_LOOSE_BOARD_ID
+          ? undefined
+          : state.boards.find((b) => b.id === toBoardId);
       const targetFolderName = destBoard ? destBoard.title : undefined;
       const driveFileIdToMove = item.driveFileId;
       void (async () => {
@@ -2453,6 +2744,8 @@ export default function App() {
       fromBoardId !== toBoardId
         ? toBoardId === LOOSE_BOARD_ID
           ? 'ย้ายรายการออกมาวางที่หน้าหลัก (นอกบอร์ด) แล้ว'
+          : toBoardId === PRIVATE_LOOSE_BOARD_ID
+          ? 'ย้ายรายการไปที่พื้นที่ส่วนตัว (นอกบอร์ด) แล้ว'
           : 'แก้ไขและย้ายบอร์ดเรียบร้อย!'
         : 'บันทึกการแก้ไขรายการแล้ว'
     );
@@ -2555,7 +2848,8 @@ export default function App() {
   };
 
   const openUniversalSave = (prefillBoardId?: string) => {
-    const target = prefillBoardId || LOOSE_BOARD_ID;
+    const target =
+      prefillBoardId || (nav === 'private' && privateUnlocked ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID);
     setSaveTargetBoardId(target);
     setInlineNewBoardName('');
     setSaveType('link');
@@ -2583,6 +2877,14 @@ export default function App() {
         ? `บันทึก "${itemsToAdd[0].title}" เรียบร้อย`
         : `บันทึก ${itemsToAdd.length} ไฟล์เรียบร้อย`;
 
+    if (targetBoardId === PRIVATE_LOOSE_BOARD_ID) {
+      updateState((prev) => ({
+        ...prev,
+        privateLooseItems: [...itemsToAdd, ...(prev.privateLooseItems ?? [])],
+      }));
+      return;
+    }
+
     if (targetBoardId === LOOSE_BOARD_ID) {
       updateState((prev) => ({
         ...prev,
@@ -2602,6 +2904,7 @@ export default function App() {
       !state.boards.some((b) => b.id === targetBoardId);
 
     if (isCreatingNew) {
+      const isPrivateNew = nav === 'private' && privateUnlocked;
       const boardTitle =
         targetBoardId === '__new__' && customNewBoardName?.trim()
           ? customNewBoardName.trim()
@@ -2613,6 +2916,7 @@ export default function App() {
         layout: 'cover-simple',
         updatedAt: 'อัปเดตเมื่อสักครู่',
         coverImage: firstThumb,
+        isPrivate: isPrivateNew || undefined,
         driveFolderId,
         items: itemsToAdd,
         checklist: [],
@@ -2620,12 +2924,16 @@ export default function App() {
       updateState((prev) => ({
         ...prev,
         boards: [quickBoard, ...prev.boards],
-        notifications: [
-          { id: uid('n'), text: `${notifLabel} (${boardTitle})`, time: 'เมื่อสักครู่', read: false },
-          ...prev.notifications.slice(0, 19),
-        ],
+        notifications: isPrivateNew
+          ? prev.notifications
+          : [
+              { id: uid('n'), text: `${notifLabel} (${boardTitle})`, time: 'เมื่อสักครู่', read: false },
+              ...prev.notifications.slice(0, 19),
+            ],
       }));
     } else {
+      const targetBoardObj = state.boards.find((b) => b.id === targetBoardId);
+      const isPrivateTarget = Boolean(targetBoardObj?.isPrivate);
       updateState((prev) => ({
         ...prev,
         boards: prev.boards.map((b) =>
@@ -2639,10 +2947,12 @@ export default function App() {
                 coverImage: firstThumb && !b.coverImage ? firstThumb : b.coverImage,
               }
         ),
-        notifications: [
-          { id: uid('n'), text: notifLabel, time: 'เมื่อสักครู่', read: false },
-          ...prev.notifications.slice(0, 19),
-        ],
+        notifications: isPrivateTarget
+          ? prev.notifications
+          : [
+              { id: uid('n'), text: notifLabel, time: 'เมื่อสักครู่', read: false },
+              ...prev.notifications.slice(0, 19),
+            ],
       }));
     }
   };
@@ -2670,12 +2980,13 @@ export default function App() {
       let localOnlyCount = 0;
       const existingTargetBoard =
         saveTargetBoardId !== LOOSE_BOARD_ID &&
+        saveTargetBoardId !== PRIVATE_LOOSE_BOARD_ID &&
         saveTargetBoardId !== '__new__' &&
         saveTargetBoardId !== '__auto__'
           ? state.boards.find((b) => b.id === saveTargetBoardId)
           : undefined;
       const targetDriveFolderName =
-        saveTargetBoardId === LOOSE_BOARD_ID
+        saveTargetBoardId === LOOSE_BOARD_ID || saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID
           ? undefined
           : existingTargetBoard
           ? existingTargetBoard.title
@@ -2904,7 +3215,11 @@ export default function App() {
     keepModalBoard?: boolean
   ) => {
     const targetBoard =
-      keepModalBoard && saveTargetBoardId ? saveTargetBoardId : LOOSE_BOARD_ID;
+      keepModalBoard && saveTargetBoardId
+        ? saveTargetBoardId
+        : nav === 'private' && privateUnlocked
+        ? PRIVATE_LOOSE_BOARD_ID
+        : LOOSE_BOARD_ID;
     const fileList = files ? Array.from(files) : [];
 
     if (fileList.length > 0) {
@@ -3043,18 +3358,20 @@ export default function App() {
     const previewCover = board.coverImage || imageItems[0];
     const isDraggingThis = draggingBoardId === board.id;
     const isDragTarget = dragOverBoardId === board.id && draggingBoardId !== board.id;
+    const isSelected = boardSelectMode && selectedBoardIds.includes(board.id);
 
     return (
       <div
         key={board.id}
-        draggable={!board.isTrashed && !board.isArchived}
+        draggable={!boardSelectMode && !board.isTrashed && !board.isArchived}
         onDragStart={(e) => {
+          if (boardSelectMode) return;
           setDraggingBoardId(board.id);
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/pinora-board', board.id);
         }}
         onDragOver={(e) => {
-          if (!draggingBoardId || draggingBoardId === board.id) return;
+          if (boardSelectMode || !draggingBoardId || draggingBoardId === board.id) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
           setDragOverBoardId(board.id);
@@ -3063,7 +3380,7 @@ export default function App() {
           if (dragOverBoardId === board.id) setDragOverBoardId(null);
         }}
         onDrop={(e) => {
-          if (!draggingBoardId) return;
+          if (boardSelectMode || !draggingBoardId) return;
           e.preventDefault();
           e.stopPropagation();
           if (draggingBoardId !== board.id) {
@@ -3077,11 +3394,15 @@ export default function App() {
           setDragOverBoardId(null);
         }}
         onClick={() => {
+          if (boardSelectMode) {
+            toggleSelectBoard(board.id);
+            return;
+          }
           setSelectedBoardId(board.id);
           setDetailFilter('all');
         }}
         style={
-          board.color && !isDragTarget
+          board.color && !isDragTarget && !isSelected
             ? {
                 borderColor: `${board.color}55`,
                 backgroundImage: `linear-gradient(180deg, ${board.color}18 0%, rgba(17,18,22,0.94) 48%)`,
@@ -3089,7 +3410,9 @@ export default function App() {
             : undefined
         }
         className={`group relative bg-[#111216]/90 backdrop-blur-md rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
-          isDraggingThis
+          isSelected
+            ? 'border-white ring-2 ring-white/40 bg-white/[0.06]'
+            : isDraggingThis
             ? 'opacity-45 scale-[0.98] border-white/30'
             : isDragTarget
             ? 'border-white ring-2 ring-white/45 scale-[1.02] shadow-[0_16px_40px_rgba(255,255,255,0.12)]'
@@ -3098,13 +3421,26 @@ export default function App() {
       >
         <div className="flex items-start justify-between gap-1.5 sm:gap-2 mb-2 sm:mb-3">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-            {!board.isTrashed && !board.isArchived && (
+            {boardSelectMode ? (
               <span
-                title="ลากเพื่อสลับลำดับบอร์ด"
-                className="hidden sm:inline-flex text-zinc-600 group-hover:text-zinc-300 cursor-grab active:cursor-grabbing -ml-1 transition-colors shrink-0"
+                className={`w-5 h-5 rounded-md flex items-center justify-center border shrink-0 transition-colors ${
+                  isSelected
+                    ? 'bg-white border-white text-zinc-950'
+                    : 'bg-zinc-950/80 border-white/35 text-transparent'
+                }`}
               >
-                <GripVertical className="w-4 h-4" />
+                <Check className="w-3.5 h-3.5 stroke-[3]" />
               </span>
+            ) : (
+              !board.isTrashed &&
+              !board.isArchived && (
+                <span
+                  title="ลากเพื่อสลับลำดับบอร์ด"
+                  className="hidden sm:inline-flex text-zinc-600 group-hover:text-zinc-300 cursor-grab active:cursor-grabbing -ml-1 transition-colors shrink-0"
+                >
+                  <GripVertical className="w-4 h-4" />
+                </span>
+              )
             )}
             <div
               style={
@@ -4200,13 +4536,13 @@ export default function App() {
                   {quickFilter !== 'all'
                     ? `พบ ${filteredFlatItems.length} รายการจากทุกบอร์ด`
                     : nav === 'private'
-                    ? `แสดง ${visibleBoards.length} บอร์ด • ${
+                    ? `แสดง ${visibleBoards.length} บอร์ด • ${visiblePrivateLooseItems.length} ไฟล์นอกบอร์ด • ${
                         privateAutoLockMinutes > 0
                           ? `ล็อกอัตโนมัติใน ${privateAutoLockMinutes} นาที`
                           : 'ล็อกเมื่อปิดแอป/รีเฟรช'
                       }`
                     : nav === 'trash'
-                    ? `บอร์ด ${visibleBoards.length} รายการ • ไฟล์และรายการ ${state.trashedItems?.length ?? 0} รายการ`
+                    ? `บอร์ด ${visibleBoards.length} รายการ • ไฟล์และรายการ ${visibleTrashedItems.length} รายการ`
                     : `แสดง ${visibleBoards.length} บอร์ด`}
                 </p>
               </div>
@@ -4223,6 +4559,14 @@ export default function App() {
                     >
                       <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
                       สร้างบอร์ดส่วนตัว
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openUniversalSave(PRIVATE_LOOSE_BOARD_ID)}
+                      className="px-3.5 py-1.5 rounded-full bg-white/[0.1] hover:bg-white/20 border border-white/15 text-[12.5px] font-medium text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      อัปไฟล์ / บันทึกด่วน
                     </button>
                     <button
                       type="button"
@@ -4385,6 +4729,107 @@ export default function App() {
               )}
             </section>
           ) : (
+            <div className="space-y-3">
+              {nav !== 'trash' && nav !== 'archive' && visibleBoards.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {nav === 'home' && (
+                      <h3 className="text-[15.5px] font-semibold text-zinc-100">
+                        บอร์ดทั้งหมด ({visibleBoards.length})
+                      </h3>
+                    )}
+                    {boardSelectMode && (
+                      <span className="text-[12.5px] text-zinc-300 font-medium">
+                        เลือกแล้ว {selectedBoardIds.length}/{visibleBoards.length} บอร์ด
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {boardSelectMode ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (selectedBoardIds.length === visibleBoards.length) {
+                              setSelectedBoardIds([]);
+                            } else {
+                              setSelectedBoardIds(visibleBoards.map((b) => b.id));
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 transition-colors"
+                        >
+                          {selectedBoardIds.length === visibleBoards.length
+                            ? 'ยกเลิกเลือกทั้งหมด'
+                            : `เลือกทั้งหมด (${visibleBoards.length})`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selectedBoardIds.length === 0}
+                          onClick={() => handleBulkToggleBoardsPrivate(nav !== 'private')}
+                          className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                        >
+                          {nav === 'private' ? (
+                            <>
+                              <Unlock className="w-3.5 h-3.5" /> นำออกจากส่วนตัว
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3.5 h-3.5" /> ย้ายเข้าส่วนตัว
+                            </>
+                          )}
+                        </button>
+                        {nav !== 'private' && (
+                          <button
+                            type="button"
+                            disabled={selectedBoardIds.length === 0}
+                            onClick={handleBulkArchiveBoards}
+                            className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                          >
+                            <Archive className="w-3.5 h-3.5" /> เก็บเข้าคลัง
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={selectedBoardIds.length === 0}
+                          onClick={() =>
+                            setConfirmDelete({
+                              title: `ย้าย ${selectedBoardIds.length} บอร์ดไปถังขยะ?`,
+                              description:
+                                'บอร์ดที่เลือกทั้งหมดจะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                              confirmLabel: `ย้าย ${selectedBoardIds.length} บอร์ดไปถังขยะ`,
+                              onConfirm: () => handleBulkTrashBoards(),
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[12px] font-medium text-rose-300 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> ย้ายไปถังขยะ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBoardSelectMode(false);
+                            setSelectedBoardIds([]);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold transition-colors"
+                        >
+                          เสร็จสิ้น
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBoardSelectMode(true);
+                          setSelectedBoardIds([]);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/10 text-[12px] font-medium text-zinc-300 hover:text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <CheckSquare className="w-3.5 h-3.5" /> เลือกบอร์ด
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             <section className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start">
               {visibleBoards.map((board) => renderBoardCard(board))}
 
@@ -4470,24 +4915,174 @@ export default function App() {
                 </div>
               )}
             </section>
+            </div>
           )}
 
-          {(nav === 'home' || (searchQuery.trim() && nav !== 'trash' && nav !== 'archive')) &&
-            quickFilter === 'all' &&
-            visibleLooseItems.length > 0 && (
+          {(() => {
+            const isPrivateLooseView = nav === 'private' && privateUnlocked;
+            const currentLooseList = isPrivateLooseView ? visiblePrivateLooseItems : visibleLooseItems;
+            const showLooseSection =
+              quickFilter === 'all' &&
+              currentLooseList.length > 0 &&
+              (isPrivateLooseView ||
+                nav === 'home' ||
+                (searchQuery.trim() && nav !== 'trash' && nav !== 'archive' && nav !== 'private'));
+            if (!showLooseSection) return null;
+            const currentLooseBoardId = isPrivateLooseView ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID;
+            const moveOptions: CustomSelectOption[] = [
+              ...(!isPrivateLooseView
+                ? []
+                : [
+                    {
+                      value: LOOSE_BOARD_ID,
+                      label: 'หน้าหลัก (นอกบอร์ด)',
+                      sublabel: 'ย้ายออกมาวางที่หน้าหลัก',
+                    },
+                  ]),
+              ...(privateUnlocked && !isPrivateLooseView
+                ? [
+                    {
+                      value: PRIVATE_LOOSE_BOARD_ID,
+                      label: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
+                      sublabel: 'ซ่อนไว้ในพื้นที่ส่วนตัว',
+                    },
+                  ]
+                : []),
+              ...selectableBoards.map((b) => ({
+                value: b.id,
+                label: b.title,
+                sublabel: `${b.isPrivate ? 'ส่วนตัว • ' : ''}${b.items.length} รายการ`,
+              })),
+            ];
+            return (
               <section className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-[15.5px] font-semibold text-zinc-100">
-                      รายการนอกบอร์ด ({visibleLooseItems.length})
+                    <h3 className="text-[15.5px] font-semibold text-zinc-100 flex items-center gap-1.5">
+                      {isPrivateLooseView && <Lock className="w-4 h-4 text-zinc-400" />}
+                      {isPrivateLooseView
+                        ? `รายการนอกบอร์ด (ส่วนตัว) (${currentLooseList.length})`
+                        : `รายการนอกบอร์ด (${currentLooseList.length})`}
                     </h3>
                     <p className="text-[12px] text-zinc-500">
-                      วางเดี่ยวบนหน้าหลัก • กดแก้ไขเพื่อย้ายเข้าบอร์ดได้ตลอด
+                      {isPrivateLooseView
+                        ? 'ซ่อนไว้ในพื้นที่ส่วนตัว • เลือกหลายไฟล์เพื่อย้ายเข้าบอร์ดหรือดาวน์โหลดได้'
+                        : 'วางเดี่ยวบนหน้าหลัก • กดเลือกหลายรายการเพื่อย้ายเข้าบอร์ด ดาวน์โหลด หรือลบพร้อมกันได้'}
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (looseSelectMode) {
+                        setLooseSelectMode(false);
+                        setSelectedLooseItemIds([]);
+                      } else {
+                        setLooseSelectMode(true);
+                        setSelectedLooseItemIds([]);
+                        if (moveOptions.length > 0 && !moveOptions.some((o) => o.value === bulkLooseMoveTarget)) {
+                          setBulkLooseMoveTarget(moveOptions[0].value);
+                        }
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      looseSelectMode
+                        ? 'bg-white text-zinc-950 hover:bg-zinc-200 font-semibold'
+                        : 'bg-white/[0.06] hover:bg-white/15 border border-white/10 text-zinc-300 hover:text-zinc-100'
+                    }`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    {looseSelectMode ? 'เสร็จสิ้น' : 'เลือกหลายรายการ'}
+                  </button>
                 </div>
+
+                {looseSelectMode && (
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-2xl bg-[#121318] border border-white/15">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selectedLooseItemIds.length === currentLooseList.length) {
+                            setSelectedLooseItemIds([]);
+                          } else {
+                            setSelectedLooseItemIds(currentLooseList.map((it) => it.id));
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 transition-colors"
+                      >
+                        {selectedLooseItemIds.length === currentLooseList.length
+                          ? 'ยกเลิกเลือกทั้งหมด'
+                          : `เลือกทั้งหมด (${currentLooseList.length})`}
+                      </button>
+                      <span className="text-[12px] text-zinc-300">
+                        เลือกแล้ว {selectedLooseItemIds.length} รายการ
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {moveOptions.length > 0 && (
+                        <div className="flex items-center gap-1.5">
+                          <div className="w-44">
+                            <CustomSelect
+                              value={
+                                moveOptions.some((o) => o.value === bulkLooseMoveTarget)
+                                  ? bulkLooseMoveTarget
+                                  : moveOptions[0].value
+                              }
+                              onChange={setBulkLooseMoveTarget}
+                              options={moveOptions}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={selectedLooseItemIds.length === 0}
+                            onClick={() => {
+                              const target =
+                                moveOptions.some((o) => o.value === bulkLooseMoveTarget)
+                                  ? bulkLooseMoveTarget
+                                  : moveOptions[0].value;
+                              handleBulkMoveLooseItems(isPrivateLooseView, target);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                          >
+                            ย้าย
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={selectedLooseItemIds.length === 0}
+                        onClick={() => {
+                          const chosen = currentLooseList.filter((it) => selectedLooseItemIds.includes(it.id));
+                          if (chosen.length > 0) {
+                            void handleDownloadItems(chosen, isPrivateLooseView ? 'pinora-private-files' : 'pinora-files');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" /> ดาวน์โหลด
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedLooseItemIds.length === 0}
+                        onClick={() =>
+                          setConfirmDelete({
+                            title: `ย้าย ${selectedLooseItemIds.length} รายการไปถังขยะ?`,
+                            description:
+                              'รายการที่เลือกทั้งหมดจะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                            confirmLabel: `ย้าย ${selectedLooseItemIds.length} รายการไปถังขยะ`,
+                            onConfirm: () => handleBulkTrashLooseItems(isPrivateLooseView),
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[12px] font-medium text-rose-300 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> ย้ายไปถังขยะ
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                  {visibleLooseItems.map((item) => {
+                  {currentLooseList.map((item) => {
+                    const isSelected = looseSelectMode && selectedLooseItemIds.includes(item.id);
                     const canDownload = Boolean(
                       item.driveFileId ||
                         item.storagePath ||
@@ -4498,13 +5093,37 @@ export default function App() {
                     return (
                       <div
                         key={item.id}
-                        className="bg-[#111216]/90 rounded-2xl p-3.5 border border-white/10 hover:border-white/20 shadow-sm flex flex-col justify-between gap-3 transition-colors"
+                        onClick={() => {
+                          if (looseSelectMode) toggleSelectLooseItem(item.id);
+                        }}
+                        className={`relative bg-[#111216]/90 rounded-2xl p-3.5 border shadow-sm flex flex-col justify-between gap-3 transition-colors ${
+                          looseSelectMode ? 'cursor-pointer' : ''
+                        } ${
+                          isSelected
+                            ? 'border-white ring-2 ring-white/40 bg-white/[0.06]'
+                            : 'border-white/10 hover:border-white/20'
+                        }`}
                       >
+                        {looseSelectMode && (
+                          <span
+                            className={`absolute top-2.5 right-2.5 z-10 w-5 h-5 rounded-md flex items-center justify-center border transition-colors ${
+                              isSelected
+                                ? 'bg-white border-white text-zinc-950'
+                                : 'bg-zinc-950/80 border-white/40 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          </span>
+                        )}
                         <div>
                           {item.thumbnail ? (
                             <button
                               type="button"
-                              onClick={() => openItemViewer(item, visibleLooseItems)}
+                              onClick={(e) => {
+                                if (looseSelectMode) return;
+                                e.stopPropagation();
+                                openItemViewer(item, currentLooseList);
+                              }}
                               className="relative w-full rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07] block group text-left"
                             >
                               <img
@@ -4528,7 +5147,11 @@ export default function App() {
                           ) : (
                             <button
                               type="button"
-                              onClick={() => openItemViewer(item, visibleLooseItems)}
+                              onClick={(e) => {
+                                if (looseSelectMode) return;
+                                e.stopPropagation();
+                                openItemViewer(item, currentLooseList);
+                              }}
                               className="w-full rounded-xl aspect-[16/10] mb-2.5 bg-white/[0.05] border border-white/10 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:bg-white/[0.08] transition-colors"
                             >
                               {item.type === 'video' ? (
@@ -4562,7 +5185,11 @@ export default function App() {
                             </span>
                           </div>
                           <h4
-                            onClick={() => openItemViewer(item, visibleLooseItems)}
+                            onClick={(e) => {
+                              if (looseSelectMode) return;
+                              e.stopPropagation();
+                              openItemViewer(item, currentLooseList);
+                            }}
                             className="font-semibold text-[13.5px] text-zinc-100 line-clamp-1 cursor-pointer hover:underline"
                           >
                             {item.title}
@@ -4573,68 +5200,72 @@ export default function App() {
                             </p>
                           )}
                         </div>
-                        <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openItemViewer(item, visibleLooseItems)}
-                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
-                            >
-                              <Maximize2 className="w-3 h-3" /> ดู
-                            </button>
-                            {canDownload && (
+                        {!looseSelectMode && (
+                          <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
+                            <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => void handleDownloadItems([item], item.title)}
+                                onClick={() => openItemViewer(item, currentLooseList)}
                                 className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
                               >
-                                <Download className="w-3 h-3" /> โหลด
+                                <Maximize2 className="w-3 h-3" /> ดู
                               </button>
-                            )}
+                              {canDownload && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDownloadItems([item], item.title)}
+                                  className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
+                                >
+                                  <Download className="w-3 h-3" /> โหลด
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openEditItem(currentLooseBoardId, item)}
+                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-200 bg-white/[0.06] hover:bg-white/15 inline-flex items-center gap-1"
+                              >
+                                <Pencil className="w-3 h-3" /> ย้าย / แก้ไข
+                              </button>
+                            </div>
                             <button
                               type="button"
-                              onClick={() => openEditItem(LOOSE_BOARD_ID, item)}
-                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-200 bg-white/[0.06] hover:bg-white/15 inline-flex items-center gap-1"
+                              aria-label="ลบรายการ"
+                              onClick={() =>
+                                setConfirmDelete({
+                                  title: `ย้าย "${item.title}" ไปถังขยะ?`,
+                                  description:
+                                    'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                                  confirmLabel: 'ย้ายไปถังขยะ',
+                                  onConfirm: () =>
+                                    isPrivateLooseView ? deletePrivateLooseItem(item.id) : deleteLooseItem(item.id),
+                                })
+                              }
+                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
                             >
-                              <Pencil className="w-3 h-3" /> ย้าย / แก้ไข
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            aria-label="ลบรายการ"
-                            onClick={() =>
-                              setConfirmDelete({
-                                title: `ย้าย "${item.title}" ไปถังขยะ?`,
-                                description:
-                                  'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
-                                confirmLabel: 'ย้ายไปถังขยะ',
-                                onConfirm: () => deleteLooseItem(item.id),
-                              })
-                            }
-                            className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
               </section>
-            )}
+            );
+          })()}
 
-          {nav === 'trash' && quickFilter === 'all' && (state.trashedItems?.length ?? 0) > 0 && (
+          {nav === 'trash' && quickFilter === 'all' && visibleTrashedItems.length > 0 && (
             <section className="space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-[15px] font-semibold text-zinc-200">
-                  ไฟล์และรายการที่ลบไว้ ({state.trashedItems?.length ?? 0})
+                  ไฟล์และรายการที่ลบไว้ ({visibleTrashedItems.length})
                 </h3>
                 <span className="text-[12px] text-zinc-500">
                   กู้คืนกลับบอร์ดเดิม หรือกดลบถาวรเพื่อเคลียร์พื้นที่
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {(state.trashedItems ?? []).map((entry) => (
+                {visibleTrashedItems.map((entry) => (
                   <div
                     key={entry.item.id}
                     className="bg-[#111216]/90 rounded-2xl p-3.5 border border-white/10 shadow-sm flex flex-col justify-between gap-3"
@@ -5436,6 +6067,15 @@ export default function App() {
                     label: 'หน้าหลัก (นอกบอร์ด)',
                     sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
                   },
+                  ...(privateUnlocked
+                    ? [
+                        {
+                          value: PRIVATE_LOOSE_BOARD_ID,
+                          label: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
+                          sublabel: 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว',
+                        },
+                      ]
+                    : []),
                   ...selectableBoards.map((b) => ({
                     value: b.id,
                     label: b.title,
@@ -6024,6 +6664,15 @@ export default function App() {
                     label: 'หน้าหลัก (นอกบอร์ด)',
                     sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
                   },
+                  ...(privateUnlocked
+                    ? [
+                        {
+                          value: PRIVATE_LOOSE_BOARD_ID,
+                          label: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
+                          sublabel: 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว',
+                        },
+                      ]
+                    : []),
                   ...selectableBoards.map((b) => ({
                     value: b.id,
                     label: b.title,
@@ -6458,6 +7107,8 @@ export default function App() {
                 openEditItem(ownerBoard.id, it);
               } else if (looseItems.some((x) => x.id === it.id)) {
                 openEditItem(LOOSE_BOARD_ID, it);
+              } else if (privateLooseItems.some((x) => x.id === it.id)) {
+                openEditItem(PRIVATE_LOOSE_BOARD_ID, it);
               }
             }}
             hasPrev={hasPrev}

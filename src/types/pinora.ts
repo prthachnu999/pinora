@@ -74,6 +74,7 @@ export interface PinoraState {
   profile: UserProfile;
   boards: Board[];
   looseItems?: SavedItem[];
+  privateLooseItems?: SavedItem[];
   trashedItems?: TrashedItem[];
   trashRetentionDays?: number;
   maxStorageMB: number;

@@ -14,6 +14,7 @@ export const EMPTY_STATE: PinoraState = {
   },
   boards: [],
   looseItems: [],
+  privateLooseItems: [],
   trashedItems: [],
   trashRetentionDays: 30,
   maxStorageMB: 1024,
@@ -25,6 +26,7 @@ export function hasPinoraContent(state: PinoraState): boolean {
   return (
     state.boards.length > 0 ||
     (state.looseItems?.length ?? 0) > 0 ||
+    (state.privateLooseItems?.length ?? 0) > 0 ||
     (state.trashedItems?.length ?? 0) > 0
   );
 }
@@ -43,6 +45,7 @@ function normalizePinoraState(raw: Partial<PinoraState>): PinoraState {
     profile: raw.profile ?? EMPTY_STATE.profile,
     boards: Array.isArray(raw.boards) ? raw.boards : [],
     looseItems: Array.isArray(raw.looseItems) ? raw.looseItems : [],
+    privateLooseItems: Array.isArray(raw.privateLooseItems) ? raw.privateLooseItems : [],
     trashedItems: Array.isArray(raw.trashedItems) ? raw.trashedItems : [],
     trashRetentionDays: typeof raw.trashRetentionDays === 'number' ? raw.trashRetentionDays : 30,
     maxStorageMB: raw.maxStorageMB && raw.maxStorageMB >= 1024 ? raw.maxStorageMB : 1024,
