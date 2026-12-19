@@ -372,6 +372,7 @@ export default function App() {
   const [universalSaveOpen, setUniversalSaveOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [storageModalOpen, setStorageModalOpen] = useState(false);
+  const [authInitialized, setAuthInitialized] = useState(!supabase);
   const [importingDriveFiles, setImportingDriveFiles] = useState(false);
   const [organizingDriveFolders, setOrganizingDriveFolders] = useState(false);
   const [migratingDrive, setMigratingDrive] = useState<{
@@ -530,16 +531,39 @@ export default function App() {
     supabase.auth.getSession().then(({ data }) => {
       const session = data.session;
       setAuthUser(session?.user ?? null);
+      setAuthInitialized(true);
       void refreshDriveStatus(session?.user?.id, session?.provider_token, session?.provider_refresh_token);
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setAuthUser(session?.user ?? null);
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        isHydratingCloud.current = true;
+        hydratedAccountRef.current = null;
+        setAuthUser(null);
+        setState(loadLocalState('guest'));
+        window.setTimeout(() => {
+          isHydratingCloud.current = false;
+        }, 300);
+      } else {
+        setAuthUser(session.user);
+      }
+      setAuthInitialized(true);
       void refreshDriveStatus(session?.user?.id, session?.provider_token, session?.provider_refresh_token);
     });
+
+    const handleVisibilityAuth = () => {
+      if (!supabase) return;
+      if (document.visibilityState === 'visible') {
+        void supabase.auth.startAutoRefresh();
+      } else {
+        void supabase.auth.stopAutoRefresh();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityAuth);
 
     return () => {
       listener.subscription.unsubscribe();
+      document.removeEventListener('visibilitychange', handleVisibilityAuth);
     };
   }, [refreshDriveStatus]);
 
@@ -642,10 +666,11 @@ export default function App() {
   }, [authUser?.id]);
 
   useEffect(() => {
+    if (!authInitialized || isHydratingCloud.current) return;
     if (authUser && hydratedAccountRef.current !== authUser.id) return;
     saveLocalState(state, authUser?.id ?? 'guest');
 
-    if (!authUser || !supabase || isHydratingCloud.current) return;
+    if (!authUser || !supabase) return;
 
     setSyncStatus('syncing');
     if (syncTimer.current) window.clearTimeout(syncTimer.current);
@@ -657,7 +682,7 @@ export default function App() {
     return () => {
       if (syncTimer.current) window.clearTimeout(syncTimer.current);
     };
-  }, [state, authUser]);
+  }, [state, authUser, authInitialized]);
 
   // Handle PWA Web Share Target (both POST files+text via Service Worker and GET links/text)
   useEffect(() => {
