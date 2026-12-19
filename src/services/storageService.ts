@@ -47,6 +47,9 @@ function normalizePinoraState(raw: Partial<PinoraState>): PinoraState {
     trashRetentionDays: typeof raw.trashRetentionDays === 'number' ? raw.trashRetentionDays : 30,
     maxStorageMB: raw.maxStorageMB && raw.maxStorageMB >= 1024 ? raw.maxStorageMB : 1024,
     driveCapMB: typeof raw.driveCapMB === 'number' ? raw.driveCapMB : undefined,
+    privatePasscodeHash: typeof raw.privatePasscodeHash === 'string' ? raw.privatePasscodeHash : undefined,
+    privateAutoLockMinutes:
+      typeof raw.privateAutoLockMinutes === 'number' ? raw.privateAutoLockMinutes : 5,
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : 0,
   };

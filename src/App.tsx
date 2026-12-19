@@ -53,6 +53,11 @@ import {
   Maximize2,
   GripVertical,
   Palette,
+  Lock,
+  Unlock,
+  Eye,
+  EyeOff,
+  KeyRound,
 } from 'lucide-react';
 import { supabase, isCloudConfigured } from './lib/supabase';
 import {
@@ -226,6 +231,34 @@ const THEME_OPTIONS: {
   },
 ];
 
+const PRIVATE_AUTOLOCK_OPTIONS: CustomSelectOption[] = [
+  { value: '1', label: '1 นาที (เมื่อไม่ใช้งานหรือพับแอป)' },
+  { value: '5', label: '5 นาที (แนะนำ)' },
+  { value: '15', label: '15 นาที' },
+  { value: '30', label: '30 นาที' },
+  { value: '0', label: 'ล็อกเมื่อปิดแอป / รีเฟรชเท่านั้น' },
+];
+
+async function hashPasscode(raw: string): Promise<string> {
+  const text = `pinora:v1:${raw}`;
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fallback hash for non-secure contexts
+  }
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv_${(h >>> 0).toString(16)}`;
+}
+
 // ============================================================================
 // GOOGLE BRAND ICON & HELPERS
 // ============================================================================
@@ -385,6 +418,20 @@ export default function App() {
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
+
+  // Private Space (RAM-only unlock state — auto-locks on app close/refresh or timer)
+  const [privateUnlocked, setPrivateUnlocked] = useState(false);
+  const [privateModalMode, setPrivateModalMode] = useState<'setup' | 'unlock' | 'settings' | null>(null);
+  const [privatePassInput, setPrivatePassInput] = useState('');
+  const [privatePassConfirm, setPrivatePassConfirm] = useState('');
+  const [privateCurrentPassInput, setPrivateCurrentPassInput] = useState('');
+  const [privatePassError, setPrivatePassError] = useState<string | null>(null);
+  const [showPrivatePass, setShowPrivatePass] = useState(false);
+  const [privateAutoLockDraft, setPrivateAutoLockDraft] = useState<number>(5);
+  const [newBoardIsPrivate, setNewBoardIsPrivate] = useState(false);
+  const [pendingPrivateBoardId, setPendingPrivateBoardId] = useState<string | null>(null);
+  const logoTapRef = useRef<{ count: number; lastMs: number }>({ count: 0, lastMs: 0 });
+  const privateLastActiveRef = useRef<number>(Date.now());
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemeId | null;
     return saved && ['obsidian', 'midnight', 'emerald', 'violet', 'light'].includes(saved)
@@ -486,6 +533,7 @@ export default function App() {
   // --------------------------------------------------------------------------
   const hasActiveLayer = Boolean(
     confirmDelete ||
+      privateModalMode ||
       viewerItem ||
       editingItem ||
       editingBoard ||
@@ -507,6 +555,7 @@ export default function App() {
   const ignoreNextPopRef = useRef(false);
   const layerStateRef = useRef({
     confirmDelete,
+    privateModalMode,
     viewerItem,
     editingItem,
     editingBoard,
@@ -527,6 +576,7 @@ export default function App() {
   });
   layerStateRef.current = {
     confirmDelete,
+    privateModalMode,
     viewerItem,
     editingItem,
     editingBoard,
@@ -571,6 +621,15 @@ export default function App() {
       if (cur.confirmDelete) {
         setConfirmDelete(null);
         closedLayer = 'confirmDelete';
+      } else if (cur.privateModalMode) {
+        setPrivateModalMode(null);
+        setPrivatePassInput('');
+        setPrivatePassConfirm('');
+        setPrivateCurrentPassInput('');
+        setPrivatePassError(null);
+        setShowPrivatePass(false);
+        setPendingPrivateBoardId(null);
+        closedLayer = 'privateModalMode';
       } else if (cur.viewerItem) {
         setViewerItem(null);
         setViewerPreviewFile(null);
@@ -588,6 +647,7 @@ export default function App() {
         closedLayer = 'universalSaveOpen';
       } else if (cur.createBoardOpen) {
         setCreateBoardOpen(false);
+        setNewBoardIsPrivate(false);
         closedLayer = 'createBoardOpen';
       } else if (cur.storageModalOpen) {
         setStorageModalOpen(false);
@@ -623,6 +683,7 @@ export default function App() {
 
       const willStillHaveLayer = Boolean(
         (closedLayer !== 'confirmDelete' && cur.confirmDelete) ||
+          (closedLayer !== 'privateModalMode' && cur.privateModalMode) ||
           (closedLayer !== 'viewerItem' && cur.viewerItem) ||
           (closedLayer !== 'editingItem' && cur.editingItem) ||
           (closedLayer !== 'editingBoard' && cur.editingBoard) ||
@@ -1031,12 +1092,25 @@ export default function App() {
   // --------------------------------------------------------------------------
 
   const activeBoards = useMemo(
-    () => state.boards.filter((b) => !b.isArchived && !b.isTrashed),
+    () => state.boards.filter((b) => !b.isArchived && !b.isTrashed && !b.isPrivate),
     [state.boards]
   );
 
+  const selectableBoards = useMemo(
+    () =>
+      state.boards.filter(
+        (b) => !b.isArchived && !b.isTrashed && (!b.isPrivate || privateUnlocked)
+      ),
+    [state.boards, privateUnlocked]
+  );
+
+  useEffect(() => {
+    if (!createBoardOpen) setNewBoardIsPrivate(false);
+  }, [createBoardOpen]);
+
   const looseItems = useMemo(() => state.looseItems ?? [], [state.looseItems]);
   const trashRetentionDays = state.trashRetentionDays ?? 30;
+  const privateAutoLockMinutes = state.privateAutoLockMinutes ?? 5;
 
   useEffect(() => {
     if (trashRetentionDays <= 0) return;
@@ -1538,11 +1612,12 @@ export default function App() {
   const visibleBoards = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let list = state.boards.filter((b) => {
-      if (nav === 'archive') return !!b.isArchived && !b.isTrashed;
-      if (nav === 'trash') return !!b.isTrashed;
-      if (nav === 'starred') return !b.isArchived && !b.isTrashed && !!b.isStarred;
-      if (nav === 'shared') return !b.isArchived && !b.isTrashed && !!b.isShared;
-      return !b.isArchived && !b.isTrashed;
+      if (nav === 'private') return privateUnlocked && !!b.isPrivate && !b.isTrashed;
+      if (nav === 'archive') return !!b.isArchived && !b.isTrashed && !b.isPrivate;
+      if (nav === 'trash') return !!b.isTrashed && (!b.isPrivate || privateUnlocked);
+      if (nav === 'starred') return !b.isArchived && !b.isTrashed && !b.isPrivate && !!b.isStarred;
+      if (nav === 'shared') return !b.isArchived && !b.isTrashed && !b.isPrivate && !!b.isShared;
+      return !b.isArchived && !b.isTrashed && !b.isPrivate;
     });
 
     if (q) {
@@ -1562,7 +1637,7 @@ export default function App() {
     }
 
     return [...list].sort((a, b) => Number(!!b.isPinned) - Number(!!a.isPinned));
-  }, [state.boards, nav, searchQuery]);
+  }, [state.boards, nav, searchQuery, privateUnlocked]);
 
   const visibleLooseItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1938,11 +2013,237 @@ export default function App() {
     showToast('ล้างถังขยะทั้งหมดเรียบร้อย');
   };
 
+  // --------------------------------------------------------------------------
+  // PRIVATE SPACE (PASSCODE & AUTO-LOCK)
+  // --------------------------------------------------------------------------
+
+  const closePrivateModal = useCallback(() => {
+    setPrivateModalMode(null);
+    setPrivatePassInput('');
+    setPrivatePassConfirm('');
+    setPrivateCurrentPassInput('');
+    setPrivatePassError(null);
+    setShowPrivatePass(false);
+    setPendingPrivateBoardId(null);
+  }, []);
+
+  const lockPrivateSpace = useCallback(
+    (silent = false) => {
+      setPrivateUnlocked(false);
+      setNav((cur) => (cur === 'private' ? 'home' : cur));
+      setSelectedBoardId((curId) => {
+        if (!curId) return null;
+        const found = state.boards.find((b) => b.id === curId);
+        return found?.isPrivate ? null : curId;
+      });
+      if (!silent) {
+        showToast('ล็อกพื้นที่ส่วนตัวแล้ว');
+      }
+    },
+    [state.boards, showToast]
+  );
+
+  const openPrivateSpace = useCallback(() => {
+    setProfileMenuOpen(false);
+    setMobileMenuOpen(false);
+    if (!state.privatePasscodeHash) {
+      setPrivateAutoLockDraft(privateAutoLockMinutes);
+      setPrivatePassInput('');
+      setPrivatePassConfirm('');
+      setPrivatePassError(null);
+      setShowPrivatePass(false);
+      setPrivateModalMode('setup');
+      return;
+    }
+    if (privateUnlocked) {
+      privateLastActiveRef.current = Date.now();
+      setNav('private');
+      setQuickFilter('all');
+      return;
+    }
+    setPrivatePassInput('');
+    setPrivatePassError(null);
+    setShowPrivatePass(false);
+    setPrivateModalMode('unlock');
+  }, [state.privatePasscodeHash, privateAutoLockMinutes, privateUnlocked]);
+
+  const toggleBoardPrivate = useCallback(
+    (boardId: string) => {
+      const target = state.boards.find((b) => b.id === boardId);
+      if (!target) return;
+      setOpenMenuBoardId(null);
+
+      if (!target.isPrivate && !state.privatePasscodeHash) {
+        setPendingPrivateBoardId(boardId);
+        setPrivateAutoLockDraft(privateAutoLockMinutes);
+        setPrivatePassInput('');
+        setPrivatePassConfirm('');
+        setPrivatePassError(null);
+        setShowPrivatePass(false);
+        setPrivateModalMode('setup');
+        return;
+      }
+
+      const nextPrivate = !target.isPrivate;
+      updateState((prev) => ({
+        ...prev,
+        boards: prev.boards.map((b) =>
+          b.id === boardId ? { ...b, isPrivate: nextPrivate || undefined, isArchived: nextPrivate ? false : b.isArchived } : b
+        ),
+      }));
+      if (nextPrivate && selectedBoardId === boardId && !privateUnlocked) {
+        setSelectedBoardId(null);
+      }
+      showToast(nextPrivate ? `ย้าย "${target.title}" เข้าพื้นที่ส่วนตัวแล้ว` : `นำ "${target.title}" ออกจากพื้นที่ส่วนตัวแล้ว`);
+    },
+    [state.boards, state.privatePasscodeHash, privateAutoLockMinutes, selectedBoardId, privateUnlocked, updateState, showToast]
+  );
+
+  const handlePrivateSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pass = privatePassInput.trim();
+    if (pass.length < 4) {
+      setPrivatePassError('กรุณาตั้งรหัสผ่านอย่างน้อย 4 ตัวอักษรหรือตัวเลข');
+      return;
+    }
+    if (pass !== privatePassConfirm.trim()) {
+      setPrivatePassError('รหัสผ่านทั้งสองช่องไม่ตรงกัน');
+      return;
+    }
+    const hash = await hashPasscode(pass);
+    const moveBoardId = pendingPrivateBoardId;
+    updateState((prev) => ({
+      ...prev,
+      privatePasscodeHash: hash,
+      privateAutoLockMinutes: privateAutoLockDraft,
+      boards: moveBoardId
+        ? prev.boards.map((b) => (b.id === moveBoardId ? { ...b, isPrivate: true, isArchived: false } : b))
+        : prev.boards,
+    }));
+    privateLastActiveRef.current = Date.now();
+    setPrivateUnlocked(true);
+    setNav('private');
+    setQuickFilter('all');
+    closePrivateModal();
+    showToast(moveBoardId ? 'ตั้งรหัสและย้ายบอร์ดเข้าพื้นที่ส่วนตัวแล้ว' : 'ตั้งรหัสและเปิดพื้นที่ส่วนตัวแล้ว');
+  };
+
+  const handlePrivateUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pass = privatePassInput.trim();
+    if (!pass) {
+      setPrivatePassError('กรุณากรอกรหัสผ่าน');
+      return;
+    }
+    const hash = await hashPasscode(pass);
+    if (hash !== state.privatePasscodeHash) {
+      setPrivatePassError('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่');
+      return;
+    }
+    privateLastActiveRef.current = Date.now();
+    setPrivateUnlocked(true);
+    setNav('private');
+    setQuickFilter('all');
+    closePrivateModal();
+  };
+
+  const handlePrivateSettingsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const wantChangePass = Boolean(privateCurrentPassInput.trim() || privatePassInput.trim() || privatePassConfirm.trim());
+    let nextHash = state.privatePasscodeHash;
+
+    if (wantChangePass) {
+      const curHash = await hashPasscode(privateCurrentPassInput.trim());
+      if (curHash !== state.privatePasscodeHash) {
+        setPrivatePassError('รหัสผ่านปัจจุบันไม่ถูกต้อง');
+        return;
+      }
+      const nextPass = privatePassInput.trim();
+      if (nextPass.length < 4) {
+        setPrivatePassError('รหัสผ่านใหม่ต้องมีอย่างน้อย 4 ตัวอักษรหรือตัวเลข');
+        return;
+      }
+      if (nextPass !== privatePassConfirm.trim()) {
+        setPrivatePassError('ยืนยันรหัสผ่านใหม่ไม่ตรงกัน');
+        return;
+      }
+      nextHash = await hashPasscode(nextPass);
+    }
+
+    updateState((prev) => ({
+      ...prev,
+      privatePasscodeHash: nextHash,
+      privateAutoLockMinutes: privateAutoLockDraft,
+    }));
+    privateLastActiveRef.current = Date.now();
+    closePrivateModal();
+    showToast(wantChangePass ? 'เปลี่ยนรหัสและบันทึกการตั้งค่าแล้ว' : 'บันทึกเวลาล็อกอัตโนมัติแล้ว');
+  };
+
+  // Auto-lock on inactivity or returning from background longer than configured timer
+  useEffect(() => {
+    if (!privateUnlocked) return;
+    privateLastActiveRef.current = Date.now();
+
+    const touchActivity = () => {
+      privateLastActiveRef.current = Date.now();
+    };
+
+    const checkExpired = () => {
+      if (privateAutoLockMinutes <= 0) return;
+      const elapsedMs = Date.now() - privateLastActiveRef.current;
+      if (elapsedMs >= privateAutoLockMinutes * 60 * 1000) {
+        lockPrivateSpace(false);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkExpired();
+      }
+    };
+
+    window.addEventListener('pointerdown', touchActivity, { passive: true });
+    window.addEventListener('keydown', touchActivity, { passive: true });
+    window.addEventListener('touchstart', touchActivity, { passive: true });
+    window.addEventListener('scroll', touchActivity, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const timerId = window.setInterval(checkExpired, 15_000);
+
+    return () => {
+      window.removeEventListener('pointerdown', touchActivity);
+      window.removeEventListener('keydown', touchActivity);
+      window.removeEventListener('touchstart', touchActivity);
+      window.removeEventListener('scroll', touchActivity);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.clearInterval(timerId);
+    };
+  }, [privateUnlocked, privateAutoLockMinutes, lockPrivateSpace]);
+
+  // Secret desktop shortcut: Ctrl + Shift + L
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        openPrivateSpace();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openPrivateSpace]);
+
+  // Lock automatically whenever the signed-in account changes or signs out
+  useEffect(() => {
+    setPrivateUnlocked(false);
+    setNav((cur) => (cur === 'private' ? 'home' : cur));
+  }, [authUser?.id]);
+
   const handleCreateBoard = (e: React.FormEvent) => {
     e.preventDefault();
     const title = newBoardTitle.trim();
     if (!title) return;
 
+    const isPrivateBoard = newBoardIsPrivate || nav === 'private';
     const tasks = newBoardTasks
       .split('\n')
       .map((t) => t.trim())
@@ -1956,6 +2257,7 @@ export default function App() {
       color: newBoardColor || undefined,
       layout: newBoardLayout,
       updatedAt: 'อัปเดตเมื่อสักครู่',
+      isPrivate: isPrivateBoard || undefined,
       items: [],
       checklist: tasks,
     };
@@ -1963,10 +2265,12 @@ export default function App() {
     updateState((prev) => ({
       ...prev,
       boards: [newBoard, ...prev.boards],
-      notifications: [
-        { id: uid('n'), text: `สร้างบอร์ดใหม่ "${title}" เรียบร้อย`, time: 'เมื่อสักครู่', read: false },
-        ...prev.notifications.slice(0, 19),
-      ],
+      notifications: isPrivateBoard
+        ? prev.notifications
+        : [
+            { id: uid('n'), text: `สร้างบอร์ดใหม่ "${title}" เรียบร้อย`, time: 'เมื่อสักครู่', read: false },
+            ...prev.notifications.slice(0, 19),
+          ],
     }));
 
     if (authUser?.id) {
@@ -1998,10 +2302,11 @@ export default function App() {
     setNewBoardTitle('');
     setNewBoardColor('');
     setNewBoardTasks('');
+    setNewBoardIsPrivate(false);
     setCreateBoardOpen(false);
-    setNav('home');
+    setNav(isPrivateBoard ? 'private' : 'home');
     setQuickFilter('all');
-    showToast(`สร้างบอร์ด "${title}" เรียบร้อย!`);
+    showToast(isPrivateBoard ? `สร้างบอร์ดส่วนตัว "${title}" เรียบร้อย!` : `สร้างบอร์ด "${title}" เรียบร้อย!`);
   };
 
   const parseTags = (raw: string): string[] | undefined => {
@@ -2882,6 +3187,21 @@ export default function App() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => toggleBoardPrivate(board.id)}
+                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                    >
+                      {board.isPrivate ? (
+                        <>
+                          <Unlock className="w-3.5 h-3.5" /> นำออกจากพื้นที่ส่วนตัว
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3.5 h-3.5" /> ย้ายเข้าพื้นที่ส่วนตัว
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => archiveBoard(board.id)}
                       className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
                     >
@@ -3110,6 +3430,19 @@ export default function App() {
       <button
         type="button"
         onClick={() => {
+          const now = Date.now();
+          if (now - logoTapRef.current.lastMs <= 1200) {
+            logoTapRef.current.count += 1;
+          } else {
+            logoTapRef.current.count = 1;
+          }
+          logoTapRef.current.lastMs = now;
+          if (logoTapRef.current.count >= 3) {
+            logoTapRef.current.count = 0;
+            setMobileMenuOpen(false);
+            openPrivateSpace();
+            return;
+          }
           setNav('home');
           setQuickFilter('all');
           setSearchQuery('');
@@ -3650,6 +3983,20 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      openPrivateSpace();
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      {privateUnlocked ? <Unlock className="w-4 h-4 text-zinc-400" /> : <Lock className="w-4 h-4 text-zinc-400" />}
+                      พื้นที่ส่วนตัว
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={handleExportJSON}
                     className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
                   >
@@ -3831,9 +4178,12 @@ export default function App() {
           {(nav !== 'home' || quickFilter !== 'all' || searchQuery.trim()) && (
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-xl font-bold text-zinc-100">
+                <h2 className="text-xl font-bold text-zinc-100 flex items-center gap-2">
+                  {nav === 'private' && quickFilter === 'all' && <Lock className="w-5 h-5 text-zinc-300" />}
                   {quickFilter !== 'all'
                     ? `ตัวกรอง: ${{ image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์เอกสาร', link: 'ลิงก์', task: 'รายการงาน', all: 'ทั้งหมด' }[quickFilter]}`
+                    : nav === 'private'
+                    ? 'พื้นที่ส่วนตัว'
                     : nav === 'boards'
                     ? 'บอร์ดของฉัน'
                     : nav === 'starred'
@@ -3849,12 +4199,57 @@ export default function App() {
                 <p className="text-[12.5px] text-zinc-400">
                   {quickFilter !== 'all'
                     ? `พบ ${filteredFlatItems.length} รายการจากทุกบอร์ด`
+                    : nav === 'private'
+                    ? `แสดง ${visibleBoards.length} บอร์ด • ${
+                        privateAutoLockMinutes > 0
+                          ? `ล็อกอัตโนมัติใน ${privateAutoLockMinutes} นาที`
+                          : 'ล็อกเมื่อปิดแอป/รีเฟรช'
+                      }`
                     : nav === 'trash'
                     ? `บอร์ด ${visibleBoards.length} รายการ • ไฟล์และรายการ ${state.trashedItems?.length ?? 0} รายการ`
                     : `แสดง ${visibleBoards.length} บอร์ด`}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                {nav === 'private' && quickFilter === 'all' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewBoardIsPrivate(true);
+                        setCreateBoardOpen(true);
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-white hover:bg-zinc-200 text-zinc-950 text-[12.5px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                      สร้างบอร์ดส่วนตัว
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPrivateAutoLockDraft(privateAutoLockMinutes);
+                        setPrivateCurrentPassInput('');
+                        setPrivatePassInput('');
+                        setPrivatePassConfirm('');
+                        setPrivatePassError(null);
+                        setShowPrivatePass(false);
+                        setPrivateModalMode('settings');
+                      }}
+                      className="px-3.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12.5px] font-medium text-zinc-200 inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      ตั้งค่ารหัส / เวลา
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => lockPrivateSpace(true)}
+                      className="px-3.5 py-1.5 rounded-full bg-white/[0.08] hover:bg-rose-500/20 border border-white/15 hover:border-rose-500/30 text-[12.5px] font-medium text-zinc-200 hover:text-rose-200 inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      ล็อกทันที
+                    </button>
+                  </>
+                )}
                 {nav === 'trash' && quickFilter === 'all' && (
                   <div className="w-48">
                     <CustomSelect
@@ -5041,10 +5436,10 @@ export default function App() {
                     label: 'หน้าหลัก (นอกบอร์ด)',
                     sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
                   },
-                  ...activeBoards.map((b) => ({
+                  ...selectableBoards.map((b) => ({
                     value: b.id,
                     label: b.title,
-                    sublabel: `${b.items.length} รายการ`,
+                    sublabel: `${b.isPrivate ? 'ส่วนตัว • ' : ''}${b.items.length} รายการ`,
                   })),
                   {
                     value: '__new__',
@@ -5629,10 +6024,10 @@ export default function App() {
                     label: 'หน้าหลัก (นอกบอร์ด)',
                     sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
                   },
-                  ...activeBoards.map((b) => ({
+                  ...selectableBoards.map((b) => ({
                     value: b.id,
                     label: b.title,
-                    sublabel: `${b.items.length} รายการ`,
+                    sublabel: `${b.isPrivate ? 'ส่วนตัว • ' : ''}${b.items.length} รายการ`,
                   })),
                 ]}
               />
@@ -6104,6 +6499,225 @@ export default function App() {
                 width: `${Math.round((bulkDownload.current / Math.max(1, bulkDownload.total)) * 100)}%`,
               }}
             />
+          </div>
+        </div>
+      )}
+
+      {privateModalMode && (
+        <div className="fixed inset-0 z-[85] flex items-center justify-center p-4">
+          <div
+            className="fixed inset-0 bg-black/75 backdrop-blur-sm"
+            onClick={closePrivateModal}
+          />
+          <div className="relative z-10 w-full max-w-sm bg-[#121318] rounded-[24px] shadow-2xl border border-white/15 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-white/[0.08] border border-white/10 flex items-center justify-center text-zinc-100">
+                  {privateModalMode === 'settings' ? (
+                    <KeyRound className="w-4 h-4" />
+                  ) : (
+                    <Lock className="w-4 h-4" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-[15.5px] font-bold text-zinc-100">
+                    {privateModalMode === 'setup'
+                      ? 'ตั้งรหัสพื้นที่ส่วนตัว'
+                      : privateModalMode === 'unlock'
+                      ? 'ปลดล็อกพื้นที่ส่วนตัว'
+                      : 'ตั้งค่าพื้นที่ส่วนตัว'}
+                  </h3>
+                  <p className="text-[11.5px] text-zinc-400">
+                    {privateModalMode === 'setup'
+                      ? 'ใช้ตัวเลข PIN หรือรหัสผ่านอย่างน้อย 4 ตัว'
+                      : privateModalMode === 'unlock'
+                      ? 'ใส่รหัสเพื่อเข้าดูบอร์ดที่ซ่อนไว้'
+                      : 'ปรับเวลาล็อกอัตโนมัติหรือเปลี่ยนรหัสผ่าน'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closePrivateModal}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {privateModalMode === 'unlock' && (
+              <form onSubmit={handlePrivateUnlockSubmit} className="space-y-3">
+                <div className="relative">
+                  <input
+                    type={showPrivatePass ? 'text' : 'password'}
+                    autoFocus
+                    value={privatePassInput}
+                    onChange={(e) => {
+                      setPrivatePassInput(e.target.value);
+                      setPrivatePassError(null);
+                    }}
+                    placeholder="กรอกรหัสผ่าน..."
+                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPrivatePass((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-100"
+                    aria-label="แสดงหรือซ่อนรหัสผ่าน"
+                  >
+                    {showPrivatePass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {privatePassError && (
+                  <p className="text-[12px] text-rose-400">{privatePassError}</p>
+                )}
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-semibold text-[13px] transition-colors"
+                >
+                  ปลดล็อก
+                </button>
+              </form>
+            )}
+
+            {privateModalMode === 'setup' && (
+              <form onSubmit={handlePrivateSetupSubmit} className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] text-zinc-300 font-medium">
+                    รหัสผ่านใหม่ (อย่างน้อย 4 ตัวอักษรหรือตัวเลข)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showPrivatePass ? 'text' : 'password'}
+                      autoFocus
+                      value={privatePassInput}
+                      onChange={(e) => {
+                        setPrivatePassInput(e.target.value);
+                        setPrivatePassError(null);
+                      }}
+                      placeholder="เช่น 1234 หรือรหัสผ่านของคุณ"
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPrivatePass((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-100"
+                    >
+                      {showPrivatePass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] text-zinc-300 font-medium">ยืนยันรหัสผ่าน</label>
+                  <input
+                    type={showPrivatePass ? 'text' : 'password'}
+                    value={privatePassConfirm}
+                    onChange={(e) => {
+                      setPrivatePassConfirm(e.target.value);
+                      setPrivatePassError(null);
+                    }}
+                    placeholder="กรอกรหัสผ่านอีกครั้ง"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] text-zinc-300 font-medium">
+                    ล็อกอัตโนมัติเมื่อไม่ได้ใช้งาน / พับแอป
+                  </label>
+                  <CustomSelect
+                    value={String(privateAutoLockDraft)}
+                    onChange={(val) => setPrivateAutoLockDraft(Number(val))}
+                    options={PRIVATE_AUTOLOCK_OPTIONS}
+                  />
+                </div>
+                {privatePassError && (
+                  <p className="text-[12px] text-rose-400">{privatePassError}</p>
+                )}
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-semibold text-[13px] transition-colors"
+                >
+                  ตั้งรหัสและเปิดพื้นที่ส่วนตัว
+                </button>
+              </form>
+            )}
+
+            {privateModalMode === 'settings' && (
+              <form onSubmit={handlePrivateSettingsSubmit} className="space-y-3.5">
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] text-zinc-300 font-medium">
+                    เวลาล็อกอัตโนมัติ (และล็อกทันทีเมื่อปิดแอป/รีเฟรชเสมอ)
+                  </label>
+                  <CustomSelect
+                    value={String(privateAutoLockDraft)}
+                    onChange={(val) => setPrivateAutoLockDraft(Number(val))}
+                    options={PRIVATE_AUTOLOCK_OPTIONS}
+                  />
+                </div>
+                <div className="pt-2 border-t border-white/10 space-y-2.5">
+                  <p className="text-[12px] font-medium text-zinc-300">
+                    เปลี่ยนรหัสผ่าน (เว้นว่างไว้ถ้าไม่ต้องการเปลี่ยน)
+                  </p>
+                  <input
+                    type={showPrivatePass ? 'text' : 'password'}
+                    value={privateCurrentPassInput}
+                    onChange={(e) => {
+                      setPrivateCurrentPassInput(e.target.value);
+                      setPrivatePassError(null);
+                    }}
+                    placeholder="รหัสผ่านปัจจุบัน"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                  <input
+                    type={showPrivatePass ? 'text' : 'password'}
+                    value={privatePassInput}
+                    onChange={(e) => {
+                      setPrivatePassInput(e.target.value);
+                      setPrivatePassError(null);
+                    }}
+                    placeholder="รหัสผ่านใหม่ (อย่างน้อย 4 ตัว)"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                  <input
+                    type={showPrivatePass ? 'text' : 'password'}
+                    value={privatePassConfirm}
+                    onChange={(e) => {
+                      setPrivatePassConfirm(e.target.value);
+                      setPrivatePassError(null);
+                    }}
+                    placeholder="ยืนยันรหัสผ่านใหม่"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                  <label className="inline-flex items-center gap-2 text-[11.5px] text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showPrivatePass}
+                      onChange={(e) => setShowPrivatePass(e.target.checked)}
+                      className="rounded border-white/20 bg-zinc-900"
+                    />
+                    แสดงรหัสผ่านที่พิมพ์
+                  </label>
+                </div>
+                {privatePassError && (
+                  <p className="text-[12px] text-rose-400">{privatePassError}</p>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={closePrivateModal}
+                    className="px-4 py-2 rounded-xl bg-white/[0.08] hover:bg-white/15 text-zinc-200 text-[12.5px] font-medium"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 text-[12.5px] font-semibold"
+                  >
+                    บันทึกการตั้งค่า
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </div>
       )}

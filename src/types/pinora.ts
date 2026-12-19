@@ -1,6 +1,6 @@
 export type ItemType = 'image' | 'video' | 'file' | 'link' | 'note';
 export type BoardLayout = 'cover-simple' | 'hero-overlay' | 'collage-2x2' | 'video-feature' | 'checklist-split';
-export type NavSection = 'home' | 'boards' | 'starred' | 'shared' | 'archive' | 'trash';
+export type NavSection = 'home' | 'boards' | 'starred' | 'shared' | 'archive' | 'trash' | 'private';
 export type QuickFilterType = 'all' | 'image' | 'video' | 'file' | 'link' | 'task';
 
 export interface ChecklistItem {
@@ -45,6 +45,7 @@ export interface Board {
   isTrashed?: boolean;
   trashedAtMs?: number;
   isShared?: boolean;
+  isPrivate?: boolean;
   driveFolderId?: string;
 }
 
@@ -77,6 +78,8 @@ export interface PinoraState {
   trashRetentionDays?: number;
   maxStorageMB: number;
   driveCapMB?: number;
+  privatePasscodeHash?: string;
+  privateAutoLockMinutes?: number;
   notifications: PinoraNotification[];
   updatedAt: number;
 }
