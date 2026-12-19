@@ -621,7 +621,7 @@ export default function App() {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: window.location.origin,
+        redirectTo: `${window.location.origin}${window.location.pathname}`,
         scopes: 'https://www.googleapis.com/auth/drive.file',
         queryParams: {
           access_type: 'offline',
@@ -2912,7 +2912,7 @@ export default function App() {
               className="relative rounded-[26px] overflow-hidden bg-[#050507] border border-white/15 shadow-[0_16px_48px_rgba(0,0,0,0.65)] min-h-[196px] flex flex-col md:flex-row items-stretch md:items-center justify-between p-6 sm:p-7 gap-5"
             >
               <img
-                src="/kirito-hero.jpg"
+                src="./kirito-hero.jpg"
                 alt="Pinora Hero"
                 className="pointer-events-none absolute inset-y-0 right-0 w-full md:w-[58%] h-full object-cover object-[center_24%] opacity-85"
               />
