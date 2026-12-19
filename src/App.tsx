@@ -3870,14 +3870,6 @@ export default function App() {
                       วางเดี่ยวบนหน้าหลัก • กดแก้ไขเพื่อย้ายเข้าบอร์ดได้ตลอด
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => openUniversalSave(LOOSE_BOARD_ID)}
-                    className="px-3 py-1.5 rounded-full bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    เพิ่มนอกบอร์ด
-                  </button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                   {visibleLooseItems.map((item) => {
