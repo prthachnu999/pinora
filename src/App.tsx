@@ -81,7 +81,10 @@ import {
   fetchDriveQuota,
   getDriveToken,
   listPinoraDriveFiles,
+  LOOSE_DRIVE_FOLDER_NAME,
+  moveDriveFileToSubfolder,
   refreshDriveTokenFromServer,
+  renameDriveFolder,
   saveDriveRefreshToken,
   saveDriveToken,
   uploadFileToGoogleDrive,
@@ -1070,9 +1073,14 @@ export default function App() {
         return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
       };
 
-      const recoveredItems: SavedItem[] = [];
+      type RecoveredEntry = {
+        item: SavedItem;
+        folderId?: string;
+        folderName?: string;
+      };
+      const recoveredEntries: RecoveredEntry[] = [];
 
-      // 1. Scan Google Drive (Pinora Media)
+      // 1. Scan Google Drive (Pinora Media + subfolders)
       let token = getDriveToken(authUser.id) || (await refreshDriveTokenFromServer(authUser.id));
       let totalFoundInCloud = 0;
       if (token) {
@@ -1100,18 +1108,24 @@ export default function App() {
             ? 'video'
             : 'file';
           const sizeMB = Math.max(0.01, +(f.sizeBytes / (1024 * 1024)).toFixed(2));
-          recoveredItems.push({
-            id: uid('item'),
-            type,
-            title: f.name.replace(/\.[^.]+$/, '') || f.name,
-            subtitle: `ดึงกลับจาก Google Drive (${formatStorageMB(sizeMB)})`,
-            fileName: f.name,
-            mimeType: f.mimeType,
-            fileSizeMB: sizeMB,
-            driveFileId: f.id,
-            thumbnail: f.thumbnailLink || undefined,
-            duration: formatDuration(f.videoDurationMillis),
-            createdAt: formatCloudDate(f.createdTime, 'ดึงจาก Google Drive'),
+          const isBoardFolder =
+            !!f.parentFolderName && f.parentFolderName !== LOOSE_DRIVE_FOLDER_NAME;
+          recoveredEntries.push({
+            item: {
+              id: uid('item'),
+              type,
+              title: f.name.replace(/\.[^.]+$/, '') || f.name,
+              subtitle: `ดึงกลับจาก Google Drive (${formatStorageMB(sizeMB)})`,
+              fileName: f.name,
+              mimeType: f.mimeType,
+              fileSizeMB: sizeMB,
+              driveFileId: f.id,
+              thumbnail: f.thumbnailLink || undefined,
+              duration: formatDuration(f.videoDurationMillis),
+              createdAt: formatCloudDate(f.createdTime, 'ดึงจาก Google Drive'),
+            },
+            folderId: isBoardFolder ? f.parentFolderId : undefined,
+            folderName: isBoardFolder ? f.parentFolderName : undefined,
           });
         }
       }
@@ -1139,21 +1153,23 @@ export default function App() {
             if (generated) thumb = generated;
           }
         }
-        recoveredItems.push({
-          id: uid('item'),
-          type,
-          title: sf.name.replace(/\.[^.]+$/, '') || sf.name,
-          subtitle: `ดึงกลับจากคลาวด์เดิม (${formatStorageMB(sizeMB)})`,
-          fileName: sf.name,
-          mimeType: sf.mimeType || undefined,
-          fileSizeMB: sizeMB,
-          storagePath: sf.storagePath,
-          thumbnail: thumb,
-          createdAt: formatCloudDate(sf.createdAt, 'ดึงจากคลาวด์เดิม'),
+        recoveredEntries.push({
+          item: {
+            id: uid('item'),
+            type,
+            title: sf.name.replace(/\.[^.]+$/, '') || sf.name,
+            subtitle: `ดึงกลับจากคลาวด์เดิม (${formatStorageMB(sizeMB)})`,
+            fileName: sf.name,
+            mimeType: sf.mimeType || undefined,
+            fileSizeMB: sizeMB,
+            storagePath: sf.storagePath,
+            thumbnail: thumb,
+            createdAt: formatCloudDate(sf.createdAt, 'ดึงจากคลาวด์เดิม'),
+          },
         });
       }
 
-      if (recoveredItems.length === 0) {
+      if (recoveredEntries.length === 0) {
         showToast(
           totalFoundInCloud === 0
             ? 'ไม่พบไฟล์ค้างใน Google Drive หรือคลาวด์เดิม'
@@ -1163,26 +1179,68 @@ export default function App() {
         return;
       }
 
-      updateState((prev) => ({
-        ...prev,
-        looseItems: [...recoveredItems, ...(prev.looseItems ?? [])],
-        notifications: [
-          {
-            id: uid('n'),
-            text: `ดึงไฟล์จากคลาวด์กลับมาแล้ว ${recoveredItems.length} ไฟล์`,
-            time: 'เมื่อสักครู่',
-            read: false,
-          },
-          ...prev.notifications.slice(0, 19),
-        ],
-      }));
+      updateState((prev) => {
+        const nextBoards = prev.boards.map((b) => ({ ...b, items: [...b.items] }));
+        const newLoose: SavedItem[] = [];
+
+        for (const entry of recoveredEntries) {
+          if (entry.folderName) {
+            const normalizedName = entry.folderName.trim().toLowerCase();
+            let targetBoard = nextBoards.find(
+              (b) =>
+                !b.isTrashed &&
+                ((entry.folderId && b.driveFolderId === entry.folderId) ||
+                  b.title.trim().toLowerCase() === normalizedName)
+            );
+            if (targetBoard) {
+              targetBoard.items = [entry.item, ...targetBoard.items];
+              targetBoard.updatedAt = 'อัปเดตเมื่อสักครู่';
+              if (entry.folderId && !targetBoard.driveFolderId) {
+                targetBoard.driveFolderId = entry.folderId;
+              }
+              if (!targetBoard.coverImage && entry.item.thumbnail) {
+                targetBoard.coverImage = entry.item.thumbnail;
+              }
+            } else {
+              nextBoards.unshift({
+                id: uid('board'),
+                title: entry.folderName,
+                iconKey: 'folder',
+                layout: 'cover-simple',
+                updatedAt: 'อัปเดตเมื่อสักครู่',
+                coverImage: entry.item.thumbnail,
+                driveFolderId: entry.folderId,
+                items: [entry.item],
+                checklist: [],
+              });
+            }
+          } else {
+            newLoose.push(entry.item);
+          }
+        }
+
+        return {
+          ...prev,
+          boards: nextBoards,
+          looseItems: [...newLoose, ...(prev.looseItems ?? [])],
+          notifications: [
+            {
+              id: uid('n'),
+              text: `ดึงไฟล์จากคลาวด์กลับมาแล้ว ${recoveredEntries.length} ไฟล์`,
+              time: 'เมื่อสักครู่',
+              read: false,
+            },
+            ...prev.notifications.slice(0, 19),
+          ],
+        };
+      });
 
       setStorageModalOpen(false);
       setAuthModalOpen(false);
       setSelectedBoardId(null);
       setNav('home');
       setQuickFilter('all');
-      showToast(`ดึงไฟล์กลับมาแล้ว ${recoveredItems.length} ไฟล์!`);
+      showToast(`ดึงไฟล์กลับมาแล้ว ${recoveredEntries.length} ไฟล์ (จัดลงบอร์ดตามโฟลเดอร์ให้อัตโนมัติ)!`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'ดึงไฟล์จากคลาวด์ไม่สำเร็จ');
     } finally {
@@ -1209,9 +1267,10 @@ export default function App() {
     let migrated = 0;
     const total = targets.length;
     const updatedMap = new Map<string, string>();
+    const boardFolderMap = new Map<string, string>();
 
     for (let i = 0; i < total; i++) {
-      const { item } = targets[i];
+      const { boardId, item } = targets[i];
       if (!item.localMediaId) continue;
       setMigratingDrive({
         active: true,
@@ -1228,8 +1287,14 @@ export default function App() {
         type: item.mimeType || blob.type || 'application/octet-stream',
       });
 
+      const targetBoard =
+        boardId === LOOSE_BOARD_ID ? undefined : state.boards.find((b) => b.id === boardId);
+      const targetFolderName = targetBoard ? targetBoard.title : LOOSE_DRIVE_FOLDER_NAME;
+      const existingFolderId =
+        (targetBoard && boardFolderMap.get(targetBoard.id)) || targetBoard?.driveFolderId;
+
       try {
-        const { fileId } = await uploadFileToGoogleDrive(
+        const { fileId, folderId } = await uploadFileToGoogleDrive(
           file,
           token,
           authUser.id,
@@ -1242,9 +1307,14 @@ export default function App() {
               percent: overallPct,
               label: `ย้ายขึ้น Google Drive (${i + 1}/${total}): ${loadedMB}/${totalMB} MB`,
             });
-          }
+          },
+          targetFolderName,
+          existingFolderId
         );
         updatedMap.set(item.id, fileId);
+        if (targetBoard && folderId) {
+          boardFolderMap.set(targetBoard.id, folderId);
+        }
         migrated += 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
@@ -1261,6 +1331,7 @@ export default function App() {
         ...prev,
         boards: prev.boards.map((b) => ({
           ...b,
+          driveFolderId: boardFolderMap.get(b.id) || b.driveFolderId,
           items: b.items.map((it) => {
             const driveId = updatedMap.get(it.id);
             return driveId ? { ...it, driveFileId: driveId, localOnlyReason: undefined } : it;
@@ -1835,6 +1906,32 @@ export default function App() {
       };
     });
 
+    if (fromBoardId !== toBoardId && item.driveFileId && authUser?.id) {
+      const uidForDrive = authUser.id;
+      const destBoard = toBoardId === LOOSE_BOARD_ID ? undefined : state.boards.find((b) => b.id === toBoardId);
+      const targetFolderName = destBoard ? destBoard.title : LOOSE_DRIVE_FOLDER_NAME;
+      const driveFileIdToMove = item.driveFileId;
+      void (async () => {
+        const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+        if (!token) return;
+        const movedFolderId = await moveDriveFileToSubfolder(
+          driveFileIdToMove,
+          token,
+          uidForDrive,
+          targetFolderName,
+          destBoard?.driveFolderId
+        );
+        if (movedFolderId && destBoard && !destBoard.driveFolderId) {
+          updateState((prev) => ({
+            ...prev,
+            boards: prev.boards.map((b) =>
+              b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: movedFolderId } : b
+            ),
+          }));
+        }
+      })();
+    }
+
     if (viewerItem?.id === item.id) {
       setViewerItem(updatedItem);
     }
@@ -1873,6 +1970,8 @@ export default function App() {
     if (!editingBoard) return;
     const cleanTitle = editBoardTitle.trim();
     if (!cleanTitle) return;
+    const renamedBoard = cleanTitle !== editingBoard.title;
+    const folderIdToRename = editingBoard.driveFolderId;
     updateState((prev) => ({
       ...prev,
       boards: prev.boards.map((b) =>
@@ -1888,6 +1987,15 @@ export default function App() {
             }
       ),
     }));
+    if (renamedBoard && folderIdToRename && authUser?.id) {
+      const uidForDrive = authUser.id;
+      void (async () => {
+        const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+        if (token) {
+          await renameDriveFolder(folderIdToRename, cleanTitle, token);
+        }
+      })();
+    }
     setEditingBoard(null);
     showToast('บันทึกการแก้ไขบอร์ดเรียบร้อย');
   };
@@ -1908,7 +2016,12 @@ export default function App() {
     setUniversalSaveOpen(true);
   };
 
-  const appendItemsToBoard = (itemsToAdd: SavedItem[], targetBoardId: string, customNewBoardName?: string) => {
+  const appendItemsToBoard = (
+    itemsToAdd: SavedItem[],
+    targetBoardId: string,
+    customNewBoardName?: string,
+    driveFolderId?: string
+  ) => {
     if (itemsToAdd.length === 0) return;
     const firstThumb = itemsToAdd.find((it) => it.thumbnail)?.thumbnail;
     const notifLabel =
@@ -1946,6 +2059,7 @@ export default function App() {
         layout: 'cover-simple',
         updatedAt: 'อัปเดตเมื่อสักครู่',
         coverImage: firstThumb,
+        driveFolderId,
         items: itemsToAdd,
         checklist: [],
       };
@@ -1966,6 +2080,7 @@ export default function App() {
             : {
                 ...b,
                 updatedAt: 'อัปเดตเมื่อสักครู่',
+                driveFolderId: driveFolderId || b.driveFolderId,
                 items: [...itemsToAdd, ...b.items],
                 coverImage: firstThumb && !b.coverImage ? firstThumb : b.coverImage,
               }
@@ -1999,6 +2114,21 @@ export default function App() {
       const createdItems: SavedItem[] = [];
       let gdriveCount = 0;
       let localOnlyCount = 0;
+      const existingTargetBoard =
+        saveTargetBoardId !== LOOSE_BOARD_ID &&
+        saveTargetBoardId !== '__new__' &&
+        saveTargetBoardId !== '__auto__'
+          ? state.boards.find((b) => b.id === saveTargetBoardId)
+          : undefined;
+      const targetDriveFolderName =
+        saveTargetBoardId === LOOSE_BOARD_ID
+          ? LOOSE_DRIVE_FOLDER_NAME
+          : existingTargetBoard
+          ? existingTargetBoard.title
+          : saveTargetBoardId === '__new__' && inlineNewBoardName.trim()
+          ? inlineNewBoardName.trim()
+          : 'กล่องเก็บด่วน';
+      let resolvedDriveFolderId: string | undefined = existingTargetBoard?.driveFolderId;
 
       for (let i = 0; i < total; i++) {
         const q = queuedFiles[i];
@@ -2014,16 +2144,25 @@ export default function App() {
         );
 
         const itemId = uid('item');
-        const res = await uploadMediaFile(q.file, itemId, authUser?.id, (pct, loadedMB, totalMB) => {
-          const overallPct = Math.round(((i + pct / 100) / total) * 100);
-          setUploadProgress({
-            active: true,
-            current: i + 1,
-            total,
-            percent: overallPct,
-            label: `อัปโหลดขึ้น Google Drive (${i + 1}/${total}): ${loadedMB}/${totalMB} MB`,
-          });
-        });
+        const res = await uploadMediaFile(
+          q.file,
+          itemId,
+          authUser?.id,
+          (pct, loadedMB, totalMB) => {
+            const overallPct = Math.round(((i + pct / 100) / total) * 100);
+            setUploadProgress({
+              active: true,
+              current: i + 1,
+              total,
+              percent: overallPct,
+              label: `อัปโหลดขึ้น Google Drive (${i + 1}/${total}): ${loadedMB}/${totalMB} MB`,
+            });
+          },
+          { folderName: targetDriveFolderName, folderId: resolvedDriveFolderId }
+        );
+        if (res.driveFolderId) {
+          resolvedDriveFolderId = res.driveFolderId;
+        }
         if (res.provider === 'gdrive') {
           gdriveCount += 1;
         }
@@ -2057,7 +2196,12 @@ export default function App() {
         );
       }
 
-      appendItemsToBoard(createdItems, saveTargetBoardId, inlineNewBoardName);
+      appendItemsToBoard(
+        createdItems,
+        saveTargetBoardId,
+        inlineNewBoardName,
+        saveTargetBoardId === LOOSE_BOARD_ID ? undefined : resolvedDriveFolderId
+      );
       if (gdriveCount > 0 && authUser?.id) {
         void refreshDriveStatus(authUser.id);
       }

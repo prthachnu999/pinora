@@ -254,9 +254,11 @@ export async function uploadMediaFile(
   file: File,
   itemId: string,
   userId?: string | null,
-  onProgress?: (pct: number, loadedMB: number, totalMB: number) => void
+  onProgress?: (pct: number, loadedMB: number, totalMB: number) => void,
+  driveFolder?: { folderName?: string; folderId?: string }
 ): Promise<{
   driveFileId?: string;
+  driveFolderId?: string;
   storagePath?: string;
   localMediaId: string;
   cloudUploaded: boolean;
@@ -281,9 +283,17 @@ export async function uploadMediaFile(
   const driveToken = getDriveToken(userId);
   if (driveToken) {
     try {
-      const { fileId } = await uploadFileToGoogleDrive(file, driveToken, userId, onProgress);
+      const { fileId, folderId } = await uploadFileToGoogleDrive(
+        file,
+        driveToken,
+        userId,
+        onProgress,
+        driveFolder?.folderName,
+        driveFolder?.folderId
+      );
       return {
         driveFileId: fileId,
+        driveFolderId: folderId,
         localMediaId,
         cloudUploaded: true,
         provider: 'gdrive',

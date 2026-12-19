@@ -45,6 +45,7 @@ export interface Board {
   isTrashed?: boolean;
   trashedAtMs?: number;
   isShared?: boolean;
+  driveFolderId?: string;
 }
 
 export interface UserProfile {
