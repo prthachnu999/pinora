@@ -432,6 +432,10 @@ export default function App() {
   const [newBoardIsPrivate, setNewBoardIsPrivate] = useState(false);
   const [pendingPrivateBoardId, setPendingPrivateBoardId] = useState<string | null>(null);
   const [pendingPrivateBoardIds, setPendingPrivateBoardIds] = useState<string[]>([]);
+  const [pendingPrivateItemMove, setPendingPrivateItemMove] = useState<{
+    sourceBoardId: string;
+    itemIds: string[];
+  } | null>(null);
   const logoTapRef = useRef<{ count: number; lastMs: number }>({ count: 0, lastMs: 0 });
   const privateLastActiveRef = useRef<number>(Date.now());
 
@@ -441,6 +445,7 @@ export default function App() {
   const [looseSelectMode, setLooseSelectMode] = useState(false);
   const [selectedLooseItemIds, setSelectedLooseItemIds] = useState<string[]>([]);
   const [bulkLooseMoveTarget, setBulkLooseMoveTarget] = useState<string>(LOOSE_BOARD_ID);
+  const [bulkBoardItemMoveTarget, setBulkBoardItemMoveTarget] = useState<string>(LOOSE_BOARD_ID);
 
   useEffect(() => {
     setBoardSelectMode(false);
@@ -2286,6 +2291,121 @@ export default function App() {
     showToast(`ย้าย ${itemsToTrash.length} รายการไปที่ถังขยะแล้ว`);
   };
 
+  const handleBulkMoveBoardItems = (sourceBoardId: string, itemIds: string[], targetBoardId: string) => {
+    if (itemIds.length === 0) return;
+    if (sourceBoardId === targetBoardId) {
+      showToast('รายการเหล่านี้อยู่ในตำแหน่งนี้แล้ว');
+      return;
+    }
+    if (targetBoardId === PRIVATE_LOOSE_BOARD_ID && !state.privatePasscodeHash) {
+      setPendingPrivateItemMove({ sourceBoardId, itemIds: [...itemIds] });
+      setPrivateAutoLockDraft(privateAutoLockMinutes);
+      setPrivatePassInput('');
+      setPrivatePassConfirm('');
+      setPrivatePassError(null);
+      setShowPrivatePass(false);
+      setPrivateModalMode('setup');
+      return;
+    }
+
+    const idSet = new Set(itemIds);
+    let itemsToMove: SavedItem[] = [];
+    if (sourceBoardId === LOOSE_BOARD_ID) {
+      itemsToMove = looseItems.filter((it) => idSet.has(it.id));
+    } else if (sourceBoardId === PRIVATE_LOOSE_BOARD_ID) {
+      itemsToMove = privateLooseItems.filter((it) => idSet.has(it.id));
+    } else {
+      const srcBoard = state.boards.find((b) => b.id === sourceBoardId);
+      itemsToMove = srcBoard ? srcBoard.items.filter((it) => idSet.has(it.id)) : [];
+    }
+    if (itemsToMove.length === 0) return;
+
+    updateState((prev) => {
+      let nextLoose = prev.looseItems ?? [];
+      let nextPrivateLoose = prev.privateLooseItems ?? [];
+      let nextBoards = prev.boards;
+
+      if (sourceBoardId === LOOSE_BOARD_ID) {
+        nextLoose = nextLoose.filter((it) => !idSet.has(it.id));
+      } else if (sourceBoardId === PRIVATE_LOOSE_BOARD_ID) {
+        nextPrivateLoose = nextPrivateLoose.filter((it) => !idSet.has(it.id));
+      } else {
+        nextBoards = nextBoards.map((b) =>
+          b.id === sourceBoardId
+            ? { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: b.items.filter((it) => !idSet.has(it.id)) }
+            : b
+        );
+      }
+
+      if (targetBoardId === LOOSE_BOARD_ID) {
+        nextLoose = [...itemsToMove, ...nextLoose];
+      } else if (targetBoardId === PRIVATE_LOOSE_BOARD_ID) {
+        nextPrivateLoose = [...itemsToMove, ...nextPrivateLoose];
+      } else {
+        const firstThumb = itemsToMove.find((it) => it.thumbnail)?.thumbnail;
+        nextBoards = nextBoards.map((b) =>
+          b.id === targetBoardId
+            ? {
+                ...b,
+                updatedAt: 'อัปเดตเมื่อสักครู่',
+                items: [...itemsToMove, ...b.items],
+                coverImage: !b.coverImage && firstThumb ? firstThumb : b.coverImage,
+              }
+            : b
+        );
+      }
+
+      return { ...prev, looseItems: nextLoose, privateLooseItems: nextPrivateLoose, boards: nextBoards };
+    });
+
+    if (authUser?.id) {
+      const uidForDrive = authUser.id;
+      const destBoard =
+        targetBoardId === LOOSE_BOARD_ID || targetBoardId === PRIVATE_LOOSE_BOARD_ID
+          ? undefined
+          : state.boards.find((b) => b.id === targetBoardId);
+      const targetFolderName = destBoard ? destBoard.title : undefined;
+      const driveItems = itemsToMove.filter((it) => it.driveFileId);
+      if (driveItems.length > 0) {
+        void (async () => {
+          const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+          if (!token) return;
+          let resolvedId = destBoard?.driveFolderId;
+          for (const it of driveItems) {
+            const movedId = await moveDriveFileToSubfolder(
+              it.driveFileId!,
+              token,
+              uidForDrive,
+              targetFolderName,
+              resolvedId
+            );
+            if (movedId && !resolvedId) resolvedId = movedId;
+          }
+          if (resolvedId && destBoard && !destBoard.driveFolderId) {
+            updateState((prev) => ({
+              ...prev,
+              boards: prev.boards.map((b) =>
+                b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedId } : b
+              ),
+            }));
+          }
+        })();
+      }
+    }
+
+    const destLabel =
+      targetBoardId === LOOSE_BOARD_ID
+        ? 'หน้าหลัก (นอกบอร์ด)'
+        : targetBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? 'พื้นที่ส่วนตัว (นอกบอร์ด)'
+        : state.boards.find((b) => b.id === targetBoardId)?.title || 'บอร์ดปลายทาง';
+    setSelectMode(false);
+    setSelectedItemIds([]);
+    setLooseSelectMode(false);
+    setSelectedLooseItemIds([]);
+    showToast(`ย้าย ${itemsToMove.length} รายการไปที่ "${destLabel}" แล้ว`);
+  };
+
   const permanentlyDeleteTrashedItem = (itemId: string) => {
     const entry = (state.trashedItems ?? []).find((t) => t.item.id === itemId);
     if (entry) {
@@ -2332,6 +2452,7 @@ export default function App() {
     setShowPrivatePass(false);
     setPendingPrivateBoardId(null);
     setPendingPrivateBoardIds([]);
+    setPendingPrivateItemMove(null);
   }, []);
 
   const lockPrivateSpace = useCallback(
@@ -2428,25 +2549,63 @@ export default function App() {
       ...(pendingPrivateBoardId ? [pendingPrivateBoardId] : []),
       ...pendingPrivateBoardIds,
     ]);
-    updateState((prev) => ({
-      ...prev,
-      privatePasscodeHash: hash,
-      privateAutoLockMinutes: privateAutoLockDraft,
-      boards:
+    const pendingItems = pendingPrivateItemMove;
+    updateState((prev) => {
+      let nextBoards =
         idsToMove.size > 0
           ? prev.boards.map((b) => (idsToMove.has(b.id) ? { ...b, isPrivate: true, isArchived: false } : b))
-          : prev.boards,
-    }));
+          : prev.boards;
+      let nextLoose = prev.looseItems ?? [];
+      let nextPrivateLoose = prev.privateLooseItems ?? [];
+
+      if (pendingItems && pendingItems.itemIds.length > 0) {
+        const itemSet = new Set(pendingItems.itemIds);
+        let moved: SavedItem[] = [];
+        if (pendingItems.sourceBoardId === LOOSE_BOARD_ID) {
+          moved = nextLoose.filter((it) => itemSet.has(it.id));
+          nextLoose = nextLoose.filter((it) => !itemSet.has(it.id));
+        } else {
+          const src = nextBoards.find((b) => b.id === pendingItems.sourceBoardId);
+          if (src) {
+            moved = src.items.filter((it) => itemSet.has(it.id));
+            nextBoards = nextBoards.map((b) =>
+              b.id === src.id
+                ? { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: b.items.filter((it) => !itemSet.has(it.id)) }
+                : b
+            );
+          }
+        }
+        if (moved.length > 0) {
+          nextPrivateLoose = [...moved, ...nextPrivateLoose];
+        }
+      }
+
+      return {
+        ...prev,
+        privatePasscodeHash: hash,
+        privateAutoLockMinutes: privateAutoLockDraft,
+        boards: nextBoards,
+        looseItems: nextLoose,
+        privateLooseItems: nextPrivateLoose,
+      };
+    });
     privateLastActiveRef.current = Date.now();
     setPrivateUnlocked(true);
     setBoardSelectMode(false);
     setSelectedBoardIds([]);
+    setSelectMode(false);
+    setSelectedItemIds([]);
+    setLooseSelectMode(false);
+    setSelectedLooseItemIds([]);
+    setSelectedBoardId(null);
     setNav('private');
     setQuickFilter('all');
     closePrivateModal();
     showToast(
       idsToMove.size > 0
         ? `ตั้งรหัสและย้าย ${idsToMove.size} บอร์ดเข้าพื้นที่ส่วนตัวแล้ว`
+        : pendingItems && pendingItems.itemIds.length > 0
+        ? `ตั้งรหัสและย้าย ${pendingItems.itemIds.length} รายการเข้าพื้นที่ส่วนตัวแล้ว`
         : 'ตั้งรหัสและเปิดพื้นที่ส่วนตัวแล้ว'
     );
   };
@@ -5049,6 +5208,28 @@ export default function App() {
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={selectedLooseItemIds.length === 0}
+                        onClick={() =>
+                          handleBulkMoveBoardItems(
+                            isPrivateLooseView ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID,
+                            selectedLooseItemIds,
+                            isPrivateLooseView ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      >
+                        {isPrivateLooseView ? (
+                          <>
+                            <Unlock className="w-3.5 h-3.5" /> นำออกจากส่วนตัว
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3.5 h-3.5" /> ย้ายเข้าส่วนตัว
+                          </>
+                        )}
+                      </button>
                       {moveOptions.length > 0 && (
                         <div className="flex items-center gap-1.5">
                           <div className="w-44">
@@ -5591,58 +5772,136 @@ export default function App() {
                   const allVisibleSelected =
                     boardVisibleItems.length > 0 &&
                     boardVisibleItems.every((it) => selectedItemIds.includes(it.id));
+                  const boardMoveOptions: CustomSelectOption[] = [
+                    {
+                      value: LOOSE_BOARD_ID,
+                      label: 'หน้าหลัก (นอกบอร์ด)',
+                      sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
+                    },
+                    ...(privateUnlocked
+                      ? [
+                          {
+                            value: PRIVATE_LOOSE_BOARD_ID,
+                            label: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
+                            sublabel: 'ซ่อนไว้ในพื้นที่ส่วนตัว',
+                          },
+                        ]
+                      : []),
+                    ...selectableBoards
+                      .filter((b) => b.id !== selectedBoard.id)
+                      .map((b) => ({
+                        value: b.id,
+                        label: b.title,
+                        sublabel: `${b.isPrivate ? 'ส่วนตัว • ' : ''}${b.items.length} รายการ`,
+                      })),
+                  ];
+                  const effectiveBoardMoveTarget = boardMoveOptions.some(
+                    (o) => o.value === bulkBoardItemMoveTarget
+                  )
+                    ? bulkBoardItemMoveTarget
+                    : boardMoveOptions[0]?.value || LOOSE_BOARD_ID;
                   return (
-                    <div className="mb-3.5 px-3.5 py-2.5 rounded-2xl bg-white/[0.06] border border-white/15 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-[12.5px]">
-                        <span className="font-semibold text-white tabular-nums">
-                          เลือกแล้ว {selectedObjects.length} รายการ
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (allVisibleSelected) {
-                              setSelectedItemIds([]);
-                            } else {
-                              setSelectedItemIds(boardVisibleItems.map((it) => it.id));
+                    <div className="mb-3.5 px-3.5 py-2.5 rounded-2xl bg-white/[0.06] border border-white/15 flex flex-col gap-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-[12.5px]">
+                          <span className="font-semibold text-white tabular-nums">
+                            เลือกแล้ว {selectedObjects.length} รายการ
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (allVisibleSelected) {
+                                setSelectedItemIds([]);
+                              } else {
+                                setSelectedItemIds(boardVisibleItems.map((it) => it.id));
+                              }
+                            }}
+                            className="text-[12px] text-zinc-300 hover:text-white underline underline-offset-2"
+                          >
+                            {allVisibleSelected ? 'ล้างที่เลือก' : `เลือกทั้งหมด (${boardVisibleItems.length})`}
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={selectedObjects.length === 0}
+                            onClick={() =>
+                              handleBulkMoveBoardItems(
+                                selectedBoard.id,
+                                selectedItemIds,
+                                selectedBoard.isPrivate ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID
+                              )
                             }
-                          }}
-                          className="text-[12px] text-zinc-300 hover:text-white underline underline-offset-2"
-                        >
-                          {allVisibleSelected ? 'ล้างที่เลือก' : `เลือกทั้งหมด (${boardVisibleItems.length})`}
-                        </button>
+                            className="px-2.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
+                          >
+                            {selectedBoard.isPrivate ? (
+                              <>
+                                <Unlock className="w-3.5 h-3.5" /> นำออกจากส่วนตัว
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3.5 h-3.5" /> ย้ายเข้าส่วนตัว
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedObjects.length === 0 || Boolean(bulkDownload)}
+                            onClick={() =>
+                              handleDownloadItems(
+                                selectedObjects,
+                                `${selectedBoard.title}-เลือก-${selectedObjects.length}-รายการ`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            ดาวน์โหลด{selectedObjects.length > 1 ? ' (.zip)' : ''}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedObjects.length === 0}
+                            onClick={() =>
+                              setConfirmDelete({
+                                title: `ย้าย ${selectedObjects.length} รายการไปถังขยะ?`,
+                                description:
+                                  'รายการที่เลือกจะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                                confirmLabel: `ย้าย ${selectedObjects.length} รายการไปถังขยะ`,
+                                onConfirm: () => handleDeleteSelectedItems(selectedBoard.id),
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[12px] font-medium inline-flex items-center gap-1 disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> ลบ
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          disabled={selectedObjects.length === 0 || Boolean(bulkDownload)}
-                          onClick={() =>
-                            handleDownloadItems(
-                              selectedObjects,
-                              `${selectedBoard.title}-เลือก-${selectedObjects.length}-รายการ`
-                            )
-                          }
-                          className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          ดาวน์โหลดที่เลือก{selectedObjects.length > 1 ? ' (.zip)' : ''}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={selectedObjects.length === 0}
-                          onClick={() =>
-                            setConfirmDelete({
-                              title: `ย้าย ${selectedObjects.length} รายการไปถังขยะ?`,
-                              description:
-                                'รายการที่เลือกจะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
-                              confirmLabel: `ย้าย ${selectedObjects.length} รายการไปถังขยะ`,
-                              onConfirm: () => handleDeleteSelectedItems(selectedBoard.id),
-                            })
-                          }
-                          className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[12px] font-medium inline-flex items-center gap-1 disabled:opacity-40"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" /> ลบ
-                        </button>
-                      </div>
+                      {boardMoveOptions.length > 0 && (
+                        <div className="flex items-center gap-2 pt-2 border-t border-white/10">
+                          <span className="text-[11.5px] text-zinc-400 shrink-0">ย้ายไปที่:</span>
+                          <div className="flex-1 min-w-0">
+                            <CustomSelect
+                              value={effectiveBoardMoveTarget}
+                              onChange={setBulkBoardItemMoveTarget}
+                              options={boardMoveOptions}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={selectedObjects.length === 0}
+                            onClick={() =>
+                              handleBulkMoveBoardItems(
+                                selectedBoard.id,
+                                selectedItemIds,
+                                effectiveBoardMoveTarget
+                              )
+                            }
+                            className="px-3 py-2 rounded-xl bg-white/[0.12] hover:bg-white/20 text-zinc-100 text-[12px] font-semibold disabled:opacity-40 shrink-0 transition-colors"
+                          >
+                            ย้าย
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })()}
