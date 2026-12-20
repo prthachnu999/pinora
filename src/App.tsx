@@ -1632,8 +1632,46 @@ export default function App() {
         });
       }
 
-      if (boardFolderUpdates.size > 0 || recoveredEntries.length > 0 || hasThumbRefresh) {
+      const hasSlideDuplicateGhost = allExistingItems.some((it) => {
+        if (!it.driveFileId || it.url || (it.mediaItems && it.mediaItems.length > 0)) return false;
+        if (!it.subtitle?.startsWith('ซิงก์จาก Google Drive')) return false;
+        return allExistingItems.some(
+          (other) =>
+            other.id !== it.id &&
+            other.mediaItems?.some((m) => m.driveFileId === it.driveFileId)
+        );
+      });
+
+      if (boardFolderUpdates.size > 0 || recoveredEntries.length > 0 || hasThumbRefresh || hasSlideDuplicateGhost) {
+        let actuallyRecoveredCount = 0;
         updateState((prev) => {
+          // Recompute live Drive IDs against latest `prev` so concurrent auto-archive uploads never duplicate!
+          const liveDriveIds = new Set<string>();
+          const slideBackedDriveIds = new Set<string>();
+          const collectIds = (it: SavedItem) => {
+            for (const fid of getAllItemDriveFileIds(it)) liveDriveIds.add(fid);
+            if (it.mediaItems) {
+              for (const m of it.mediaItems) {
+                if (m.driveFileId) slideBackedDriveIds.add(m.driveFileId);
+              }
+            }
+          };
+          for (const b of prev.boards) {
+            for (const it of b.items) collectIds(it);
+          }
+          for (const it of prev.looseItems ?? []) collectIds(it);
+          for (const it of prev.privateLooseItems ?? []) collectIds(it);
+          for (const t of prev.trashedItems ?? []) collectIds(t.item);
+
+          const isGhostSlideDuplicate = (it: SavedItem): boolean =>
+            Boolean(
+              it.driveFileId &&
+                !it.url &&
+                (!it.mediaItems || it.mediaItems.length === 0) &&
+                it.subtitle?.startsWith('ซิงก์จาก Google Drive') &&
+                slideBackedDriveIds.has(it.driveFileId)
+            );
+
           const refreshItemThumb = (it: SavedItem): SavedItem => {
             if (!it.driveFileId) return it;
             const fresh = freshDriveThumbs.get(it.driveFileId);
@@ -1641,7 +1679,9 @@ export default function App() {
           };
           const nextBoards = prev.boards.map((b) => {
             const fid = boardFolderUpdates.get(b.id);
-            const refreshedItems = b.items.map(refreshItemThumb);
+            const refreshedItems = b.items
+              .filter((it) => !isGhostSlideDuplicate(it))
+              .map(refreshItemThumb);
             let nextCover = b.coverImage;
             if (nextCover && nextCover.includes('googleusercontent.com')) {
               const freshCover = refreshedItems.find((it) => it.thumbnail)?.thumbnail;
@@ -1658,6 +1698,12 @@ export default function App() {
           const newPrivateLoose: SavedItem[] = [];
 
           for (const entry of recoveredEntries) {
+            if (entry.item.driveFileId && liveDriveIds.has(entry.item.driveFileId)) {
+              continue;
+            }
+            if (entry.item.driveFileId) liveDriveIds.add(entry.item.driveFileId);
+            actuallyRecoveredCount += 1;
+
             if (entry.folderName) {
               const normalizedName = entry.folderName.trim().toLowerCase();
               const targetBoard = nextBoards.find(
@@ -1700,12 +1746,18 @@ export default function App() {
           return {
             ...prev,
             boards: nextBoards,
-            looseItems: [...newLoose, ...(prev.looseItems ?? []).map(refreshItemThumb)],
-            privateLooseItems: [...newPrivateLoose, ...(prev.privateLooseItems ?? []).map(refreshItemThumb)],
+            looseItems: [
+              ...newLoose,
+              ...(prev.looseItems ?? []).filter((it) => !isGhostSlideDuplicate(it)).map(refreshItemThumb),
+            ],
+            privateLooseItems: [
+              ...newPrivateLoose,
+              ...(prev.privateLooseItems ?? []).filter((it) => !isGhostSlideDuplicate(it)).map(refreshItemThumb),
+            ],
           };
         });
-        if (recoveredEntries.length > 0) {
-          showToast(`ซิงค์ไฟล์ใหม่จาก Google Drive อัตโนมัติ ${recoveredEntries.length} ไฟล์`);
+        if (actuallyRecoveredCount > 0) {
+          showToast(`ซิงค์ไฟล์ใหม่จาก Google Drive อัตโนมัติ ${actuallyRecoveredCount} ไฟล์`);
         }
       }
     };
