@@ -5183,6 +5183,8 @@ export default function App() {
           if (e.pointerType === 'touch') return;
           const target = e.target as HTMLElement | null;
           if (target?.closest('button, input, a, [data-board-grip="true"]')) return;
+          e.preventDefault();
+          window.getSelection()?.removeAllRanges();
           setPointerBoardDrag({
             boardId: board.id,
             startX: e.clientX,
@@ -5228,7 +5230,7 @@ export default function App() {
               }
             : undefined
         }
-        className={`group relative bg-[#111216]/90 backdrop-blur-md rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
+        className={`group relative select-none bg-[#111216]/90 backdrop-blur-md rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
           isMenuOpen ? 'z-[35]' : ''
         } ${
           isSelected

@@ -240,7 +240,18 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   };
 
   useEffect(() => {
-    onRepositioningChange?.(Boolean(repositioning?.active));
+    const isActive = Boolean(repositioning?.active);
+    onRepositioningChange?.(isActive);
+    if (!isActive) return;
+    window.getSelection()?.removeAllRanges();
+    const prevUserSelect = document.body.style.userSelect;
+    const prevWebkitUserSelect = (document.body.style as CSSStyleDeclaration & { webkitUserSelect?: string }).webkitUserSelect || '';
+    document.body.style.userSelect = 'none';
+    (document.body.style as CSSStyleDeclaration & { webkitUserSelect?: string }).webkitUserSelect = 'none';
+    return () => {
+      document.body.style.userSelect = prevUserSelect;
+      (document.body.style as CSSStyleDeclaration & { webkitUserSelect?: string }).webkitUserSelect = prevWebkitUserSelect;
+    };
   }, [repositioning?.active, onRepositioningChange]);
 
   // Smooth edge auto-scroll (works alongside native mouse wheel & touch scroll!)
@@ -625,6 +636,9 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   };
 
   const activeItemDrag = internalDrag || externalDraggingItem;
+  const draggingBoardObj = repositioning?.active
+    ? boards.find((b) => b.id === repositioning.boardId)
+    : null;
 
   if (windows.length === 0 && !showingSlots) return null;
 
@@ -634,6 +648,20 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
       className="pointer-events-none absolute inset-x-0 top-0 z-30"
       style={{ height: `${showingSlots ? fullGridHeight : Math.max(fullGridHeight, 360)}px` }}
     >
+      {/* Floating drag pill following pointer/finger */}
+      {repositioning?.active && draggingBoardObj && (
+        <div
+          style={{
+            left: `${repositioning.pointerX + 14}px`,
+            top: `${repositioning.pointerY + 14}px`,
+          }}
+          className="fixed z-[85] pointer-events-none select-none flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#16181f]/95 border border-emerald-400/50 text-zinc-100 text-xs font-semibold shadow-[0_12px_32px_rgba(0,0,0,0.55)] backdrop-blur-md"
+        >
+          <GripHorizontal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span className="max-w-[160px] truncate">{draggingBoardObj.title}</span>
+        </div>
+      )}
+
       {/* Locked 3×3 "+" Snap Overlay — STRICTLY inside "บอร์ดทั้งหมด", scrollable, hides occupied slots */}
       {showingSlots && (
         <div
