@@ -406,7 +406,12 @@ export default function App() {
     description: string;
     confirmLabel: string;
     variant?: 'danger' | 'primary';
+    icon?: 'trash' | 'download' | 'lock' | 'unlock';
     onConfirm: () => void;
+  } | null>(null);
+  const [draggingLooseItem, setDraggingLooseItem] = useState<{
+    itemId: string;
+    sourceBoardId: string;
   } | null>(null);
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
 
@@ -4873,7 +4878,10 @@ export default function App() {
     const imageItems = board.items.filter((it) => it.thumbnail).map((it) => it.thumbnail!);
     const previewCover = board.coverImage || imageItems[0];
     const isDraggingThis = draggingBoardId === board.id;
-    const isDragTarget = dragOverBoardId === board.id && draggingBoardId !== board.id;
+    const isLooseDropTarget = Boolean(
+      draggingLooseItem && dragOverBoardId === board.id && !board.isTrashed && !board.isArchived
+    );
+    const isDragTarget = (dragOverBoardId === board.id && Boolean(draggingBoardId) && draggingBoardId !== board.id) || isLooseDropTarget;
     const isSelected = boardSelectMode && selectedBoardIds.includes(board.id);
     const isMenuOpen = openMenuBoardId === board.id;
 
@@ -4890,15 +4898,31 @@ export default function App() {
           e.dataTransfer.setData('text/pinora-board', board.id);
         }}
         onDragOver={(e) => {
+          if (draggingLooseItem && !board.isTrashed && !board.isArchived) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            setDragOverBoardId(board.id);
+            return;
+          }
           if (boardSelectMode || !draggingBoardId || draggingBoardId === board.id) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
           setDragOverBoardId(board.id);
         }}
-        onDragLeave={() => {
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
           if (dragOverBoardId === board.id) setDragOverBoardId(null);
         }}
         onDrop={(e) => {
+          if (draggingLooseItem && !board.isTrashed && !board.isArchived) {
+            e.preventDefault();
+            e.stopPropagation();
+            const payload = draggingLooseItem;
+            setDraggingLooseItem(null);
+            setDragOverBoardId(null);
+            handleBulkMoveBoardItems(payload.sourceBoardId, [payload.itemId], board.id);
+            return;
+          }
           if (boardSelectMode || !draggingBoardId) return;
           e.preventDefault();
           e.stopPropagation();
@@ -4933,6 +4957,8 @@ export default function App() {
             ? 'border-white ring-2 ring-white/40 bg-white/[0.06]'
             : isDraggingThis
             ? 'opacity-45 scale-[0.98] border-white/30'
+            : isLooseDropTarget
+            ? 'border-emerald-400 ring-2 ring-emerald-400/50 scale-[1.02] shadow-[0_16px_40px_rgba(16,185,129,0.2)]'
             : isDragTarget
             ? 'border-white ring-2 ring-white/45 scale-[1.02] shadow-[0_16px_40px_rgba(255,255,255,0.12)]'
             : isMenuOpen
@@ -4940,6 +4966,13 @@ export default function App() {
             : 'border-white/10 hover:border-white/25 hover:shadow-[0_14px_34px_rgba(255,255,255,0.06)] hover:-translate-y-0.5'
         }`}
       >
+        {isLooseDropTarget && (
+          <div className="pointer-events-none absolute inset-0 z-20 rounded-[18px] sm:rounded-[22px] bg-emerald-950/60 backdrop-blur-[2px] flex items-center justify-center">
+            <span className="px-3.5 py-1.5 rounded-full bg-emerald-500 text-zinc-950 text-[12px] font-bold shadow-lg">
+              ปล่อยเพื่อย้ายเข้าบอร์ดนี้
+            </span>
+          </div>
+        )}
         <div className="flex items-start justify-between gap-1.5 sm:gap-2 mb-2 sm:mb-3">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             {boardSelectMode ? (
@@ -5049,7 +5082,21 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => toggleBoardPrivate(board.id)}
+                      onClick={() => {
+                        setOpenMenuBoardId(null);
+                        setConfirmDelete({
+                          title: board.isPrivate
+                            ? `นำบอร์ด "${board.title}" ออกจากพื้นที่ส่วนตัว?`
+                            : `ย้ายบอร์ด "${board.title}" เข้าพื้นที่ส่วนตัว?`,
+                          description: board.isPrivate
+                            ? 'บอร์ดนี้และรายการภายในจะกลับมาแสดงที่หน้าหลักตามปกติ'
+                            : 'บอร์ดนี้จะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู',
+                          confirmLabel: board.isPrivate ? 'นำออกจากส่วนตัว' : 'ย้ายเข้าส่วนตัว',
+                          variant: 'primary',
+                          icon: board.isPrivate ? 'unlock' : 'lock',
+                          onConfirm: () => toggleBoardPrivate(board.id),
+                        });
+                      }}
                       className="w-full px-3 py-1.5 text-left flex items-center gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
                     >
                       {board.isPrivate ? (
@@ -6337,7 +6384,21 @@ export default function App() {
                         <button
                           type="button"
                           disabled={selectedBoardIds.length === 0}
-                          onClick={() => handleBulkToggleBoardsPrivate(nav !== 'private')}
+                          onClick={() => {
+                            const movingIn = nav !== 'private';
+                            setConfirmDelete({
+                              title: movingIn
+                                ? `ย้าย ${selectedBoardIds.length} บอร์ดเข้าพื้นที่ส่วนตัว?`
+                                : `นำ ${selectedBoardIds.length} บอร์ดออกจากพื้นที่ส่วนตัว?`,
+                              description: movingIn
+                                ? 'บอร์ดที่เลือกจะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู'
+                                : 'บอร์ดที่เลือกจะกลับมาแสดงที่หน้าหลักตามปกติ',
+                              confirmLabel: movingIn ? 'ย้ายเข้าส่วนตัว' : 'นำออกจากส่วนตัว',
+                              variant: 'primary',
+                              icon: movingIn ? 'lock' : 'unlock',
+                              onConfirm: () => handleBulkToggleBoardsPrivate(movingIn),
+                            });
+                          }}
                           className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                         >
                           {nav === 'private' ? (
@@ -6598,14 +6659,28 @@ export default function App() {
                       <button
                         type="button"
                         disabled={selectedLooseItemIds.length === 0}
-                        onClick={() =>
-                          handleBulkMoveBoardItems(
-                            isPrivateLooseView ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID,
-                            selectedLooseItemIds,
-                            isPrivateLooseView ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID,
-                            { restoreOriginBoard: isPrivateLooseView }
-                          )
-                        }
+                        onClick={() => {
+                          const count = selectedLooseItemIds.length;
+                          const ids = [...selectedLooseItemIds];
+                          setConfirmDelete({
+                            title: isPrivateLooseView
+                              ? `นำ ${count} รายการออกจากพื้นที่ส่วนตัว?`
+                              : `ย้าย ${count} รายการเข้าพื้นที่ส่วนตัว?`,
+                            description: isPrivateLooseView
+                              ? 'รายการที่เลือกจะถูกย้ายกลับไปแสดงในพื้นที่ปกติ'
+                              : 'รายการที่เลือกจะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู',
+                            confirmLabel: isPrivateLooseView ? 'นำออกจากส่วนตัว' : 'ย้ายเข้าส่วนตัว',
+                            variant: 'primary',
+                            icon: isPrivateLooseView ? 'unlock' : 'lock',
+                            onConfirm: () =>
+                              handleBulkMoveBoardItems(
+                                isPrivateLooseView ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID,
+                                ids,
+                                isPrivateLooseView ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID,
+                                { restoreOriginBoard: isPrivateLooseView }
+                              ),
+                          });
+                        }}
                         className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                       >
                         {isPrivateLooseView ? (
@@ -6696,11 +6771,23 @@ export default function App() {
                         (item.url && item.type !== 'link') ||
                         item.thumbnail
                     );
+                    const isDraggingThisLoose = draggingLooseItem?.itemId === item.id;
                     return (
                       <div
                         key={item.id}
                         data-select-zone="loose"
                         data-select-id={item.id}
+                        draggable={!looseSelectMode}
+                        onDragStart={(e) => {
+                          if (looseSelectMode) return;
+                          setDraggingLooseItem({ itemId: item.id, sourceBoardId: currentLooseBoardId });
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/pinora-loose-item', item.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggingLooseItem(null);
+                          setDragOverBoardId(null);
+                        }}
                         onClick={(e) => {
                           if (Date.now() - marqueeJustFinishedRef.current < 150) return;
                           handleLooseCardMultiSelect(
@@ -6709,11 +6796,13 @@ export default function App() {
                             e
                           );
                         }}
-                        className={`relative bg-[#111216]/90 rounded-2xl p-3.5 border shadow-sm flex flex-col justify-between gap-3 transition-colors ${
-                          looseSelectMode ? 'cursor-pointer' : ''
+                        className={`relative bg-[#111216]/90 rounded-2xl p-3.5 border shadow-sm flex flex-col justify-between gap-3 transition-all ${
+                          looseSelectMode ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
                         } ${
                           isSelected
                             ? 'border-white ring-2 ring-white/40 bg-white/[0.06]'
+                            : isDraggingThisLoose
+                            ? 'opacity-45 scale-[0.98] border-emerald-400/50'
                             : 'border-white/10 hover:border-white/20'
                         }`}
                       >
@@ -7296,14 +7385,29 @@ export default function App() {
                           <button
                             type="button"
                             disabled={selectedObjects.length === 0}
-                            onClick={() =>
-                              handleBulkMoveBoardItems(
-                                selectedBoard.id,
-                                selectedItemIds,
-                                selectedBoard.isPrivate ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID,
-                                { restoreOriginBoard: Boolean(selectedBoard.isPrivate) }
-                              )
-                            }
+                            onClick={() => {
+                              const count = selectedItemIds.length;
+                              const ids = [...selectedItemIds];
+                              const fromPrivate = Boolean(selectedBoard.isPrivate);
+                              setConfirmDelete({
+                                title: fromPrivate
+                                  ? `นำ ${count} รายการออกจากพื้นที่ส่วนตัว?`
+                                  : `ย้าย ${count} รายการเข้าพื้นที่ส่วนตัว?`,
+                                description: fromPrivate
+                                  ? 'รายการที่เลือกจะถูกย้ายกลับไปแสดงในพื้นที่ปกติ'
+                                  : 'รายการที่เลือกจะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู',
+                                confirmLabel: fromPrivate ? 'นำออกจากส่วนตัว' : 'ย้ายเข้าส่วนตัว',
+                                variant: 'primary',
+                                icon: fromPrivate ? 'unlock' : 'lock',
+                                onConfirm: () =>
+                                  handleBulkMoveBoardItems(
+                                    selectedBoard.id,
+                                    ids,
+                                    fromPrivate ? LOOSE_BOARD_ID : PRIVATE_LOOSE_BOARD_ID,
+                                    { restoreOriginBoard: fromPrivate }
+                                  ),
+                              });
+                            }}
                             className="px-2.5 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-40"
                           >
                             {selectedBoard.isPrivate ? (
@@ -9498,7 +9602,11 @@ export default function App() {
                     : 'bg-rose-500/15 border-rose-500/25 text-rose-400'
                 }`}
               >
-                {confirmDelete.variant === 'primary' ? (
+                {confirmDelete.icon === 'lock' ? (
+                  <Lock className="w-5 h-5" />
+                ) : confirmDelete.icon === 'unlock' ? (
+                  <Unlock className="w-5 h-5" />
+                ) : confirmDelete.variant === 'primary' ? (
                   <Download className="w-5 h-5" />
                 ) : (
                   <Trash2 className="w-5 h-5" />
