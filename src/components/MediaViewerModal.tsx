@@ -98,6 +98,7 @@ export function MediaViewerModal({
   const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const wheelTimerRef = useRef<number | null>(null);
+  const autoExtractedIdsRef = useRef<Set<string>>(new Set());
 
   const toggleAmbient = () => {
     setAmbientEnabled((prev) => {
@@ -212,6 +213,48 @@ export function MediaViewerModal({
     if (!item.driveFileId && !item.localMediaId && !item.storagePath && item.url && /^https?:\/\//i.test(item.url)) {
       setMediaUrl(item.url);
       setLoading(false);
+      // Auto-extract media once for older saved links that don't have mediaItems yet
+      const hasYt = Boolean(extractYouTubeId(item.url));
+      const hasSavedMedia = Boolean(item.mediaItems && item.mediaItems.length > 0);
+      if (!hasYt && !hasSavedMedia && !autoExtractedIdsRef.current.has(item.id)) {
+        autoExtractedIdsRef.current.add(item.id);
+        let cancelledAuto = false;
+        setExtractingLive(true);
+        fetchLinkPreview(item.url, { forceRefresh: false })
+          .then((res) => {
+            if (cancelledAuto) return;
+            if (res.mediaItems && res.mediaItems.length > 0) {
+              setLiveMediaItems(res.mediaItems);
+              setSlideIndex(0);
+              if (onUpdateItem) {
+                onUpdateItem({
+                  ...item,
+                  title: item.title || res.title || item.title,
+                  subtitle: item.subtitle || res.description,
+                  thumbnail: item.thumbnail || res.image,
+                  mediaItems: res.mediaItems,
+                  mediaReferer: res.finalUrl || item.url,
+                  type:
+                    res.mediaType === 'video'
+                      ? 'video'
+                      : item.type === 'video'
+                      ? 'link'
+                      : item.type,
+                });
+              }
+              if (res.warning) setExtractNotice(res.warning);
+            }
+          })
+          .catch(() => {
+            // Keep rich link card fallback silently
+          })
+          .finally(() => {
+            if (!cancelledAuto) setExtractingLive(false);
+          });
+        return () => {
+          cancelledAuto = true;
+        };
+      }
       return;
     }
 
