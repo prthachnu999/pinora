@@ -7,6 +7,7 @@ import { supabase } from '../lib/supabase';
 const TOKEN_STORAGE_KEY = 'pinora_gdrive_token_v1';
 const FOLDER_STORAGE_KEY = 'pinora_gdrive_folder_v1';
 const PINORA_FOLDER_NAME = 'Pinora Media';
+export const PRIVATE_VAULT_FOLDER_NAME = '.vault';
 export const LOOSE_DRIVE_FOLDER_NAME = 'หน้าหลัก (นอกบอร์ด)';
 const subfolderCache = new Map<string, string>();
 
@@ -190,14 +191,22 @@ function sanitizeDriveFolderName(name: string): string {
   return name.replace(/[\\/]/g, '-').trim() || LOOSE_DRIVE_FOLDER_NAME;
 }
 
+export async function getOrCreatePinoraVaultFolder(
+  accessToken: string,
+  userId: string
+): Promise<string> {
+  return getOrCreatePinoraSubfolder(accessToken, userId, PRIVATE_VAULT_FOLDER_NAME, undefined, false);
+}
+
 export async function getOrCreatePinoraSubfolder(
   accessToken: string,
   userId: string,
   subfolderName: string,
-  existingFolderId?: string
+  existingFolderId?: string,
+  isPrivate = false
 ): Promise<string> {
   const cleanName = sanitizeDriveFolderName(subfolderName);
-  const cacheKey = `${userId}:${cleanName}`;
+  const cacheKey = `${userId}:${isPrivate ? 'vault' : 'root'}:${cleanName}`;
 
   if (existingFolderId) {
     subfolderCache.set(cacheKey, existingFolderId);
@@ -207,10 +216,12 @@ export async function getOrCreatePinoraSubfolder(
   const cached = subfolderCache.get(cacheKey);
   if (cached) return cached;
 
-  const rootId = await getOrCreatePinoraFolder(accessToken, userId);
+  const parentId = isPrivate
+    ? await getOrCreatePinoraVaultFolder(accessToken, userId)
+    : await getOrCreatePinoraFolder(accessToken, userId);
   const escapedName = cleanName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
   const q = encodeURIComponent(
-    `name = '${escapedName}' and '${rootId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+    `name = '${escapedName}' and '${parentId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
   );
   const searchRes = await fetch(
     `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1`,
@@ -240,7 +251,7 @@ export async function getOrCreatePinoraSubfolder(
     body: JSON.stringify({
       name: cleanName,
       mimeType: 'application/vnd.google-apps.folder',
-      parents: [rootId],
+      parents: [parentId],
     }),
   });
 
@@ -249,7 +260,7 @@ export async function getOrCreatePinoraSubfolder(
       clearDriveToken();
       throw new Error('DRIVE_AUTH_EXPIRED');
     }
-    return rootId;
+    return parentId;
   }
 
   const created = (await createRes.json()) as { id: string };
@@ -257,12 +268,55 @@ export async function getOrCreatePinoraSubfolder(
   return created.id;
 }
 
+export async function moveDriveFolderScope(
+  folderId: string,
+  accessToken: string,
+  userId: string,
+  isPrivate: boolean
+): Promise<boolean> {
+  if (!folderId) return false;
+  try {
+    const targetParentId = isPrivate
+      ? await getOrCreatePinoraVaultFolder(accessToken, userId)
+      : await getOrCreatePinoraFolder(accessToken, userId);
+    if (folderId === targetParentId) return true;
+    const metaRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?fields=parents`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!metaRes.ok) return false;
+    const meta = (await metaRes.json()) as { parents?: string[] };
+    const prevParents = (meta.parents || []).filter((p) => p !== targetParentId);
+    if (meta.parents?.includes(targetParentId) && prevParents.length === 0) {
+      return true;
+    }
+    const params = new URLSearchParams({ addParents: targetParentId });
+    if (prevParents.length > 0) {
+      params.set('removeParents', prevParents.join(','));
+    }
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}?${params.toString()}`,
+      {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (res.ok) {
+      subfolderCache.clear();
+    }
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function moveDriveFileToSubfolder(
   fileId: string,
   accessToken: string,
   userId: string,
   targetSubfolderName?: string,
-  existingTargetFolderId?: string
+  existingTargetFolderId?: string,
+  isPrivate = false
 ): Promise<string | null> {
   try {
     const targetFolderId = targetSubfolderName
@@ -270,8 +324,11 @@ export async function moveDriveFileToSubfolder(
           accessToken,
           userId,
           targetSubfolderName,
-          existingTargetFolderId
+          existingTargetFolderId,
+          isPrivate
         )
+      : isPrivate
+      ? await getOrCreatePinoraVaultFolder(accessToken, userId)
       : await getOrCreatePinoraFolder(accessToken, userId);
     const metaRes = await fetch(
       `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=parents`,
@@ -365,10 +422,13 @@ export async function uploadFileToGoogleDrive(
   userId: string,
   onProgress?: (pct: number, loadedMB: number, totalMB: number) => void,
   subfolderName?: string,
-  existingFolderId?: string
+  existingFolderId?: string,
+  isPrivate = false
 ): Promise<{ fileId: string; folderId: string }> {
   const folderId = subfolderName
-    ? await getOrCreatePinoraSubfolder(accessToken, userId, subfolderName, existingFolderId)
+    ? await getOrCreatePinoraSubfolder(accessToken, userId, subfolderName, existingFolderId, isPrivate)
+    : isPrivate
+    ? await getOrCreatePinoraVaultFolder(accessToken, userId)
     : await getOrCreatePinoraFolder(accessToken, userId);
 
   // Step 1: Initiate resumable upload session
@@ -557,28 +617,35 @@ export interface DriveFileSummary {
   videoDurationMillis?: number;
   parentFolderId?: string;
   parentFolderName?: string;
+  isPrivate?: boolean;
 }
 
 /**
  * Lists all non-trashed files created by Pinora in Google Drive (drive.file scope),
- * along with their board subfolder name inside "Pinora Media" if organized.
+ * along with their board subfolder name inside "Pinora Media" (or "Pinora Media/.vault") if organized.
  */
 export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFileSummary[]> {
-  const folderNameById = new Map<string, string>();
+  const folderInfoById = new Map<string, { name: string; parents: string[] }>();
+  let vaultFolderId: string | undefined;
   try {
     const fq = encodeURIComponent(
       "trashed = false and mimeType = 'application/vnd.google-apps.folder'"
     );
     const folderRes = await fetch(
-      `https://www.googleapis.com/drive/v3/files?q=${fq}&fields=files(id,name)&pageSize=200`,
+      `https://www.googleapis.com/drive/v3/files?q=${fq}&fields=files(id,name,parents)&pageSize=200`,
       { headers: { Authorization: `Bearer ${accessToken}` } }
     );
     if (folderRes.ok) {
-      const fData = (await folderRes.json()) as { files?: { id: string; name?: string }[] };
+      const fData = (await folderRes.json()) as {
+        files?: { id: string; name?: string; parents?: string[] }[];
+      };
       for (const folder of fData.files || []) {
-        if (folder.id && folder.name && folder.name !== PINORA_FOLDER_NAME) {
-          folderNameById.set(folder.id, folder.name);
+        if (!folder.id || !folder.name || folder.name === PINORA_FOLDER_NAME) continue;
+        if (folder.name === PRIVATE_VAULT_FOLDER_NAME) {
+          vaultFolderId = folder.id;
+          continue;
         }
+        folderInfoById.set(folder.id, { name: folder.name, parents: folder.parents || [] });
       }
     }
   } catch {
@@ -628,7 +695,15 @@ export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFi
 
     for (const f of data.files || []) {
       if (!f.id) continue;
-      const matchedParentId = (f.parents || []).find((pid) => folderNameById.has(pid));
+      const parents = f.parents || [];
+      const isDirectVaultChild = Boolean(vaultFolderId && parents.includes(vaultFolderId));
+      const matchedParentId = isDirectVaultChild
+        ? undefined
+        : parents.find((pid) => folderInfoById.has(pid));
+      const parentFolderInfo = matchedParentId ? folderInfoById.get(matchedParentId) : undefined;
+      const isInsideVaultBoard = Boolean(
+        vaultFolderId && parentFolderInfo?.parents.includes(vaultFolderId)
+      );
       results.push({
         id: f.id,
         name: f.name || 'ไฟล์จาก Google Drive',
@@ -640,7 +715,8 @@ export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFi
           ? Number(f.videoMediaMetadata.durationMillis)
           : undefined,
         parentFolderId: matchedParentId,
-        parentFolderName: matchedParentId ? folderNameById.get(matchedParentId) : undefined,
+        parentFolderName: parentFolderInfo?.name,
+        isPrivate: isDirectVaultChild || isInsideVaultBoard,
       });
     }
 

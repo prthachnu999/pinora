@@ -87,6 +87,7 @@ import {
   listPinoraDriveFiles,
   LOOSE_DRIVE_FOLDER_NAME,
   moveDriveFileToSubfolder,
+  moveDriveFolderScope,
   refreshDriveTokenFromServer,
   renameDriveFolder,
   saveDriveRefreshToken,
@@ -1403,16 +1404,19 @@ export default function App() {
       for (const board of activeBoards) {
         if (cancelled) return;
         try {
+          const isPrivateBoard = Boolean(board.isPrivate);
           const folderId = await getOrCreatePinoraSubfolder(
             token,
             uidForDrive,
             board.title,
-            board.driveFolderId
+            board.driveFolderId,
+            isPrivateBoard
           );
           if (folderId) {
             if (board.driveFolderId !== folderId) {
               boardFolderUpdates.set(board.id, folderId);
             }
+            await moveDriveFolderScope(folderId, token, uidForDrive, isPrivateBoard);
             if (board.color) {
               await setDriveFolderColor(folderId, board.color, token);
             }
@@ -1423,7 +1427,8 @@ export default function App() {
                 token,
                 uidForDrive,
                 board.title,
-                folderId
+                folderId,
+                isPrivateBoard
               );
             }
           }
@@ -1439,10 +1444,14 @@ export default function App() {
         }
       }
 
-      // Step 2: Keep Home (loose) items directly in "Pinora Media" root (mirroring Pinora Home)
+      // Step 2: Keep Home (loose) items in "Pinora Media" root and Private (loose) items in "Pinora Media/.vault"
       for (const item of snapshot.looseItems ?? []) {
         if (!item.driveFileId || cancelled) continue;
-        await moveDriveFileToSubfolder(item.driveFileId, token, uidForDrive, undefined);
+        await moveDriveFileToSubfolder(item.driveFileId, token, uidForDrive, undefined, undefined, false);
+      }
+      for (const item of snapshot.privateLooseItems ?? []) {
+        if (!item.driveFileId || cancelled) continue;
+        await moveDriveFileToSubfolder(item.driveFileId, token, uidForDrive, undefined, undefined, true);
       }
 
       // Step 3: Auto-discover any untracked files in "Pinora Media" & subfolders
@@ -1485,7 +1494,7 @@ export default function App() {
         return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
       };
 
-      type RecoveredEntry = { item: SavedItem; folderId?: string; folderName?: string };
+      type RecoveredEntry = { item: SavedItem; folderId?: string; folderName?: string; isPrivate?: boolean };
       const recoveredEntries: RecoveredEntry[] = [];
       for (const f of driveFiles) {
         if (existingDriveIds.has(f.id)) continue;
@@ -1514,6 +1523,7 @@ export default function App() {
           },
           folderId: isBoardFolder ? f.parentFolderId : undefined,
           folderName: isBoardFolder ? f.parentFolderName : undefined,
+          isPrivate: Boolean(f.isPrivate),
         });
       }
 
@@ -1528,6 +1538,7 @@ export default function App() {
             };
           });
           const newLoose: SavedItem[] = [];
+          const newPrivateLoose: SavedItem[] = [];
 
           for (const entry of recoveredEntries) {
             if (entry.folderName) {
@@ -1535,6 +1546,7 @@ export default function App() {
               const targetBoard = nextBoards.find(
                 (b) =>
                   !b.isTrashed &&
+                  Boolean(b.isPrivate) === Boolean(entry.isPrivate) &&
                   ((entry.folderId && b.driveFolderId === entry.folderId) ||
                     b.title.trim().toLowerCase() === normalizedName)
               );
@@ -1556,10 +1568,13 @@ export default function App() {
                   updatedAt: 'อัปเดตเมื่อสักครู่',
                   coverImage: entry.item.thumbnail,
                   driveFolderId: entry.folderId,
+                  isPrivate: entry.isPrivate || undefined,
                   items: [entry.item],
                   checklist: [],
                 });
               }
+            } else if (entry.isPrivate) {
+              newPrivateLoose.push(entry.item);
             } else {
               newLoose.push(entry.item);
             }
@@ -1569,6 +1584,7 @@ export default function App() {
             ...prev,
             boards: nextBoards,
             looseItems: [...newLoose, ...(prev.looseItems ?? [])],
+            privateLooseItems: [...newPrivateLoose, ...(prev.privateLooseItems ?? [])],
           };
         });
         if (recoveredEntries.length > 0) {
@@ -1624,8 +1640,11 @@ export default function App() {
       });
 
       const targetBoard =
-        boardId === LOOSE_BOARD_ID ? undefined : state.boards.find((b) => b.id === boardId);
+        boardId === LOOSE_BOARD_ID || boardId === PRIVATE_LOOSE_BOARD_ID
+          ? undefined
+          : state.boards.find((b) => b.id === boardId);
       const targetFolderName = targetBoard ? targetBoard.title : undefined;
+      const targetIsPrivate = boardId === PRIVATE_LOOSE_BOARD_ID || Boolean(targetBoard?.isPrivate);
       const existingFolderId =
         (targetBoard && boardFolderMap.get(targetBoard.id)) || targetBoard?.driveFolderId;
 
@@ -1645,7 +1664,8 @@ export default function App() {
             });
           },
           targetFolderName,
-          existingFolderId
+          existingFolderId,
+          targetIsPrivate
         );
         updatedMap.set(item.id, fileId);
         if (targetBoard && folderId) {
@@ -2131,6 +2151,7 @@ export default function App() {
       return;
     }
     const idSet = new Set(selectedBoardIds);
+    const boardsToSync = state.boards.filter((b) => idSet.has(b.id));
     const count = selectedBoardIds.length;
     updateState((prev) => ({
       ...prev,
@@ -2140,6 +2161,18 @@ export default function App() {
           : b
       ),
     }));
+    if (authUser?.id && boardsToSync.length > 0) {
+      const uidForDrive = authUser.id;
+      void (async () => {
+        const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+        if (!token) return;
+        for (const b of boardsToSync) {
+          if (b.driveFolderId) {
+            await moveDriveFolderScope(b.driveFolderId, token, uidForDrive, makePrivate);
+          }
+        }
+      })();
+    }
     setBoardSelectMode(false);
     setSelectedBoardIds([]);
     showToast(
@@ -2246,6 +2279,7 @@ export default function App() {
           ? undefined
           : state.boards.find((b) => b.id === targetBoardId);
       const targetFolderName = destBoard ? destBoard.title : undefined;
+      const targetIsPrivate = targetBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(destBoard?.isPrivate);
       const driveItems = itemsToMove.filter((it) => it.driveFileId);
       if (driveItems.length > 0) {
         void (async () => {
@@ -2258,7 +2292,8 @@ export default function App() {
               token,
               uidForDrive,
               targetFolderName,
-              resolvedId
+              resolvedId,
+              targetIsPrivate
             );
             if (movedId && !resolvedId) resolvedId = movedId;
           }
@@ -2429,7 +2464,7 @@ export default function App() {
 
     if (authUser?.id) {
       const uidForDrive = authUser.id;
-      const driveGroups: Array<{ destBoard?: Board; items: SavedItem[] }> = [];
+      const driveGroups: Array<{ destBoard?: Board; isPrivate: boolean; items: SavedItem[] }> = [];
       for (const [destId, movedGroup] of destMap.entries()) {
         const driveItems = movedGroup.filter((it) => it.driveFileId);
         if (driveItems.length === 0) continue;
@@ -2437,7 +2472,8 @@ export default function App() {
           destId === LOOSE_BOARD_ID || destId === PRIVATE_LOOSE_BOARD_ID
             ? undefined
             : state.boards.find((b) => b.id === destId);
-        driveGroups.push({ destBoard, items: driveItems });
+        const isPrivate = destId === PRIVATE_LOOSE_BOARD_ID || Boolean(destBoard?.isPrivate);
+        driveGroups.push({ destBoard, isPrivate, items: driveItems });
       }
       if (driveGroups.length > 0) {
         void (async () => {
@@ -2453,7 +2489,8 @@ export default function App() {
                 token,
                 uidForDrive,
                 targetFolderName,
-                resolvedId
+                resolvedId,
+                group.isPrivate
               );
               if (movedId && !resolvedId) resolvedId = movedId;
             }
@@ -2626,12 +2663,21 @@ export default function App() {
           b.id === boardId ? { ...b, isPrivate: nextPrivate || undefined, isArchived: nextPrivate ? false : b.isArchived } : b
         ),
       }));
+      if (authUser?.id && target.driveFolderId) {
+        const uidForDrive = authUser.id;
+        const folderIdToMove = target.driveFolderId;
+        void (async () => {
+          const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
+          if (!token) return;
+          await moveDriveFolderScope(folderIdToMove, token, uidForDrive, nextPrivate);
+        })();
+      }
       if (nextPrivate && selectedBoardId === boardId && !privateUnlocked) {
         setSelectedBoardId(null);
       }
       showToast(nextPrivate ? `ย้าย "${target.title}" เข้าพื้นที่ส่วนตัวแล้ว` : `นำ "${target.title}" ออกจากพื้นที่ส่วนตัวแล้ว`);
     },
-    [state.boards, state.privatePasscodeHash, privateAutoLockMinutes, selectedBoardId, privateUnlocked, updateState, showToast]
+    [state.boards, state.privatePasscodeHash, privateAutoLockMinutes, selectedBoardId, privateUnlocked, authUser?.id, updateState, showToast]
   );
 
   const handlePrivateSetupSubmit = async (e: React.FormEvent) => {
@@ -2651,13 +2697,22 @@ export default function App() {
       ...pendingPrivateBoardIds,
     ]);
     const pendingItems = pendingPrivateItemMove;
-    const pendingDriveIdsToRoot: string[] = [];
-    if (pendingItems && pendingItems.itemIds.length > 0 && pendingItems.sourceBoardId !== LOOSE_BOARD_ID) {
+    const pendingBoardFoldersToVault = state.boards
+      .filter((b) => idsToMove.has(b.id) && b.driveFolderId)
+      .map((b) => b.driveFolderId!);
+    const pendingDriveIdsToVault: string[] = [];
+    if (pendingItems && pendingItems.itemIds.length > 0) {
       const itemSet = new Set(pendingItems.itemIds);
-      const srcBoard = state.boards.find((b) => b.id === pendingItems.sourceBoardId);
-      if (srcBoard) {
-        for (const it of srcBoard.items) {
-          if (itemSet.has(it.id) && it.driveFileId) pendingDriveIdsToRoot.push(it.driveFileId);
+      if (pendingItems.sourceBoardId === LOOSE_BOARD_ID) {
+        for (const it of looseItems) {
+          if (itemSet.has(it.id) && it.driveFileId) pendingDriveIdsToVault.push(it.driveFileId);
+        }
+      } else {
+        const srcBoard = state.boards.find((b) => b.id === pendingItems.sourceBoardId);
+        if (srcBoard) {
+          for (const it of srcBoard.items) {
+            if (itemSet.has(it.id) && it.driveFileId) pendingDriveIdsToVault.push(it.driveFileId);
+          }
         }
       }
     }
@@ -2704,13 +2759,16 @@ export default function App() {
         privateLooseItems: nextPrivateLoose,
       };
     });
-    if (authUser?.id && pendingDriveIdsToRoot.length > 0) {
+    if (authUser?.id && (pendingBoardFoldersToVault.length > 0 || pendingDriveIdsToVault.length > 0)) {
       const uidForDrive = authUser.id;
       void (async () => {
         const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
         if (!token) return;
-        for (const fid of pendingDriveIdsToRoot) {
-          await moveDriveFileToSubfolder(fid, token, uidForDrive, undefined);
+        for (const folderId of pendingBoardFoldersToVault) {
+          await moveDriveFolderScope(folderId, token, uidForDrive, true);
+        }
+        for (const fid of pendingDriveIdsToVault) {
+          await moveDriveFileToSubfolder(fid, token, uidForDrive, undefined, undefined, true);
         }
       })();
     }
@@ -2888,7 +2946,7 @@ export default function App() {
         try {
           const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
           if (!token) return;
-          const folderId = await getOrCreatePinoraSubfolder(token, uidForDrive, title);
+          const folderId = await getOrCreatePinoraSubfolder(token, uidForDrive, title, undefined, isPrivateBoard);
           if (folderId) {
             if (createdBoardColor) {
               await setDriveFolderColor(folderId, createdBoardColor, token);
@@ -3036,6 +3094,7 @@ export default function App() {
           ? undefined
           : state.boards.find((b) => b.id === toBoardId);
       const targetFolderName = destBoard ? destBoard.title : undefined;
+      const targetIsPrivate = toBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(destBoard?.isPrivate);
       const driveFileIdToMove = item.driveFileId;
       void (async () => {
         const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
@@ -3045,7 +3104,8 @@ export default function App() {
           token,
           uidForDrive,
           targetFolderName,
-          destBoard?.driveFolderId
+          destBoard?.driveFolderId,
+          targetIsPrivate
         );
         if (movedFolderId && destBoard && !destBoard.driveFolderId) {
           updateState((prev) => ({
@@ -3089,7 +3149,7 @@ export default function App() {
         if (!token) return;
         const folderId =
           targetBoard.driveFolderId ||
-          (await getOrCreatePinoraSubfolder(token, uidForDrive, targetBoard.title));
+          (await getOrCreatePinoraSubfolder(token, uidForDrive, targetBoard.title, undefined, Boolean(targetBoard.isPrivate)));
         if (folderId) {
           if (!targetBoard.driveFolderId) {
             updateState((prev) => ({
@@ -3148,7 +3208,7 @@ export default function App() {
         if (!token) return;
         let folderId = existingFolderId;
         if (!folderId) {
-          folderId = await getOrCreatePinoraSubfolder(token, uidForDrive, cleanTitle);
+          folderId = await getOrCreatePinoraSubfolder(token, uidForDrive, cleanTitle, undefined, Boolean(editingBoard.isPrivate));
           if (folderId) {
             updateState((prev) => ({
               ...prev,
@@ -3315,6 +3375,10 @@ export default function App() {
           : saveTargetBoardId === '__new__' && inlineNewBoardName.trim()
           ? inlineNewBoardName.trim()
           : 'กล่องเก็บด่วน';
+      const targetDriveIsPrivate =
+        saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID ||
+        Boolean(existingTargetBoard?.isPrivate) ||
+        (saveTargetBoardId === '__new__' && nav === 'private' && privateUnlocked);
       let resolvedDriveFolderId: string | undefined = existingTargetBoard?.driveFolderId;
 
       for (let i = 0; i < total; i++) {
@@ -3345,7 +3409,7 @@ export default function App() {
               label: `อัปโหลดขึ้น Google Drive (${i + 1}/${total}): ${loadedMB}/${totalMB} MB`,
             });
           },
-          { folderName: targetDriveFolderName, folderId: resolvedDriveFolderId }
+          { folderName: targetDriveFolderName, folderId: resolvedDriveFolderId, isPrivate: targetDriveIsPrivate }
         );
         if (res.driveFolderId) {
           resolvedDriveFolderId = res.driveFolderId;

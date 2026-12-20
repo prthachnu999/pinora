@@ -256,7 +256,7 @@ export async function uploadMediaFile(
   itemId: string,
   userId?: string | null,
   onProgress?: (pct: number, loadedMB: number, totalMB: number) => void,
-  driveFolder?: { folderName?: string; folderId?: string }
+  driveFolder?: { folderName?: string; folderId?: string; isPrivate?: boolean }
 ): Promise<{
   driveFileId?: string;
   driveFolderId?: string;
@@ -290,7 +290,8 @@ export async function uploadMediaFile(
         userId,
         onProgress,
         driveFolder?.folderName,
-        driveFolder?.folderId
+        driveFolder?.folderId,
+        driveFolder?.isPrivate
       );
       return {
         driveFileId: fileId,
