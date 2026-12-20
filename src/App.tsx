@@ -64,7 +64,9 @@ import { supabase, isCloudConfigured } from './lib/supabase';
 import {
   hasLocalState,
   hasPinoraContent,
+  isAccountStorageKey,
   loadLocalState,
+  preserveVaultMetadata,
   saveLocalState,
   pullCloudState,
   pushCloudState,
@@ -1031,7 +1033,9 @@ export default function App() {
             remote.updatedAt >= accountLocal.updatedAt ||
             (remoteHasData && !localHasData && accountLocal.updatedAt === 0))
       );
-      const nextState = shouldUseRemote && remote ? remote : accountLocal;
+      const rawWinner = shouldUseRemote && remote ? remote : accountLocal;
+      const fallbackSource = shouldUseRemote && remote ? accountLocal : remote;
+      const nextState = preserveVaultMetadata(rawWinner, fallbackSource);
 
       hydratedAccountRef.current = authUser.id;
       setState(nextState);
@@ -1071,13 +1075,16 @@ export default function App() {
       const remote = await pullCloudState(authUser.id);
       if (!remote) return;
       const current = stateRef.current;
+      const remoteHasNewVaultKey = Boolean(remote.privateVaultCrypto && !current.privateVaultCrypto);
       if (
         remote.updatedAt > current.updatedAt ||
+        remoteHasNewVaultKey ||
         (hasPinoraContent(remote) && !hasPinoraContent(current) && current.updatedAt === 0)
       ) {
+        const mergedRemote = preserveVaultMetadata(remote, current);
         isHydratingCloud.current = true;
-        setState(remote);
-        saveLocalState(remote, authUser.id);
+        setState(mergedRemote);
+        saveLocalState(mergedRemote, authUser.id);
         setSyncStatus('synced');
         window.setTimeout(() => {
           isHydratingCloud.current = false;
@@ -1086,11 +1093,27 @@ export default function App() {
     };
     const onVisibility = () => { void syncOnFocus(); };
     const onFocus = () => { void syncOnFocus(); };
+    const onStorage = (ev: StorageEvent) => {
+      if (!isAccountStorageKey(ev.key, authUser.id)) return;
+      const latestLocal = loadLocalState(authUser.id);
+      const current = stateRef.current;
+      const adoptedNewVaultKey = Boolean(latestLocal.privateVaultCrypto && !current.privateVaultCrypto);
+      if (latestLocal.updatedAt > current.updatedAt || adoptedNewVaultKey) {
+        const merged = preserveVaultMetadata(latestLocal, current);
+        isHydratingCloud.current = true;
+        setState(merged);
+        window.setTimeout(() => {
+          isHydratingCloud.current = false;
+        }, 300);
+      }
+    };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('storage', onStorage);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('storage', onStorage);
     };
   }, [authUser?.id]);
 
@@ -1467,9 +1490,10 @@ export default function App() {
     const remoteHasData = Boolean(remote && hasPinoraContent(remote));
 
     if (remote && remoteHasData && (!localHasData || remote.updatedAt > state.updatedAt)) {
+      const mergedRemote = preserveVaultMetadata(remote, state);
       isHydratingCloud.current = true;
-      setState(remote);
-      saveLocalState(remote, authUser.id);
+      setState(mergedRemote);
+      saveLocalState(mergedRemote, authUser.id);
       setSyncStatus('synced');
       window.setTimeout(() => {
         isHydratingCloud.current = false;
@@ -4337,8 +4361,17 @@ export default function App() {
       return;
     }
     let upgradedCrypto = false;
-    if (state.privateVaultCrypto) {
-      const masterKey = await unlockVaultWithPasscode(pass, state.privateVaultCrypto);
+    let activeCryptoBundle = state.privateVaultCrypto;
+    // Before creating a new encryption bundle, check Supabase once so we never create a second conflicting key
+    if (!activeCryptoBundle && authUser?.id && supabase) {
+      const remoteSnap = await pullCloudState(authUser.id);
+      if (remoteSnap?.privateVaultCrypto) {
+        activeCryptoBundle = remoteSnap.privateVaultCrypto;
+        updateState((prev) => preserveVaultMetadata(prev, remoteSnap));
+      }
+    }
+    if (activeCryptoBundle) {
+      const masterKey = await unlockVaultWithPasscode(pass, activeCryptoBundle);
       if (!masterKey) {
         setPrivatePassError('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่');
         return;

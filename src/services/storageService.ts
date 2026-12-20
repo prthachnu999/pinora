@@ -68,6 +68,25 @@ function normalizePinoraState(raw: Partial<PinoraState>): PinoraState {
   };
 }
 
+export function preserveVaultMetadata(
+  target: PinoraState,
+  fallback?: PinoraState | null
+): PinoraState {
+  if (!fallback) return target;
+  const needCrypto = !target.privateVaultCrypto && Boolean(fallback.privateVaultCrypto);
+  const needPass = !target.privatePasscodeHash && Boolean(fallback.privatePasscodeHash);
+  if (!needCrypto && !needPass) return target;
+  return {
+    ...target,
+    privatePasscodeHash: target.privatePasscodeHash ?? fallback.privatePasscodeHash,
+    privateVaultCrypto: target.privateVaultCrypto ?? fallback.privateVaultCrypto,
+  };
+}
+
+export function isAccountStorageKey(key: string | null, accountId?: string | null): boolean {
+  return Boolean(key && key === getStorageKey(accountId));
+}
+
 export function loadLocalState(accountId?: string | null): PinoraState {
   try {
     const raw = window.localStorage.getItem(getStorageKey(accountId));
@@ -82,7 +101,12 @@ export function loadLocalState(accountId?: string | null): PinoraState {
 
 export function saveLocalState(state: PinoraState, accountId?: string | null): void {
   try {
-    window.localStorage.setItem(getStorageKey(accountId), JSON.stringify(state));
+    let safeState = state;
+    if (!safeState.privateVaultCrypto) {
+      const existing = loadLocalState(accountId);
+      safeState = preserveVaultMetadata(safeState, existing);
+    }
+    window.localStorage.setItem(getStorageKey(accountId), JSON.stringify(safeState));
   } catch {
     // Ignore storage quota errors gracefully
   }
@@ -105,10 +129,18 @@ export async function pullCloudState(userId: string): Promise<PinoraState | null
 
 export async function pushCloudState(userId: string, state: PinoraState): Promise<boolean> {
   if (!supabase) return false;
+  let safeState = state;
+  // Never let a stale tab/device without privateVaultCrypto overwrite an existing encryption bundle in Supabase
+  if (!safeState.privateVaultCrypto) {
+    const existingRemote = await pullCloudState(userId);
+    if (existingRemote?.privateVaultCrypto) {
+      safeState = preserveVaultMetadata(safeState, existingRemote);
+    }
+  }
   const { error } = await supabase.from('pinora_workspaces').upsert(
     {
       user_id: userId,
-      data: state,
+      data: safeState,
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'user_id' }
