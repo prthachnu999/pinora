@@ -5201,6 +5201,8 @@ export default function App() {
       showToast('ยังไม่มีรายการให้ส่งไป My-Personal-Space');
       return;
     }
+    const isEmbeddedInParent = typeof window !== 'undefined' && window.self !== window.top;
+    const deliveryMode = isEmbeddedInParent ? 'parent' : 'popup';
     const targetBoardId = context?.sourceBoardId || selectedBoardId || '__loose__';
     const targetItemId = context?.sourceItemId || (items.length === 1 ? items[0].id : undefined);
     const targetTitle = context?.sourceTitle || (items.length === 1 ? items[0].title : `${items.length} รายการ`);
@@ -5221,17 +5223,24 @@ export default function App() {
           title: items[0].title,
           url: items[0].url,
           targetModule: 'downloader',
+          delivery: deliveryMode,
           files: [],
         });
-        setStudioPopup({
-          url: targetUrl,
-          sourceBoardId: targetBoardId,
-          sourceItemId: targetItemId,
-          sourceTitle: targetTitle,
-          savedCount: 0,
-          saving: false,
-        });
-        showToast(`เปิด Studio OS พร้อมส่งลิงก์ "${items[0].title}" แล้ว`);
+        if (!isEmbeddedInParent) {
+          setStudioPopup({
+            url: targetUrl,
+            sourceBoardId: targetBoardId,
+            sourceItemId: targetItemId,
+            sourceTitle: targetTitle,
+            savedCount: 0,
+            saving: false,
+          });
+        }
+        showToast(
+          isEmbeddedInParent
+            ? `ส่งลิงก์ "${items[0].title}" เข้า Studio OS แล้ว`
+            : `เปิด Studio OS พร้อมส่งลิงก์ "${items[0].title}" แล้ว`
+        );
       } catch {
         showToast('ไม่สามารถส่งลิงก์ไป My-Personal-Space ได้');
       }
@@ -5256,20 +5265,27 @@ export default function App() {
         to: 'mps',
         title: items.length === 1 ? items[0].title : `${files.length} ไฟล์จาก Pinora`,
         targetModule,
+        delivery: deliveryMode,
         files,
       });
-      setStudioPopup({
-        url: targetUrl,
-        sourceBoardId: targetBoardId,
-        sourceItemId: targetItemId,
-        sourceTitle: targetTitle,
-        savedCount: 0,
-        saving: false,
-      });
+      if (!isEmbeddedInParent) {
+        setStudioPopup({
+          url: targetUrl,
+          sourceBoardId: targetBoardId,
+          sourceItemId: targetItemId,
+          sourceTitle: targetTitle,
+          savedCount: 0,
+          saving: false,
+        });
+      }
       showToast(
         failed > 0
-          ? `เปิด Studio OS พร้อมส่ง ${files.length} ไฟล์แล้ว (ข้าม ${failed})`
-          : `เปิด Studio OS พร้อมส่ง ${files.length} ไฟล์แล้ว`
+          ? isEmbeddedInParent
+            ? `ส่ง ${files.length} ไฟล์เข้า Studio OS แล้ว (ข้าม ${failed})`
+            : `เปิด Studio OS พร้อมส่ง ${files.length} ไฟล์แล้ว (ข้าม ${failed})`
+          : isEmbeddedInParent
+            ? `ส่ง ${files.length} ไฟล์เข้า Studio OS แล้ว`
+            : `เปิด Studio OS พร้อมส่ง ${files.length} ไฟล์แล้ว`
       );
     } catch {
       showToast('เกิดข้อผิดพลาดขณะส่งไฟล์ไป My-Personal-Space');
@@ -6315,23 +6331,25 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Quick Open My-Personal-Space (Studio OS) in Popup */}
-            <button
-              type="button"
-              onClick={() =>
-                setStudioPopup({
-                  url: getMpsAppUrl(),
-                  sourceBoardId: selectedBoardId || '__loose__',
-                  savedCount: 0,
-                  saving: false,
-                })
-              }
-              title="เปิด My-Personal-Space (Studio OS) แบบป๊อปอัป"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-[12px] font-semibold border border-cyan-400/30 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 transition-all"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Studio OS</span>
-            </button>
+            {/* Quick Open My-Personal-Space (Studio OS) in Popup — hidden when already embedded inside Studio OS */}
+            {typeof window !== 'undefined' && window.self === window.top && (
+              <button
+                type="button"
+                onClick={() =>
+                  setStudioPopup({
+                    url: getMpsAppUrl(),
+                    sourceBoardId: selectedBoardId || '__loose__',
+                    savedCount: 0,
+                    saving: false,
+                  })
+                }
+                title="เปิด My-Personal-Space (Studio OS) แบบป๊อปอัป"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-[12px] font-semibold border border-cyan-400/30 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 transition-all"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Studio OS</span>
+              </button>
+            )}
 
             {/* Primary Google Sign-In / Sync Status Pill */}
             <button
@@ -10236,12 +10254,12 @@ export default function App() {
 
       {studioPopup && (
         <div
-          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-md p-2 sm:p-4"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-md p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="My-Personal-Space (Studio OS)"
         >
-          <div className="relative w-full max-w-[1440px] h-[92vh] rounded-2xl border border-white/15 bg-zinc-950 shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden">
+          <div className="relative w-full max-w-[1440px] h-[100dvh] sm:h-[92vh] rounded-none sm:rounded-2xl border-0 sm:border sm:border-white/15 bg-zinc-950 shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-white/10 bg-zinc-900/95 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 shrink-0">
