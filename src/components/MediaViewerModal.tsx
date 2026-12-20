@@ -860,16 +860,12 @@ export function MediaViewerModal({
             </button>
           )}
 
-          {(item.url || item.content) && (
+          {(item.url || item.content) && !(activeSlide && item.url && /^https?:\/\//i.test(item.url)) && (
             <button
               type="button"
               aria-label="คัดลอก"
               onClick={() => onCopy(item.url || item.content || item.title)}
-              className={`${
-                activeSlide && item.url && /^https?:\/\//i.test(item.url)
-                  ? 'hidden sm:inline-flex'
-                  : 'inline-flex'
-              } p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium items-center gap-1.5`}
+              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <Copy className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">คัดลอก</span>

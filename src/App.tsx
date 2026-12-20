@@ -6811,31 +6811,71 @@ export default function App() {
                           )}
                         </div>
                         {!looseSelectMode && (
-                          <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-white/10">
-                            <div className="flex items-center gap-1">
+                          <div
+                            className="flex items-center justify-between gap-1 pt-2 border-t border-white/[0.08]"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center gap-0.5 sm:gap-1 min-w-0 overflow-x-auto">
                               <button
                                 type="button"
                                 onClick={() => openItemViewer(item, currentLooseList)}
-                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
+                                className="px-2 py-1 rounded-lg text-[11px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                               >
-                                <Maximize2 className="w-3 h-3" /> ดู
+                                {item.type === 'video' ? (
+                                  <>
+                                    <Play className="w-3 h-3 shrink-0" /> เล่น
+                                  </>
+                                ) : (
+                                  <>
+                                    <Maximize2 className="w-3 h-3 shrink-0" /> เปิดดู
+                                  </>
+                                )}
                               </button>
                               {canDownload && (
                                 <button
                                   type="button"
+                                  aria-label="ดาวน์โหลดไฟล์นี้"
+                                  title="ดาวน์โหลดไฟล์นี้"
                                   onClick={() => void handleDownloadItems([item], item.title)}
-                                  className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                                 >
-                                  <Download className="w-3 h-3" /> โหลด
+                                  <Download className="w-3 h-3 shrink-0" /> โหลด
                                 </button>
                               )}
                               <button
                                 type="button"
+                                aria-label="แก้ไขหรือย้ายบอร์ด"
+                                title="แก้ไขหรือย้ายบอร์ด"
                                 onClick={() => openEditItem(currentLooseBoardId, item)}
-                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-200 bg-white/[0.06] hover:bg-white/15 inline-flex items-center gap-1"
+                                className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                               >
-                                <Pencil className="w-3 h-3" /> ย้าย / แก้ไข
+                                <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
                               </button>
+                              {(item.url || item.content) && (
+                                <button
+                                  type="button"
+                                  aria-label="คัดลอก"
+                                  title="คัดลอก"
+                                  onClick={() => handleCopyText(item.url || item.content || item.title)}
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <Copy className="w-3 h-3 shrink-0" />
+                                  <span className="hidden sm:inline">คัดลอก</span>
+                                </button>
+                              )}
+                              {item.url && /^https?:\/\//i.test(item.url) && (
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label="เปิดลิงก์ต้นฉบับ"
+                                  title="เปิดลิงก์ต้นฉบับ"
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <ExternalLink className="w-3 h-3 shrink-0" />
+                                  <span className="hidden sm:inline">ลิงก์</span>
+                                </a>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -6850,7 +6890,7 @@ export default function App() {
                                     isPrivateLooseView ? deletePrivateLooseItem(item.id) : deleteLooseItem(item.id),
                                 })
                               }
-                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -7535,10 +7575,13 @@ export default function App() {
                               {(item.url || item.content) && (
                                 <button
                                   type="button"
+                                  aria-label="คัดลอก"
+                                  title="คัดลอก"
                                   onClick={() => handleCopyText(item.url || item.content || item.title)}
                                   className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                                 >
-                                  <Copy className="w-3 h-3 shrink-0" /> คัดลอก
+                                  <Copy className="w-3 h-3 shrink-0" />
+                                  <span className="hidden sm:inline">คัดลอก</span>
                                 </button>
                               )}
                               {item.url && /^https?:\/\//i.test(item.url) && (
@@ -7546,9 +7589,12 @@ export default function App() {
                                   href={item.url}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                  aria-label="เปิดลิงก์ต้นฉบับ"
+                                  title="เปิดลิงก์ต้นฉบับ"
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                                 >
-                                  <ExternalLink className="w-3 h-3 shrink-0" /> ลิงก์
+                                  <ExternalLink className="w-3 h-3 shrink-0" />
+                                  <span className="hidden sm:inline">ลิงก์</span>
                                 </a>
                               )}
                             </div>
