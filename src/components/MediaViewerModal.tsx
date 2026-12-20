@@ -830,7 +830,8 @@ export function MediaViewerModal({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onTouchStart={(e) => {
-          if (zoom > 1 || e.touches.length !== 1) {
+          const target = e.target as Element | null;
+          if (zoom > 1 || e.touches.length !== 1 || target?.closest('video, audio')) {
             touchSwipeRef.current = null;
             return;
           }
@@ -1047,24 +1048,32 @@ export function MediaViewerModal({
                 className="max-w-full max-h-[66vh] object-contain rounded-xl shadow-2xl pointer-events-none select-none"
               />
             ) : activeSlide.kind === 'video' && activeSlideProxySrc && !slideVideoError ? (
-              <video
-                ref={videoRef}
-                key={activeSlideProxySrc}
-                src={activeSlideProxySrc}
-                controls
-                autoPlay
-                playsInline
-                crossOrigin="anonymous"
-                poster={
-                  activeSlide.thumb
-                    ? shouldProxyMediaUrl(activeSlide.thumb)
-                      ? buildMediaProxyUrl(activeSlide.thumb, { referer: refererUrl })
-                      : activeSlide.thumb
-                    : undefined
-                }
-                onError={() => setSlideVideoError(true)}
-                className="max-w-full max-h-[66vh] rounded-2xl border border-white/15 shadow-2xl bg-black"
-              />
+              <>
+                <video
+                  ref={videoRef}
+                  key={activeSlideProxySrc}
+                  src={activeSlideProxySrc}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="auto"
+                  crossOrigin="anonymous"
+                  poster={
+                    activeSlide.thumb
+                      ? shouldProxyMediaUrl(activeSlide.thumb)
+                        ? buildMediaProxyUrl(activeSlide.thumb, { referer: refererUrl })
+                        : activeSlide.thumb
+                      : undefined
+                  }
+                  onError={() => setSlideVideoError(true)}
+                  className="max-w-full max-h-[66vh] rounded-2xl border border-white/15 shadow-2xl bg-black"
+                />
+                {!slideResolvedUrl && !activeSlide.driveFileId && (
+                  <p className="text-[11px] text-zinc-400 text-center px-3">
+                    กำลังสตรีมจากต้นทาง (บางแพลตฟอร์มไม่รองรับการเลื่อนกรอข้ามช่วง — กด &quot;เก็บลง Drive&quot; ด้านบนเพื่อให้เลื่อนกรอได้ลื่นทุกวินาที)
+                  </p>
+                )}
+              </>
             ) : activeSlide.kind === 'audio' && activeSlideProxySrc ? (
               <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-6 text-center space-y-4">
                 <div className="w-14 h-14 rounded-2xl bg-white/10 text-zinc-200 flex items-center justify-center mx-auto">

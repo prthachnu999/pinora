@@ -7191,61 +7191,63 @@ export default function App() {
                           </div>
 
                           <div
-                            className="flex flex-wrap items-center justify-end gap-1 pt-2 border-t border-white/[0.08]"
+                            className="flex items-center justify-between gap-1 pt-2 border-t border-white/[0.08]"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <button
-                              type="button"
-                              onClick={() => openItemViewer(item, boardVisibleItems)}
-                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                            >
-                              {item.type === 'video' ? (
-                                <>
-                                  <Play className="w-3 h-3 shrink-0" /> เล่น
-                                </>
-                              ) : (
-                                <>
-                                  <Maximize2 className="w-3 h-3 shrink-0" /> เปิดดู
-                                </>
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="ดาวน์โหลดไฟล์นี้"
-                              title="ดาวน์โหลดไฟล์นี้"
-                              disabled={Boolean(bulkDownload)}
-                              onClick={() => handleDownloadItems([item], item.title)}
-                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
-                            >
-                              <Download className="w-3 h-3 shrink-0" /> โหลด
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="แก้ไขหรือย้ายบอร์ด"
-                              onClick={() => openEditItem(selectedBoard.id, item)}
-                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                            >
-                              <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
-                            </button>
-                            {(item.url || item.content) && (
+                            <div className="flex items-center gap-0.5 sm:gap-1 min-w-0 overflow-x-auto">
                               <button
                                 type="button"
-                                onClick={() => handleCopyText(item.url || item.content || item.title)}
-                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                onClick={() => openItemViewer(item, boardVisibleItems)}
+                                className="px-2 py-1 rounded-lg text-[11px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                               >
-                                <Copy className="w-3 h-3 shrink-0" /> คัดลอก
+                                {item.type === 'video' ? (
+                                  <>
+                                    <Play className="w-3 h-3 shrink-0" /> เล่น
+                                  </>
+                                ) : (
+                                  <>
+                                    <Maximize2 className="w-3 h-3 shrink-0" /> เปิดดู
+                                  </>
+                                )}
                               </button>
-                            )}
-                            {item.url && /^https?:\/\//i.test(item.url) && (
-                              <a
-                                href={item.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              <button
+                                type="button"
+                                aria-label="ดาวน์โหลดไฟล์นี้"
+                                title="ดาวน์โหลดไฟล์นี้"
+                                disabled={Boolean(bulkDownload)}
+                                onClick={() => handleDownloadItems([item], item.title)}
+                                className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
                               >
-                                <ExternalLink className="w-3 h-3 shrink-0" /> ลิงก์
-                              </a>
-                            )}
+                                <Download className="w-3 h-3 shrink-0" /> โหลด
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="แก้ไขหรือย้ายบอร์ด"
+                                onClick={() => openEditItem(selectedBoard.id, item)}
+                                className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              >
+                                <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
+                              </button>
+                              {(item.url || item.content) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyText(item.url || item.content || item.title)}
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <Copy className="w-3 h-3 shrink-0" /> คัดลอก
+                                </button>
+                              )}
+                              {item.url && /^https?:\/\//i.test(item.url) && (
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <ExternalLink className="w-3 h-3 shrink-0" /> ลิงก์
+                                </a>
+                              )}
+                            </div>
                             <button
                               type="button"
                               aria-label="ลบรายการ"
