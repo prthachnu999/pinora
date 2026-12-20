@@ -459,12 +459,25 @@ export default function App() {
   const [selectedLooseItemIds, setSelectedLooseItemIds] = useState<string[]>([]);
   const [bulkLooseMoveTarget, setBulkLooseMoveTarget] = useState<string>(LOOSE_BOARD_ID);
   const [bulkBoardItemMoveTarget, setBulkBoardItemMoveTarget] = useState<string>(LOOSE_BOARD_ID);
+  const [marqueeBox, setMarqueeBox] = useState<{
+    zone: 'boards' | 'loose' | 'detail';
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const lastSelectedBoardIdRef = useRef<string | null>(null);
+  const lastSelectedLooseIdRef = useRef<string | null>(null);
+  const lastSelectedDetailItemIdRef = useRef<string | null>(null);
+  const marqueeJustFinishedRef = useRef<number>(0);
 
   useEffect(() => {
     setBoardSelectMode(false);
     setSelectedBoardIds([]);
     setLooseSelectMode(false);
     setSelectedLooseItemIds([]);
+    lastSelectedBoardIdRef.current = null;
+    lastSelectedLooseIdRef.current = null;
   }, [nav, quickFilter, privateUnlocked]);
 
   // Close all floating popovers/dropdowns when clicking or tapping empty space
@@ -2086,6 +2099,280 @@ export default function App() {
     () => state.boards.find((b) => b.id === selectedBoardId) || null,
     [state.boards, selectedBoardId]
   );
+
+  // Windows Explorer-style multi-select (Ctrl+Click, Shift+Click, Ctrl+A, Esc, Marquee Drag-Select)
+  const applyRangeOrToggleSelect = (
+    targetId: string,
+    orderedIds: string[],
+    currentSelected: string[],
+    anchorRef: React.MutableRefObject<string | null>,
+    opts: { shiftKey: boolean; additive: boolean }
+  ): string[] => {
+    if (opts.shiftKey && anchorRef.current) {
+      const startIdx = orderedIds.indexOf(anchorRef.current);
+      const endIdx = orderedIds.indexOf(targetId);
+      if (startIdx >= 0 && endIdx >= 0) {
+        const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+        const rangeIds = orderedIds.slice(lo, hi + 1);
+        if (opts.additive) {
+          return Array.from(new Set([...currentSelected, ...rangeIds]));
+        }
+        return rangeIds;
+      }
+    }
+    anchorRef.current = targetId;
+    if (currentSelected.includes(targetId)) {
+      return currentSelected.filter((id) => id !== targetId);
+    }
+    return [...currentSelected, targetId];
+  };
+
+  const handleBoardCardMultiSelect = (
+    boardId: string,
+    e: React.MouseEvent
+  ): boolean => {
+    const isModifier = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (!boardSelectMode && !isModifier) return false;
+    e.preventDefault();
+    const orderedIds = visibleBoards.map((b) => b.id);
+    const next = applyRangeOrToggleSelect(
+      boardId,
+      orderedIds,
+      selectedBoardIds,
+      lastSelectedBoardIdRef,
+      { shiftKey: e.shiftKey, additive: e.ctrlKey || e.metaKey }
+    );
+    setBoardSelectMode(true);
+    setSelectedBoardIds(next);
+    return true;
+  };
+
+  const handleLooseCardMultiSelect = (
+    itemId: string,
+    orderedIds: string[],
+    e: React.MouseEvent
+  ): boolean => {
+    const isModifier = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (!looseSelectMode && !isModifier) return false;
+    e.preventDefault();
+    const next = applyRangeOrToggleSelect(
+      itemId,
+      orderedIds,
+      selectedLooseItemIds,
+      lastSelectedLooseIdRef,
+      { shiftKey: e.shiftKey, additive: e.ctrlKey || e.metaKey }
+    );
+    setLooseSelectMode(true);
+    setSelectedLooseItemIds(next);
+    return true;
+  };
+
+  const handleDetailCardMultiSelect = (
+    itemId: string,
+    orderedIds: string[],
+    e: React.MouseEvent
+  ): boolean => {
+    const isModifier = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (!selectMode && !isModifier) return false;
+    e.preventDefault();
+    const next = applyRangeOrToggleSelect(
+      itemId,
+      orderedIds,
+      selectedItemIds,
+      lastSelectedDetailItemIdRef,
+      { shiftKey: e.shiftKey, additive: e.ctrlKey || e.metaKey }
+    );
+    setSelectMode(true);
+    setSelectedItemIds(next);
+    return true;
+  };
+
+  const startMarqueeSelection = (
+    zone: 'boards' | 'loose' | 'detail',
+    e: React.PointerEvent<HTMLElement>
+  ) => {
+    // Desktop mouse primary button only (never interfere with touch scrolling on mobile)
+    if (e.button !== 0 || e.pointerType === 'touch') return;
+    const target = e.target as Element | null;
+    if (!target) return;
+    if (target.closest('button, a, input, textarea, select, [data-pinora-popover="true"]')) return;
+
+    // For draggable zones (boards & detail items), when NOT in select mode,
+    // only start marquee from empty space/gaps so drag-to-reorder on cards keeps working!
+    const inZoneSelectMode =
+      zone === 'boards' ? boardSelectMode : zone === 'loose' ? looseSelectMode : selectMode;
+    if ((zone === 'boards' || zone === 'detail') && !inZoneSelectMode) {
+      if (target.closest('[data-select-id]')) return;
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const additive = e.ctrlKey || e.metaKey;
+    const initialSelected =
+      zone === 'boards'
+        ? selectedBoardIds
+        : zone === 'loose'
+        ? selectedLooseItemIds
+        : selectedItemIds;
+
+    let dragging = false;
+
+    const handleMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!dragging && Math.hypot(dx, dy) < 6) return;
+      dragging = true;
+      ev.preventDefault();
+
+      const left = Math.min(startX, ev.clientX);
+      const top = Math.min(startY, ev.clientY);
+      const width = Math.abs(dx);
+      const height = Math.abs(dy);
+      const right = left + width;
+      const bottom = top + height;
+
+      setMarqueeBox({ zone, left, top, width, height });
+
+      const cards = document.querySelectorAll<HTMLElement>(
+        `[data-select-zone="${zone}"][data-select-id]`
+      );
+      const hitIds: string[] = [];
+      cards.forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        const intersects =
+          rect.left < right &&
+          rect.right > left &&
+          rect.top < bottom &&
+          rect.bottom > top;
+        if (intersects) {
+          const id = el.getAttribute('data-select-id');
+          if (id) hitIds.push(id);
+        }
+      });
+
+      const merged = additive
+        ? Array.from(new Set([...initialSelected, ...hitIds]))
+        : hitIds;
+
+      if (zone === 'boards') {
+        setBoardSelectMode(true);
+        setSelectedBoardIds(merged);
+        if (hitIds.length > 0) lastSelectedBoardIdRef.current = hitIds[hitIds.length - 1];
+      } else if (zone === 'loose') {
+        setLooseSelectMode(true);
+        setSelectedLooseItemIds(merged);
+        if (hitIds.length > 0) lastSelectedLooseIdRef.current = hitIds[hitIds.length - 1];
+      } else {
+        setSelectMode(true);
+        setSelectedItemIds(merged);
+        if (hitIds.length > 0) lastSelectedDetailItemIdRef.current = hitIds[hitIds.length - 1];
+      }
+    };
+
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+      if (dragging) {
+        marqueeJustFinishedRef.current = Date.now();
+        setMarqueeBox(null);
+      }
+    };
+
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+  };
+
+  // Keyboard shortcuts: Ctrl+A (Select All in active zone) and Esc (Clear multi-select)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+      if (isTyping) return;
+      if (
+        viewerItem ||
+        universalSaveOpen ||
+        editingItem ||
+        editingBoard ||
+        createBoardOpen ||
+        confirmDelete ||
+        privateModalMode
+      ) {
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        if (selectedBoard) {
+          const boardVisible = selectedBoard.items.filter(
+            (it) => detailFilter === 'all' || it.type === detailFilter
+          );
+          if (boardVisible.length > 0) {
+            e.preventDefault();
+            setSelectMode(true);
+            setSelectedItemIds(boardVisible.map((it) => it.id));
+          }
+          return;
+        }
+        const activeLoose = nav === 'private' ? privateLooseItems : looseItems;
+        if (looseSelectMode || (visibleBoards.length === 0 && activeLoose.length > 0)) {
+          if (activeLoose.length > 0) {
+            e.preventDefault();
+            setLooseSelectMode(true);
+            setSelectedLooseItemIds(activeLoose.map((it) => it.id));
+          }
+          return;
+        }
+        if (visibleBoards.length > 0) {
+          e.preventDefault();
+          setBoardSelectMode(true);
+          setSelectedBoardIds(visibleBoards.map((b) => b.id));
+        }
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        if (selectMode) {
+          setSelectMode(false);
+          setSelectedItemIds([]);
+          lastSelectedDetailItemIdRef.current = null;
+        } else if (boardSelectMode) {
+          setBoardSelectMode(false);
+          setSelectedBoardIds([]);
+          lastSelectedBoardIdRef.current = null;
+        } else if (looseSelectMode) {
+          setLooseSelectMode(false);
+          setSelectedLooseItemIds([]);
+          lastSelectedLooseIdRef.current = null;
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    viewerItem,
+    universalSaveOpen,
+    editingItem,
+    editingBoard,
+    createBoardOpen,
+    confirmDelete,
+    privateModalMode,
+    selectedBoard,
+    detailFilter,
+    nav,
+    privateLooseItems,
+    looseItems,
+    looseSelectMode,
+    boardSelectMode,
+    selectMode,
+    visibleBoards,
+  ]);
 
   const unreadNotifications = state.notifications.filter((n) => !n.read).length;
 
@@ -4286,6 +4573,8 @@ export default function App() {
     return (
       <div
         key={board.id}
+        data-select-zone="boards"
+        data-select-id={board.id}
         draggable={!boardSelectMode && !board.isTrashed && !board.isArchived}
         onDragStart={(e) => {
           if (boardSelectMode) return;
@@ -4316,11 +4605,9 @@ export default function App() {
           setDraggingBoardId(null);
           setDragOverBoardId(null);
         }}
-        onClick={() => {
-          if (boardSelectMode) {
-            toggleSelectBoard(board.id);
-            return;
-          }
+        onClick={(e) => {
+          if (Date.now() - marqueeJustFinishedRef.current < 150) return;
+          if (handleBoardCardMultiSelect(board.id, e)) return;
           setSelectedBoardId(board.id);
           setDetailFilter('all');
         }}
@@ -5808,7 +6095,12 @@ export default function App() {
                   </div>
                 </div>
               )}
-            <section className="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start">
+            <section
+              onPointerDown={(e) => startMarqueeSelection('boards', e)}
+              className={`grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start ${
+                marqueeBox?.zone === 'boards' ? 'select-none' : ''
+              }`}
+            >
               {visibleBoards.map((board, idx) => renderBoardCard(board, idx))}
 
               {nav !== 'archive' && nav !== 'trash' && nav !== 'starred' && (
@@ -6081,7 +6373,12 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                <div
+                  onPointerDown={(e) => startMarqueeSelection('loose', e)}
+                  className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 ${
+                    marqueeBox?.zone === 'loose' ? 'select-none' : ''
+                  }`}
+                >
                   {currentLooseList.map((item) => {
                     const isSelected = looseSelectMode && selectedLooseItemIds.includes(item.id);
                     const canDownload = Boolean(
@@ -6095,8 +6392,15 @@ export default function App() {
                     return (
                       <div
                         key={item.id}
-                        onClick={() => {
-                          if (looseSelectMode) toggleSelectLooseItem(item.id);
+                        data-select-zone="loose"
+                        data-select-id={item.id}
+                        onClick={(e) => {
+                          if (Date.now() - marqueeJustFinishedRef.current < 150) return;
+                          handleLooseCardMultiSelect(
+                            item.id,
+                            currentLooseList.map((x) => x.id),
+                            e
+                          );
                         }}
                         className={`relative bg-[#111216]/90 rounded-2xl p-3.5 border shadow-sm flex flex-col justify-between gap-3 transition-colors ${
                           looseSelectMode ? 'cursor-pointer' : ''
@@ -6122,7 +6426,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={(e) => {
-                                if (looseSelectMode) return;
+                                if (looseSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) return;
                                 e.stopPropagation();
                                 openItemViewer(item, currentLooseList);
                               }}
@@ -6161,7 +6465,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={(e) => {
-                                if (looseSelectMode) return;
+                                if (looseSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) return;
                                 e.stopPropagation();
                                 openItemViewer(item, currentLooseList);
                               }}
@@ -6199,7 +6503,7 @@ export default function App() {
                           </div>
                           <h4
                             onClick={(e) => {
-                              if (looseSelectMode) return;
+                              if (looseSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) return;
                               e.stopPropagation();
                               openItemViewer(item, currentLooseList);
                             }}
@@ -6720,7 +7024,12 @@ export default function App() {
                     ยังไม่มีรายการในบอร์ดนี้ กดปุ่ม "+ เพิ่มรายการ" ด้านบนได้เลย
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div
+                    onPointerDown={(e) => startMarqueeSelection('detail', e)}
+                    className={`grid grid-cols-1 sm:grid-cols-2 gap-3.5 ${
+                      marqueeBox?.zone === 'detail' ? 'select-none' : ''
+                    }`}
+                  >
                     {(() => {
                       const boardVisibleItems = selectedBoard.items.filter(
                         (it) => detailFilter === 'all' || it.type === detailFilter
@@ -6730,6 +7039,8 @@ export default function App() {
                         return (
                         <div
                           key={item.id}
+                          data-select-zone="detail"
+                          data-select-id={item.id}
                           draggable={!selectMode}
                           onDragStart={(e) => {
                             if (selectMode) return;
@@ -6760,12 +7071,18 @@ export default function App() {
                             setDraggingItemId(null);
                             setDragOverItemId(null);
                           }}
-                          onClick={() => {
-                            if (selectMode) {
-                              toggleSelectItem(item.id);
-                            } else {
-                              openItemViewer(item, boardVisibleItems);
+                          onClick={(e) => {
+                            if (Date.now() - marqueeJustFinishedRef.current < 150) return;
+                            if (
+                              handleDetailCardMultiSelect(
+                                item.id,
+                                boardVisibleItems.map((x) => x.id),
+                                e
+                              )
+                            ) {
+                              return;
                             }
+                            openItemViewer(item, boardVisibleItems);
                           }}
                           className={`group relative rounded-2xl border bg-[#16181F] p-3.5 shadow-sm flex flex-col justify-between gap-2 cursor-pointer transition-all ${
                             isSelected
@@ -8377,6 +8694,19 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {marqueeBox && (
+        <div
+          aria-hidden="true"
+          className="fixed z-[90] pointer-events-none rounded border border-sky-400 bg-sky-400/20 shadow-[0_0_0_1px_rgba(56,189,248,0.25)]"
+          style={{
+            left: marqueeBox.left,
+            top: marqueeBox.top,
+            width: marqueeBox.width,
+            height: marqueeBox.height,
+          }}
+        />
       )}
 
       {(() => {
