@@ -72,12 +72,14 @@ import {
   archiveItemMediaToDrive,
   classifyFile,
   clearAllLocalBlobs,
+  extractYouTubeId,
   generateImageThumbnail,
   generateVideoPoster,
   getAllItemDriveFileIds,
   getLocalBlob,
   getYouTubeThumbnail,
   isItemArchivedToDrive,
+  removeBoardDriveFolder,
   removeMediaAssets,
   uploadMediaFile,
 } from './services/mediaService';
@@ -541,12 +543,13 @@ export default function App() {
   const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
   const [linkPreviewImgError, setLinkPreviewImgError] = useState(false);
   const [saveMultiMediaMode, setSaveMultiMediaMode] = useState<'bundle' | 'split'>('bundle');
-  const [saveArchiveLinkToDrive, setSaveArchiveLinkToDrive] = useState(false);
+  const [saveArchiveLinkToDrive, setSaveArchiveLinkToDrive] = useState(true);
   const [archivingItemProgress, setArchivingItemProgress] = useState<{
     current: number;
     total: number;
     pct: number;
   } | null>(null);
+  const autoArchivedItemIdsRef = useRef<Set<string>>(new Set());
   const linkPreviewReqIdRef = useRef(0);
   const userEditedTitleRef = useRef(false);
   const userEditedDescriptionRef = useRef(false);
@@ -1227,6 +1230,9 @@ export default function App() {
 
     expiredBoards.forEach((b) => {
       b.items.forEach((it) => void removeMediaAssets(it, authUser?.id));
+      if (b.driveFolderId) {
+        void removeBoardDriveFolder(b.driveFolderId, authUser?.id);
+      }
     });
     expiredItems.forEach((t) => {
       void removeMediaAssets(t.item, authUser?.id);
@@ -1674,6 +1680,143 @@ export default function App() {
           showToast(`ซิงค์ไฟล์ใหม่จาก Google Drive อัตโนมัติ ${recoveredEntries.length} ไฟล์`);
         }
       }
+
+      // Step 4: Background auto-archive unarchived social/web link media into Google Drive
+      const latestSnap = stateRef.current;
+      type ArchiveCandidate = {
+        item: SavedItem;
+        boardId?: string;
+        folderName?: string;
+        folderId?: string;
+        isPrivate: boolean;
+      };
+      const candidates: ArchiveCandidate[] = [];
+      const pushIfEligible = (
+        item: SavedItem,
+        meta: { boardId?: string; folderName?: string; folderId?: string; isPrivate: boolean }
+      ) => {
+        if (autoArchivedItemIdsRef.current.has(item.id)) return;
+        if (item.driveFileId || item.localMediaId || item.storagePath) return;
+        const hasPendingSlides = Boolean(
+          item.mediaItems && item.mediaItems.some((m) => Boolean(m.url) && !m.driveFileId)
+        );
+        const isLegacyLinkWithoutMedia = Boolean(
+          item.url &&
+            /^https?:\/\//i.test(item.url) &&
+            !extractYouTubeId(item.url) &&
+            (!item.mediaItems || item.mediaItems.length === 0)
+        );
+        if (hasPendingSlides || isLegacyLinkWithoutMedia) {
+          candidates.push({ item, ...meta });
+        }
+      };
+
+      for (const b of latestSnap.boards) {
+        if (b.isTrashed) continue;
+        const resolvedFid = boardFolderUpdates.get(b.id) || b.driveFolderId;
+        for (const it of b.items) {
+          pushIfEligible(it, {
+            boardId: b.id,
+            folderName: b.title,
+            folderId: resolvedFid,
+            isPrivate: Boolean(b.isPrivate),
+          });
+        }
+      }
+      for (const it of latestSnap.looseItems ?? []) {
+        pushIfEligible(it, { isPrivate: false });
+      }
+      for (const it of latestSnap.privateLooseItems ?? []) {
+        pushIfEligible(it, { isPrivate: true });
+      }
+
+      let totalAutoArchivedFiles = 0;
+      for (const cand of candidates) {
+        if (cancelled) return;
+        autoArchivedItemIdsRef.current.add(cand.item.id);
+        let workingItem = cand.item;
+
+        // If this is an older saved link without extracted mediaItems yet, extract once first
+        if ((!workingItem.mediaItems || workingItem.mediaItems.length === 0) && workingItem.url) {
+          try {
+            const preview = await fetchLinkPreview(workingItem.url, { forceRefresh: false });
+            if (cancelled) return;
+            if (preview.mediaItems && preview.mediaItems.length > 0) {
+              workingItem = {
+                ...workingItem,
+                title: workingItem.title || preview.title || workingItem.title,
+                subtitle: workingItem.subtitle || preview.description,
+                thumbnail: workingItem.thumbnail || preview.image,
+                mediaItems: preview.mediaItems,
+                mediaReferer: preview.finalUrl || workingItem.url,
+                type:
+                  preview.mediaType === 'video'
+                    ? 'video'
+                    : workingItem.type === 'video'
+                    ? 'link'
+                    : workingItem.type,
+              };
+            } else {
+              continue;
+            }
+          } catch {
+            continue;
+          }
+        }
+
+        try {
+          const archived = await archiveItemMediaToDrive(workingItem, uidForDrive, {
+            folderName: cand.folderName,
+            folderId: cand.folderId,
+            isPrivate: cand.isPrivate,
+          });
+          if (cancelled) return;
+          if (archived.uploadedCount > 0) {
+            totalAutoArchivedFiles += archived.uploadedCount;
+            const updated = archived.updatedItem;
+            setViewerItem((prev) => (prev?.id === updated.id ? updated : prev));
+            setViewerList((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+            updateState((prev) => {
+              // Ensure item was not trashed or deleted while uploading
+              const stillInBoard = prev.boards.some(
+                (b) => !b.isTrashed && b.items.some((x) => x.id === updated.id)
+              );
+              const stillInLoose = (prev.looseItems ?? []).some((x) => x.id === updated.id);
+              const stillInPrivateLoose = (prev.privateLooseItems ?? []).some(
+                (x) => x.id === updated.id
+              );
+              if (!stillInBoard && !stillInLoose && !stillInPrivateLoose) return prev;
+              return {
+                ...prev,
+                boards: prev.boards.map((b) =>
+                  b.items.some((x) => x.id === updated.id)
+                    ? {
+                        ...b,
+                        driveFolderId: b.driveFolderId || archived.driveFolderId,
+                        items: b.items.map((x) => (x.id === updated.id ? updated : x)),
+                      }
+                    : b
+                ),
+                looseItems: (prev.looseItems ?? []).map((x) =>
+                  x.id === updated.id ? updated : x
+                ),
+                privateLooseItems: (prev.privateLooseItems ?? []).map((x) =>
+                  x.id === updated.id ? updated : x
+                ),
+              };
+            });
+          }
+        } catch (err) {
+          if (err instanceof Error && (err.message === 'DRIVE_NOT_CONNECTED' || err.message === 'DRIVE_AUTH_EXPIRED')) {
+            break;
+          }
+        }
+      }
+
+      if (totalAutoArchivedFiles > 0 && !cancelled) {
+        void refreshDriveStatus(uidForDrive);
+        showToast(`เก็บสำเนาสื่อจากลิงก์ลง Google Drive อัตโนมัติ ${totalAutoArchivedFiles} ไฟล์`);
+      }
     };
 
     void runAutoDriveSync();
@@ -2097,6 +2240,9 @@ export default function App() {
       targetBoard.items.forEach((it) => {
         void removeMediaAssets(it, authUser?.id);
       });
+      if (targetBoard.driveFolderId) {
+        void removeBoardDriveFolder(targetBoard.driveFolderId, authUser?.id);
+      }
     }
     updateState((prev) => ({
       ...prev,
@@ -2650,6 +2796,9 @@ export default function App() {
       b.items.forEach((it) => {
         void removeMediaAssets(it, authUser?.id);
       });
+      if (b.driveFolderId) {
+        void removeBoardDriveFolder(b.driveFolderId, authUser?.id);
+      }
     });
     trashedItemsList.forEach((entry) => {
       void removeMediaAssets(entry.item, authUser?.id);
@@ -3791,7 +3940,7 @@ export default function App() {
     setSaveDescription('');
     setLinkPreview(null);
     setSaveMultiMediaMode('bundle');
-    setSaveArchiveLinkToDrive(false);
+    setSaveArchiveLinkToDrive(true);
     userEditedTitleRef.current = false;
     userEditedDescriptionRef.current = false;
     lastPreviewUrlRef.current = '';

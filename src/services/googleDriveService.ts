@@ -566,14 +566,30 @@ export async function fetchDriveFileBlob(
   }
 }
 
-export async function deleteDriveFile(fileId: string, accessToken: string): Promise<void> {
+export async function deleteDriveFile(fileId: string, accessToken: string): Promise<boolean> {
+  if (!fileId) return true;
   try {
-    await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-  } catch {
-    // Ignore cleanup errors
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (res.status === 401) {
+      clearDriveToken();
+      throw new Error('DRIVE_AUTH_EXPIRED');
+    }
+    if (res.ok || res.status === 404) {
+      subfolderCache.clear();
+      return true;
+    }
+    return false;
+  } catch (err) {
+    if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+      throw err;
+    }
+    return false;
   }
 }
 

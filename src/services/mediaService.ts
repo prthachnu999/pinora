@@ -714,6 +714,41 @@ export async function archiveItemMediaToDrive(
   };
 }
 
+async function deleteDriveResourceWithRetry(
+  fileId: string,
+  userId?: string | null,
+  initialToken?: string | null
+): Promise<string | null> {
+  let token = initialToken || getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+  if (!token) return null;
+  try {
+    await deleteDriveFile(fileId, token);
+    return token;
+  } catch (err) {
+    if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+      const renewed = await refreshDriveTokenFromServer(userId);
+      if (renewed) {
+        token = renewed;
+        try {
+          await deleteDriveFile(fileId, token);
+        } catch {
+          // Ignore second failure
+        }
+        return token;
+      }
+    }
+    return null;
+  }
+}
+
+export async function removeBoardDriveFolder(
+  driveFolderId?: string,
+  userId?: string | null
+): Promise<void> {
+  if (!driveFolderId) return;
+  await deleteDriveResourceWithRetry(driveFolderId, userId);
+}
+
 export async function removeMediaAssets(item: SavedItem, userId?: string | null): Promise<void> {
   if (item.localMediaId) {
     await deleteLocalBlob(item.localMediaId);
@@ -727,11 +762,12 @@ export async function removeMediaAssets(item: SavedItem, userId?: string | null)
     }
   }
   if (driveIdsToDelete.length > 0) {
-    const driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+    let driveToken: string | null =
+      getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
     for (const fileId of driveIdsToDelete) {
       await deleteLocalBlob(`drive_${fileId}`);
       if (driveToken) {
-        await deleteDriveFile(fileId, driveToken);
+        driveToken = await deleteDriveResourceWithRetry(fileId, userId, driveToken);
       }
     }
   }
