@@ -619,6 +619,32 @@ export function MediaViewerModal({
     };
   }, [ambientEnabled, item, isPlayingHtmlVideo, safeSlideIndex]);
 
+  const wheelStateRef = useRef({ canZoomCurrentView, zoom, applyZoom });
+  wheelStateRef.current = { canZoomCurrentView, zoom, applyZoom };
+
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl || !itemId) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      const { canZoomCurrentView: canZoom, zoom: curZoom, applyZoom: doZoom } = wheelStateRef.current;
+      if (!canZoom) return;
+      const target = e.target as Element | null;
+      // Allow normal scrolling inside caption box / filmstrip without hijacking into zoom
+      if (target?.closest('[data-viewer-ui="true"], button, a, input, textarea')) return;
+      e.preventDefault();
+      setIsWheeling(true);
+      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = window.setTimeout(() => setIsWheeling(false), 120);
+
+      const factor = Math.exp(-e.deltaY * 0.0018);
+      doZoom(curZoom * factor, e.clientX, e.clientY);
+    };
+    stageEl.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => {
+      stageEl.removeEventListener('wheel', onNativeWheel);
+    };
+  }, [itemId]);
+
   if (!item) return null;
 
   const isPdf =
@@ -742,32 +768,6 @@ export function MediaViewerModal({
       // Ignore if pointer already released
     }
   };
-
-  const wheelStateRef = useRef({ canZoomCurrentView, zoom, applyZoom });
-  wheelStateRef.current = { canZoomCurrentView, zoom, applyZoom };
-
-  useEffect(() => {
-    const stageEl = stageRef.current;
-    if (!stageEl) return;
-    const onNativeWheel = (e: WheelEvent) => {
-      const { canZoomCurrentView: canZoom, zoom: curZoom, applyZoom: doZoom } = wheelStateRef.current;
-      if (!canZoom) return;
-      const target = e.target as Element | null;
-      // Allow normal scrolling inside caption box / filmstrip without hijacking into zoom
-      if (target?.closest('[data-viewer-ui="true"], button, a, input, textarea')) return;
-      e.preventDefault();
-      setIsWheeling(true);
-      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
-      wheelTimerRef.current = window.setTimeout(() => setIsWheeling(false), 120);
-
-      const factor = Math.exp(-e.deltaY * 0.0018);
-      doZoom(curZoom * factor, e.clientX, e.clientY);
-    };
-    stageEl.addEventListener('wheel', onNativeWheel, { passive: false });
-    return () => {
-      stageEl.removeEventListener('wheel', onNativeWheel);
-    };
-  }, [itemId]);
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!canZoomCurrentView) return;

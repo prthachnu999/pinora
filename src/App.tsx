@@ -1757,17 +1757,17 @@ export default function App() {
             item.driveFolderId
           );
           if (itemFolderId) {
-            await moveDriveItemToParent(token!, itemFolderId, parentFolderId);
+            await moveDriveItemToParent(itemFolderId, parentFolderId, token!);
             for (const fid of itemDriveIds) {
               if (cancelled) break;
-              await moveDriveItemToParent(token!, fid, itemFolderId);
+              await moveDriveItemToParent(fid, itemFolderId, token!);
             }
             if (item.driveFolderId !== itemFolderId) {
               itemFolderUpdates.set(item.id, itemFolderId);
             }
           }
         } else {
-          await moveDriveItemToParent(token!, itemDriveIds[0], parentFolderId);
+          await moveDriveItemToParent(itemDriveIds[0], parentFolderId, token!);
         }
       };
 
@@ -3764,7 +3764,7 @@ export default function App() {
                 const itemSubId = await getOrCreateChildFolder(token, destParentId, it.title || 'อัลบั้ม');
                 if (itemSubId) {
                   for (const fid of allDriveIds) {
-                    await moveDriveItemToParent(token, fid, itemSubId);
+                    await moveDriveItemToParent(fid, itemSubId, token);
                   }
                   movedItemFolderUpdates.set(it.id, itemSubId);
                   continue;
@@ -4508,7 +4508,7 @@ export default function App() {
             const itemSubId = await getOrCreateChildFolder(token, destParentId, updatedItem.title || 'อัลบั้ม');
             if (itemSubId) {
               for (const fid of itemDriveIdsToMove) {
-                await moveDriveItemToParent(token, fid, itemSubId);
+                await moveDriveItemToParent(fid, itemSubId, token);
               }
               packedItemFolderId = itemSubId;
             }
@@ -6873,7 +6873,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="relative z-10 bg-[#0D0E12]/80 backdrop-blur-xl rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 border border-white/15 shadow-2xl grid grid-cols-4 gap-3 sm:gap-5 items-center">
+              <div className="relative z-10 bg-[#0D0E12]/80 backdrop-blur-xl rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 border border-white/15 shadow-2xl grid grid-cols-2 sm:grid-cols-4 gap-3.5 sm:gap-5 items-center">
                 <div className="flex flex-col items-start">
                   <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-200 flex items-center justify-center mb-1.5">
                     <Bookmark className="w-4 h-4 fill-white/15" />

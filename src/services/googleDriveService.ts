@@ -839,9 +839,20 @@ export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFi
       const matchedParentId = isDirectVaultChild
         ? undefined
         : parents.find((pid) => folderInfoById.has(pid));
-      const parentFolderInfo = matchedParentId ? folderInfoById.get(matchedParentId) : undefined;
+      // Walk up nested item subfolders (Pinora Media > [Board] > [ItemSubfolder] > file)
+      // so recovered files always map to their top-level Board folder, never creating a phantom board per item subfolder.
+      let boardFolderId = matchedParentId;
+      let boardFolderInfo = boardFolderId ? folderInfoById.get(boardFolderId) : undefined;
+      const visitedFolders = new Set<string>();
+      while (boardFolderId && boardFolderInfo && !visitedFolders.has(boardFolderId)) {
+        visitedFolders.add(boardFolderId);
+        const upperFolderId = boardFolderInfo.parents.find((pid) => folderInfoById.has(pid));
+        if (!upperFolderId) break;
+        boardFolderId = upperFolderId;
+        boardFolderInfo = folderInfoById.get(upperFolderId);
+      }
       const isInsideVaultBoard = Boolean(
-        vaultFolderId && parentFolderInfo?.parents.includes(vaultFolderId)
+        vaultFolderId && boardFolderInfo?.parents.includes(vaultFolderId)
       );
       results.push({
         id: f.id,
@@ -853,8 +864,8 @@ export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFi
         videoDurationMillis: f.videoMediaMetadata?.durationMillis
           ? Number(f.videoMediaMetadata.durationMillis)
           : undefined,
-        parentFolderId: matchedParentId,
-        parentFolderName: parentFolderInfo?.name,
+        parentFolderId: boardFolderId,
+        parentFolderName: boardFolderInfo?.name,
         isPrivate: isDirectVaultChild || isInsideVaultBoard,
       });
     }
