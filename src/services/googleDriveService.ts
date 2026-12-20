@@ -834,6 +834,9 @@ export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFi
 
     for (const f of data.files || []) {
       if (!f.id) continue;
+      // Skip client-side encrypted Private Vault files (.pvault) from Drive auto-discovery
+      // so locked vault blobs are never imported as loose unencrypted cards.
+      if (f.name && f.name.toLowerCase().endsWith('.pvault')) continue;
       const parents = f.parents || [];
       const isDirectVaultChild = Boolean(vaultFolderId && parents.includes(vaultFolderId));
       const matchedParentId = isDirectVaultChild

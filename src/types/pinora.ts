@@ -20,6 +20,7 @@ export interface ExtractedMediaItem {
   fileName?: string;
   fileSizeMB?: number;
   mimeType?: string;
+  isEncrypted?: boolean;
 }
 
 export interface SavedItem {
@@ -43,6 +44,7 @@ export interface SavedItem {
   localMediaId?: string;
   localOnlyReason?: string;
   privateOriginBoardId?: string;
+  isEncrypted?: boolean;
   createdAt: string;
 }
 
@@ -90,6 +92,20 @@ export interface TrashedItem {
   trashedAtMs?: number;
 }
 
+export interface PrivateVaultCryptoBundle {
+  version: 1;
+  kdf: 'PBKDF2-SHA256';
+  iterations: number;
+  saltB64: string;
+  wrapIvB64: string;
+  wrappedKeyB64: string;
+  recoverySaltB64: string;
+  recoveryWrapIvB64: string;
+  recoveryWrappedKeyB64: string;
+  encryptedRecoveryKeyIvB64?: string;
+  encryptedRecoveryKeyB64?: string;
+}
+
 export interface PinoraState {
   version: number;
   profile: UserProfile;
@@ -101,6 +117,7 @@ export interface PinoraState {
   maxStorageMB: number;
   driveCapMB?: number;
   privatePasscodeHash?: string;
+  privateVaultCrypto?: PrivateVaultCryptoBundle;
   privateAutoLockMinutes?: number;
   notifications: PinoraNotification[];
   updatedAt: number;

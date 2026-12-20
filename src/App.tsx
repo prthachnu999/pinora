@@ -83,8 +83,20 @@ import {
   isItemArchivedToDrive,
   removeBoardDriveFolder,
   removeMediaAssets,
+  syncItemEncryptionForPrivacyScope,
   uploadMediaFile,
 } from './services/mediaService';
+import {
+  clearActiveVaultKey,
+  createVaultCryptoBundle,
+  getActiveVaultKey,
+  hasActiveVaultKey,
+  revealRecoveryKeyFromBundle,
+  rewrapVaultBundleWithNewPasscode,
+  setActiveVaultKey,
+  unlockVaultWithPasscode,
+  unlockVaultWithRecoveryKey,
+} from './services/vaultCryptoService';
 import {
   clearDriveRefreshToken,
   clearDriveToken,
@@ -469,12 +481,15 @@ export default function App() {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
 
-  // Private Space (RAM-only unlock state — auto-locks on app close/refresh or timer)
+  // Private Space (RAM-only unlock state + AES-256-GCM Master Key — auto-locks on app close/refresh or timer)
   const [privateUnlocked, setPrivateUnlocked] = useState(false);
-  const [privateModalMode, setPrivateModalMode] = useState<'setup' | 'unlock' | 'settings' | null>(null);
+  const [privateModalMode, setPrivateModalMode] = useState<'setup' | 'unlock' | 'recovery' | 'settings' | null>(null);
   const [privatePassInput, setPrivatePassInput] = useState('');
   const [privatePassConfirm, setPrivatePassConfirm] = useState('');
   const [privateCurrentPassInput, setPrivateCurrentPassInput] = useState('');
+  const [privateRecoveryKeyInput, setPrivateRecoveryKeyInput] = useState('');
+  const [privateRecoveryKeyDisplay, setPrivateRecoveryKeyDisplay] = useState<string | null>(null);
+  const [privateRecoveryCopied, setPrivateRecoveryCopied] = useState(false);
   const [privatePassError, setPrivatePassError] = useState<string | null>(null);
   const [showPrivatePass, setShowPrivatePass] = useState(false);
   const [privateAutoLockDraft, setPrivateAutoLockDraft] = useState<number>(5);
@@ -1281,6 +1296,7 @@ export default function App() {
               driveFileId: uploaded.driveFileId,
               localMediaId: uploaded.localMediaId,
               storagePath: uploaded.storagePath,
+              isEncrypted: uploaded.isEncrypted,
               createdAt: 'เมื่อสักครู่',
             };
           } else {
@@ -3428,6 +3444,19 @@ export default function App() {
             ),
           }));
         }
+        if (hasActiveVaultKey()) {
+          await syncPrivacyEncryptionInBackground(
+            boardsToSync.flatMap((b) =>
+              b.items.map((item) => ({
+                item,
+                folderName: b.title,
+                folderId: resolvedFolderMap.get(b.id) || b.driveFolderId,
+                targetIsPrivate: makePrivate,
+              }))
+            ),
+            uidForDrive
+          );
+        }
       })();
     }
     setBoardSelectMode(false);
@@ -3561,6 +3590,17 @@ export default function App() {
                 b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedId } : b
               ),
             }));
+          }
+          if (sourceIsPrivate !== targetIsPrivate && hasActiveVaultKey()) {
+            await syncPrivacyEncryptionInBackground(
+              itemsToMove.map((item) => ({
+                item,
+                folderName: targetFolderName,
+                folderId: resolvedId || destBoard?.driveFolderId,
+                targetIsPrivate,
+              })),
+              uidForDrive
+            );
           }
         })();
       }
@@ -3887,12 +3927,88 @@ export default function App() {
   // PRIVATE SPACE (PASSCODE & AUTO-LOCK)
   // --------------------------------------------------------------------------
 
+  const syncPrivacyEncryptionInBackground = useCallback(
+    async (
+      jobs: Array<{
+        item: SavedItem;
+        folderName?: string;
+        folderId?: string;
+        targetIsPrivate: boolean;
+      }>,
+      uidForDrive: string
+    ) => {
+      if (!uidForDrive || !hasActiveVaultKey() || jobs.length === 0) return;
+      for (const job of jobs) {
+        if (!hasActiveVaultKey()) break;
+        const res = await syncItemEncryptionForPrivacyScope(
+          job.item,
+          job.targetIsPrivate,
+          uidForDrive,
+          { folderName: job.folderName, folderId: job.folderId }
+        );
+        if (res.changed) {
+          const nextItem = res.updatedItem;
+          updateState((prev) => ({
+            ...prev,
+            boards: prev.boards.map((b) => ({
+              ...b,
+              items: b.items.map((it) => (it.id === nextItem.id ? nextItem : it)),
+            })),
+            looseItems: (prev.looseItems ?? []).map((it) => (it.id === nextItem.id ? nextItem : it)),
+            privateLooseItems: (prev.privateLooseItems ?? []).map((it) =>
+              it.id === nextItem.id ? nextItem : it
+            ),
+          }));
+        }
+      }
+    },
+    [updateState]
+  );
+
+  const upgradeUnencryptedPrivateItemsInBackground = useCallback(
+    (snap: PinoraState, uidForDrive?: string) => {
+      if (!uidForDrive || !hasActiveVaultKey()) return;
+      const pendingJobs: Array<{
+        item: SavedItem;
+        folderName?: string;
+        folderId?: string;
+        targetIsPrivate: boolean;
+      }> = [];
+      const needsEncrypt = (it: SavedItem) => {
+        if (it.mediaItems && it.mediaItems.length > 0) {
+          return it.mediaItems.some((s) => Boolean(s.driveFileId || s.localMediaId) && !s.isEncrypted);
+        }
+        return Boolean(it.driveFileId || it.localMediaId) && !it.isEncrypted;
+      };
+      for (const b of snap.boards) {
+        if (!b.isPrivate || b.isTrashed) continue;
+        for (const it of b.items) {
+          if (needsEncrypt(it)) {
+            pendingJobs.push({ item: it, folderName: b.title, folderId: b.driveFolderId, targetIsPrivate: true });
+          }
+        }
+      }
+      for (const it of snap.privateLooseItems ?? []) {
+        if (needsEncrypt(it)) {
+          pendingJobs.push({ item: it, targetIsPrivate: true });
+        }
+      }
+      if (pendingJobs.length > 0) {
+        void syncPrivacyEncryptionInBackground(pendingJobs, uidForDrive);
+      }
+    },
+    [syncPrivacyEncryptionInBackground]
+  );
+
   const closePrivateModal = useCallback(() => {
     privateUnlockInPlaceRef.current = false;
     setPrivateModalMode(null);
     setPrivatePassInput('');
     setPrivatePassConfirm('');
     setPrivateCurrentPassInput('');
+    setPrivateRecoveryKeyInput('');
+    setPrivateRecoveryKeyDisplay(null);
+    setPrivateRecoveryCopied(false);
     setPrivatePassError(null);
     setShowPrivatePass(false);
     setPendingPrivateBoardId(null);
@@ -3902,7 +4018,9 @@ export default function App() {
 
   const lockPrivateSpace = useCallback(
     (silent = false) => {
+      clearActiveVaultKey();
       setPrivateUnlocked(false);
+      setPrivateRecoveryKeyDisplay(null);
       setNav((cur) => (cur === 'private' ? 'home' : cur));
       setSelectedBoardId((curId) => {
         if (!curId) return null;
@@ -4018,6 +4136,17 @@ export default function App() {
                 }));
               }
             }
+            if (hasActiveVaultKey() && target.items.length > 0) {
+              await syncPrivacyEncryptionInBackground(
+                target.items.map((item) => ({
+                  item,
+                  folderName: target.title,
+                  folderId: folderIdToMove,
+                  targetIsPrivate: nextPrivate,
+                })),
+                uidForDrive
+              );
+            }
           })();
         }
       }
@@ -4041,6 +4170,8 @@ export default function App() {
       return;
     }
     const hash = await hashPasscode(pass);
+    const { bundle: vaultCryptoBundle, masterKey } = await createVaultCryptoBundle(pass);
+    setActiveVaultKey(masterKey);
     const idsToMove = new Set<string>([
       ...(pendingPrivateBoardId ? [pendingPrivateBoardId] : []),
       ...pendingPrivateBoardIds,
@@ -4100,6 +4231,7 @@ export default function App() {
       return {
         ...prev,
         privatePasscodeHash: hash,
+        privateVaultCrypto: vaultCryptoBundle,
         privateAutoLockMinutes: privateAutoLockDraft,
         boards: nextBoards,
         looseItems: nextLoose,
@@ -4145,6 +4277,30 @@ export default function App() {
             ),
           }));
         }
+        if (hasActiveVaultKey()) {
+          const encryptJobs: Array<{ item: SavedItem; folderName?: string; folderId?: string; targetIsPrivate: boolean }> = [];
+          for (const b of pendingBoardsToVault) {
+            for (const it of b.items) {
+              encryptJobs.push({
+                item: it,
+                folderName: b.title,
+                folderId: resolvedFolderMap.get(b.id) || b.driveFolderId,
+                targetIsPrivate: true,
+              });
+            }
+          }
+          if (pendingItems && pendingItems.itemIds.length > 0) {
+            const itemSet = new Set(pendingItems.itemIds);
+            const srcItems =
+              pendingItems.sourceBoardId === LOOSE_BOARD_ID
+                ? looseItems
+                : state.boards.find((b) => b.id === pendingItems.sourceBoardId)?.items ?? [];
+            for (const it of srcItems) {
+              if (itemSet.has(it.id)) encryptJobs.push({ item: it, targetIsPrivate: true });
+            }
+          }
+          await syncPrivacyEncryptionInBackground(encryptJobs, uidForDrive);
+        }
       })();
     }
     const keepInPlace = privateUnlockInPlaceRef.current && idsToMove.size === 0 && !(pendingItems && pendingItems.itemIds.length > 0);
@@ -4180,34 +4336,110 @@ export default function App() {
       setPrivatePassError('กรุณากรอกรหัสผ่าน');
       return;
     }
-    const hash = await hashPasscode(pass);
-    if (hash !== state.privatePasscodeHash) {
-      setPrivatePassError('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่');
-      return;
+    let upgradedCrypto = false;
+    if (state.privateVaultCrypto) {
+      const masterKey = await unlockVaultWithPasscode(pass, state.privateVaultCrypto);
+      if (!masterKey) {
+        setPrivatePassError('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่');
+        return;
+      }
+      setActiveVaultKey(masterKey);
+    } else {
+      const hash = await hashPasscode(pass);
+      if (hash !== state.privatePasscodeHash) {
+        setPrivatePassError('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่');
+        return;
+      }
+      const { bundle, masterKey } = await createVaultCryptoBundle(pass);
+      setActiveVaultKey(masterKey);
+      upgradedCrypto = true;
+      updateState((prev) => ({
+        ...prev,
+        privateVaultCrypto: bundle,
+      }));
     }
     const keepInPlace = privateUnlockInPlaceRef.current;
     privateLastActiveRef.current = Date.now();
     setPrivateUnlocked(true);
+    upgradeUnencryptedPrivateItemsInBackground(state, authUser?.id);
     if (!keepInPlace) {
       setNav('private');
       setQuickFilter('all');
     }
     closePrivateModal();
-    if (keepInPlace) {
+    if (upgradedCrypto) {
+      showToast('ปลดล็อกและเปิดเข้ารหัส AES-256 สำหรับพื้นที่ส่วนตัวแล้ว');
+    } else if (keepInPlace) {
       showToast('ปลดล็อกแล้ว — เลือกบอร์ดส่วนตัวได้เลย');
     }
+  };
+
+  const handlePrivateRecoverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!state.privateVaultCrypto) {
+      setPrivatePassError('ยังไม่มีคีย์สำรองสำหรับบัญชีนี้');
+      return;
+    }
+    const recKey = privateRecoveryKeyInput.trim();
+    if (!recKey) {
+      setPrivatePassError('กรุณากรอกคีย์สำรอง (PNR-...)');
+      return;
+    }
+    const nextPass = privatePassInput.trim();
+    if (nextPass.length < 4) {
+      setPrivatePassError('รหัสผ่านใหม่ต้องมีอย่างน้อย 4 ตัวอักษรหรือตัวเลข');
+      return;
+    }
+    if (nextPass !== privatePassConfirm.trim()) {
+      setPrivatePassError('ยืนยันรหัสผ่านใหม่ไม่ตรงกัน');
+      return;
+    }
+    const masterKey = await unlockVaultWithRecoveryKey(recKey, state.privateVaultCrypto);
+    if (!masterKey) {
+      setPrivatePassError('คีย์สำรองไม่ถูกต้อง กรุณาตรวจสอบตัวอักษรอีกครั้ง');
+      return;
+    }
+    const nextHash = await hashPasscode(nextPass);
+    const nextBundle = await rewrapVaultBundleWithNewPasscode(masterKey, nextPass, state.privateVaultCrypto);
+    setActiveVaultKey(masterKey);
+    updateState((prev) => ({
+      ...prev,
+      privatePasscodeHash: nextHash,
+      privateVaultCrypto: nextBundle,
+    }));
+    const keepInPlace = privateUnlockInPlaceRef.current;
+    privateLastActiveRef.current = Date.now();
+    setPrivateUnlocked(true);
+    upgradeUnencryptedPrivateItemsInBackground(state, authUser?.id);
+    if (!keepInPlace) {
+      setNav('private');
+      setQuickFilter('all');
+    }
+    closePrivateModal();
+    showToast('กู้คืนพื้นที่ส่วนตัวและตั้งรหัสผ่านใหม่เรียบร้อยแล้ว');
   };
 
   const handlePrivateSettingsSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const wantChangePass = Boolean(privateCurrentPassInput.trim() || privatePassInput.trim() || privatePassConfirm.trim());
     let nextHash = state.privatePasscodeHash;
+    let nextVaultCrypto = state.privateVaultCrypto;
 
     if (wantChangePass) {
-      const curHash = await hashPasscode(privateCurrentPassInput.trim());
-      if (curHash !== state.privatePasscodeHash) {
-        setPrivatePassError('รหัสผ่านปัจจุบันไม่ถูกต้อง');
-        return;
+      const curPass = privateCurrentPassInput.trim();
+      let verifiedMasterKey: CryptoKey | null = getActiveVaultKey();
+      if (state.privateVaultCrypto) {
+        verifiedMasterKey = await unlockVaultWithPasscode(curPass, state.privateVaultCrypto);
+        if (!verifiedMasterKey) {
+          setPrivatePassError('รหัสผ่านปัจจุบันไม่ถูกต้อง');
+          return;
+        }
+      } else {
+        const curHash = await hashPasscode(curPass);
+        if (curHash !== state.privatePasscodeHash) {
+          setPrivatePassError('รหัสผ่านปัจจุบันไม่ถูกต้อง');
+          return;
+        }
       }
       const nextPass = privatePassInput.trim();
       if (nextPass.length < 4) {
@@ -4219,17 +4451,43 @@ export default function App() {
         return;
       }
       nextHash = await hashPasscode(nextPass);
+      if (verifiedMasterKey && state.privateVaultCrypto) {
+        nextVaultCrypto = await rewrapVaultBundleWithNewPasscode(verifiedMasterKey, nextPass, state.privateVaultCrypto);
+        setActiveVaultKey(verifiedMasterKey);
+      } else {
+        const created = await createVaultCryptoBundle(nextPass);
+        nextVaultCrypto = created.bundle;
+        setActiveVaultKey(created.masterKey);
+      }
     }
 
     updateState((prev) => ({
       ...prev,
       privatePasscodeHash: nextHash,
+      privateVaultCrypto: nextVaultCrypto,
       privateAutoLockMinutes: privateAutoLockDraft,
     }));
     privateLastActiveRef.current = Date.now();
     closePrivateModal();
     showToast(wantChangePass ? 'เปลี่ยนรหัสและบันทึกการตั้งค่าแล้ว' : 'บันทึกเวลาล็อกอัตโนมัติแล้ว');
   };
+
+  // Load decrypted Recovery Key when viewing Private Vault Settings while unlocked
+  useEffect(() => {
+    if (privateModalMode !== 'settings' || !privateUnlocked || !state.privateVaultCrypto) {
+      setPrivateRecoveryKeyDisplay(null);
+      return;
+    }
+    const activeKey = getActiveVaultKey();
+    if (!activeKey) return;
+    let cancelled = false;
+    void revealRecoveryKeyFromBundle(activeKey, state.privateVaultCrypto).then((keyStr) => {
+      if (!cancelled) setPrivateRecoveryKeyDisplay(keyStr);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [privateModalMode, privateUnlocked, state.privateVaultCrypto]);
 
   // Auto-lock on inactivity or returning from background longer than configured timer
   useEffect(() => {
@@ -4285,7 +4543,9 @@ export default function App() {
 
   // Lock automatically whenever the signed-in account changes or signs out
   useEffect(() => {
+    clearActiveVaultKey();
     setPrivateUnlocked(false);
+    setPrivateRecoveryKeyDisplay(null);
     setNav((cur) => (cur === 'private' ? 'home' : cur));
   }, [authUser?.id]);
 
@@ -4929,6 +5189,7 @@ export default function App() {
           storagePath: res.storagePath,
           localMediaId: res.localMediaId,
           localOnlyReason: res.localOnlyReason,
+          isEncrypted: res.isEncrypted,
           createdAt: 'เมื่อสักครู่',
         });
 
@@ -10616,14 +10877,18 @@ export default function App() {
                       ? 'ตั้งรหัสพื้นที่ส่วนตัว'
                       : privateModalMode === 'unlock'
                       ? 'ปลดล็อกพื้นที่ส่วนตัว'
+                      : privateModalMode === 'recovery'
+                      ? 'กู้คืนพื้นที่ส่วนตัวด้วยคีย์สำรอง'
                       : 'ตั้งค่าพื้นที่ส่วนตัว'}
                   </h3>
                   <p className="text-[11.5px] text-zinc-400">
                     {privateModalMode === 'setup'
-                      ? 'ใช้ตัวเลข PIN หรือรหัสผ่านอย่างน้อย 4 ตัว'
+                      ? 'เข้ารหัสไฟล์ AES-256 อัตโนมัติ (รหัสอย่างน้อย 4 ตัว)'
                       : privateModalMode === 'unlock'
-                      ? 'ใส่รหัสเพื่อเข้าดูบอร์ดที่ซ่อนไว้'
-                      : 'ปรับเวลาล็อกอัตโนมัติหรือเปลี่ยนรหัสผ่าน'}
+                      ? 'ใส่รหัสเพื่อถอดรหัสและเข้าดูบอร์ดส่วนตัว'
+                      : privateModalMode === 'recovery'
+                      ? 'ใส่คีย์สำรอง (PNR-...) เพื่อตั้งรหัสผ่านใหม่โดยไม่เสียไฟล์'
+                      : 'เวลาล็อกอัตโนมัติ คีย์สำรอง AES-256 และรหัสผ่าน'}
                   </p>
                 </div>
               </div>
@@ -10668,6 +10933,84 @@ export default function App() {
                 >
                   ปลดล็อก
                 </button>
+                {state.privateVaultCrypto && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrivatePassInput('');
+                      setPrivatePassConfirm('');
+                      setPrivateRecoveryKeyInput('');
+                      setPrivatePassError(null);
+                      setPrivateModalMode('recovery');
+                    }}
+                    className="w-full text-center text-[11.5px] text-zinc-400 hover:text-zinc-200 transition-colors pt-0.5"
+                  >
+                    ลืมรหัสผ่าน? ใช้คีย์สำรองกู้คืน
+                  </button>
+                )}
+              </form>
+            )}
+
+            {privateModalMode === 'recovery' && (
+              <form onSubmit={handlePrivateRecoverySubmit} className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] text-zinc-300 font-medium">คีย์สำรอง (Recovery Key)</label>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={privateRecoveryKeyInput}
+                    onChange={(e) => {
+                      setPrivateRecoveryKeyInput(e.target.value);
+                      setPrivatePassError(null);
+                    }}
+                    placeholder="PNR-XXXX-XXXX-XXXX-XXXX-XXXX"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[12.5px] font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-[12px] text-zinc-300 font-medium">ตั้งรหัสผ่านใหม่ (อย่างน้อย 4 ตัว)</label>
+                  <input
+                    type={showPrivatePass ? 'text' : 'password'}
+                    value={privatePassInput}
+                    onChange={(e) => {
+                      setPrivatePassInput(e.target.value);
+                      setPrivatePassError(null);
+                    }}
+                    placeholder="รหัสผ่านใหม่"
+                    className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                  />
+                </div>
+                <input
+                  type={showPrivatePass ? 'text' : 'password'}
+                  value={privatePassConfirm}
+                  onChange={(e) => {
+                    setPrivatePassConfirm(e.target.value);
+                    setPrivatePassError(null);
+                  }}
+                  placeholder="ยืนยันรหัสผ่านใหม่"
+                  className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                />
+                {privatePassError && (
+                  <p className="text-[12px] text-rose-400">{privatePassError}</p>
+                )}
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPrivatePassError(null);
+                      setPrivateModalMode('unlock');
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-white/[0.08] hover:bg-white/15 text-zinc-200 text-[12.5px] font-medium"
+                  >
+                    ย้อนกลับ
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-semibold text-[13px] transition-colors"
+                  >
+                    กู้คืนและตั้งรหัสใหม่
+                  </button>
+                </div>
               </form>
             )}
 
@@ -10745,6 +11088,34 @@ export default function App() {
                     options={PRIVATE_AUTOLOCK_OPTIONS}
                   />
                 </div>
+                {privateRecoveryKeyDisplay && (
+                  <div className="p-3 rounded-xl bg-emerald-500/[0.07] border border-emerald-400/20 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] font-semibold text-emerald-300">
+                        เข้ารหัส AES-256 เปิดใช้งานอยู่
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(privateRecoveryKeyDisplay);
+                          setPrivateRecoveryCopied(true);
+                          showToast('คัดลอกคีย์สำรองแล้ว — แนะนำเก็บไว้ในที่ปลอดภัย');
+                          window.setTimeout(() => setPrivateRecoveryCopied(false), 2500);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 text-[11px] font-medium transition-colors"
+                      >
+                        {privateRecoveryCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {privateRecoveryCopied ? 'คัดลอกแล้ว' : 'คัดลอกคีย์สำรอง'}
+                      </button>
+                    </div>
+                    <p className="text-[11px] font-mono text-zinc-200 bg-black/40 px-2.5 py-1.5 rounded-lg select-all break-all">
+                      {privateRecoveryKeyDisplay}
+                    </p>
+                    <p className="text-[10.5px] text-zinc-400 leading-relaxed">
+                      ไฟล์ในพื้นที่ส่วนตัวถูกเข้ารหัสเป็น .pvault บน Google Drive ไม่มีใครเปิดดูได้หากไม่มีรหัสผ่าน — เก็บคีย์นี้ไว้กู้คืนหากลืมรหัส
+                    </p>
+                  </div>
+                )}
                 <div className="pt-2 border-t border-white/10 space-y-2.5">
                   <p className="text-[12px] font-medium text-zinc-300">
                     เปลี่ยนรหัสผ่าน (เว้นว่างไว้ถ้าไม่ต้องการเปลี่ยน)

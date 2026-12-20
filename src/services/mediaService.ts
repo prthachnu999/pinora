@@ -13,6 +13,12 @@ import {
   uploadFileToGoogleDrive,
 } from './googleDriveService';
 import { buildMediaProxyUrl, shouldProxyMediaUrl } from './linkPreviewService';
+import {
+  decryptVaultBlobIfNeeded,
+  encryptFileForVault,
+  hasActiveVaultKey,
+  isEncryptedVaultBlob,
+} from './vaultCryptoService';
 import type { ExtractedMediaItem, ItemType, SavedItem } from '../types/pinora';
 
 const IDB_NAME = 'pinora_media_store_v1';
@@ -270,18 +276,23 @@ export async function uploadMediaFile(
   storagePath?: string;
   localMediaId: string;
   cloudUploaded: boolean;
+  isEncrypted?: boolean;
   provider?: 'gdrive' | 'supabase' | 'local';
   localOnlyReason?: string;
   cloudError?: string;
 }> {
   const localMediaId = itemId;
-  // Always save locally in IndexedDB for instant 0ms playback & offline access
-  await saveLocalBlob(localMediaId, file);
+  const shouldEncrypt = Boolean(driveFolder?.isPrivate && hasActiveVaultKey());
+  const storageFile = shouldEncrypt ? await encryptFileForVault(file) : file;
+
+  // Always save locally in IndexedDB (encrypted when private vault is active) for 0ms playback & offline access
+  await saveLocalBlob(localMediaId, storageFile);
 
   if (!userId) {
     return {
       localMediaId,
       cloudUploaded: false,
+      isEncrypted: shouldEncrypt || undefined,
       provider: 'local',
       localOnlyReason: 'เก็บในเครื่อง (ยังไม่ได้ล็อกอิน)',
     };
@@ -292,7 +303,7 @@ export async function uploadMediaFile(
   if (driveToken) {
     try {
       const { fileId, folderId } = await uploadFileToGoogleDrive(
-        file,
+        storageFile,
         driveToken,
         userId,
         onProgress,
@@ -305,15 +316,17 @@ export async function uploadMediaFile(
         driveFolderId: folderId,
         localMediaId,
         cloudUploaded: true,
+        isEncrypted: shouldEncrypt || undefined,
         provider: 'gdrive',
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'อัปโหลด Google Drive ไม่สำเร็จ';
       // If Drive auth expired or API not enabled yet, fall through gracefully
-      if (file.size / (1024 * 1024) > MAX_SUPABASE_FILE_SIZE_MB) {
+      if (storageFile.size / (1024 * 1024) > MAX_SUPABASE_FILE_SIZE_MB) {
         return {
           localMediaId,
           cloudUploaded: false,
+          isEncrypted: shouldEncrypt || undefined,
           provider: 'local',
           localOnlyReason:
             msg === 'DRIVE_AUTH_EXPIRED'
@@ -326,12 +339,12 @@ export async function uploadMediaFile(
   }
 
   // 2. Fallback: Supabase Storage (for files <= 48 MB when Google Drive isn't connected yet)
-  const sizeMB = file.size / (1024 * 1024);
+  const sizeMB = storageFile.size / (1024 * 1024);
   if (supabase && sizeMB <= MAX_SUPABASE_FILE_SIZE_MB) {
-    const ext = file.name.includes('.') ? `.${file.name.split('.').pop()?.toLowerCase()}` : '';
+    const ext = storageFile.name.includes('.') ? `.${storageFile.name.split('.').pop()?.toLowerCase()}` : '';
     const storagePath = `${userId}/${itemId}${ext}`;
-    const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(storagePath, file, {
-      contentType: file.type || 'application/octet-stream',
+    const { error } = await supabase.storage.from(MEDIA_BUCKET).upload(storagePath, storageFile, {
+      contentType: storageFile.type || 'application/octet-stream',
       upsert: true,
     });
     if (!error) {
@@ -339,6 +352,7 @@ export async function uploadMediaFile(
         storagePath,
         localMediaId,
         cloudUploaded: true,
+        isEncrypted: shouldEncrypt || undefined,
         provider: 'supabase',
       };
     }
@@ -347,6 +361,7 @@ export async function uploadMediaFile(
   return {
     localMediaId,
     cloudUploaded: false,
+    isEncrypted: shouldEncrypt || undefined,
     provider: 'local',
     localOnlyReason: 'เก็บในเครื่อง (กดเชื่อมต่อ Google Drive เพื่อซิงค์ข้ามเครื่อง)',
   };
@@ -363,19 +378,27 @@ export async function resolvePlayableMediaUrl(
   const driveCacheKey = item.driveFileId ? `drive_${item.driveFileId}` : undefined;
   const primaryCacheKey = item.localMediaId || driveCacheKey;
 
+  const toPlayableObjectUrl = async (rawBlob: Blob): Promise<{ url: string | null; revoke?: () => void }> => {
+    try {
+      const decrypted = await decryptVaultBlobIfNeeded(rawBlob);
+      const objectUrl = URL.createObjectURL(decrypted.blob);
+      return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
+    } catch {
+      return { url: null };
+    }
+  };
+
   // 1. Try local IndexedDB blob first (zero latency, works offline!)
   if (primaryCacheKey) {
     const blob = await getLocalBlob(primaryCacheKey);
     if (blob) {
-      const objectUrl = URL.createObjectURL(blob);
-      return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
+      return toPlayableObjectUrl(blob);
     }
   }
   if (driveCacheKey && driveCacheKey !== primaryCacheKey) {
     const cachedDriveBlob = await getLocalBlob(driveCacheKey);
     if (cachedDriveBlob) {
-      const objectUrl = URL.createObjectURL(cachedDriveBlob);
-      return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
+      return toPlayableObjectUrl(cachedDriveBlob);
     }
   }
 
@@ -413,17 +436,18 @@ export async function resolvePlayableMediaUrl(
         }
       }
       if (blob && !options?.signal?.aborted) {
-        // Cache locally so next time this file opens in 0ms!
+        // Cache raw (encrypted when private) blob locally so next time this file opens in 0ms!
         if (primaryCacheKey) {
           void saveLocalBlob(primaryCacheKey, blob);
         }
-        const objectUrl = URL.createObjectURL(blob);
-        return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
+        return toPlayableObjectUrl(blob);
       }
     }
     return {
       url: null,
-      driveFallbackUrl: `https://drive.google.com/file/d/${item.driveFileId}/view`,
+      driveFallbackUrl: item.isEncrypted
+        ? undefined
+        : `https://drive.google.com/file/d/${item.driveFileId}/view`,
     };
   }
 
@@ -473,13 +497,22 @@ export async function resolveSlideMediaBlob(
   const driveCacheKey = slide.driveFileId ? `drive_${slide.driveFileId}` : undefined;
   const primaryCacheKey = slide.localMediaId || driveCacheKey;
 
+  const unwrapIfEncrypted = async (rawBlob: Blob): Promise<Blob | null> => {
+    try {
+      const decrypted = await decryptVaultBlobIfNeeded(rawBlob);
+      return decrypted.blob;
+    } catch {
+      return null;
+    }
+  };
+
   if (primaryCacheKey) {
     const local = await getLocalBlob(primaryCacheKey);
-    if (local) return local;
+    if (local) return unwrapIfEncrypted(local);
   }
   if (driveCacheKey && driveCacheKey !== primaryCacheKey) {
     const cachedDrive = await getLocalBlob(driveCacheKey);
-    if (cachedDrive) return cachedDrive;
+    if (cachedDrive) return unwrapIfEncrypted(cachedDrive);
   }
 
   if (!slide.driveFileId) return null;
@@ -509,7 +542,7 @@ export async function resolveSlideMediaBlob(
     if (primaryCacheKey) {
       void saveLocalBlob(primaryCacheKey, blob);
     }
-    return blob;
+    return unwrapIfEncrypted(blob);
   }
   return null;
 }
@@ -679,9 +712,11 @@ export async function archiveItemMediaToDrive(
 
     const { ext, mime } = inferSlideArchiveMeta(s, blob.type);
     const fileName = `${baseTitle}${suffix}.${ext}`;
-    const file = new File([blob], fileName, { type: mime });
+    const rawFile = new File([blob], fileName, { type: mime });
+    const shouldEncrypt = Boolean(driveFolder?.isPrivate && hasActiveVaultKey());
+    const storageFile = shouldEncrypt ? await encryptFileForVault(rawFile) : rawFile;
     const slideLocalId = `${item.id}_slide_${idx}`;
-    await saveLocalBlob(slideLocalId, file);
+    await saveLocalBlob(slideLocalId, storageFile);
 
     onProgress?.({
       current: p + 1,
@@ -693,7 +728,7 @@ export async function archiveItemMediaToDrive(
 
     const tryUpload = async (token: string) =>
       uploadFileToGoogleDrive(
-        file,
+        storageFile,
         token,
         userId,
         (filePct) => {
@@ -732,7 +767,7 @@ export async function archiveItemMediaToDrive(
       if (uploaded.folderId && !resolvedFolderId) {
         resolvedFolderId = uploaded.folderId;
       }
-      const sizeMB = +(file.size / (1024 * 1024)).toFixed(2);
+      const sizeMB = +(rawFile.size / (1024 * 1024)).toFixed(2);
       nextSlides[idx] = {
         ...s,
         driveFileId: uploaded.fileId,
@@ -740,6 +775,7 @@ export async function archiveItemMediaToDrive(
         fileName,
         fileSizeMB: sizeMB,
         mimeType: mime,
+        isEncrypted: shouldEncrypt || undefined,
       };
       uploadedCount += 1;
       onProgress?.({
@@ -755,11 +791,13 @@ export async function archiveItemMediaToDrive(
   }
 
   const totalArchivedMB = nextSlides.reduce((sum, s) => sum + (s.fileSizeMB || 0), 0);
+  const anySlideEncrypted = nextSlides.some((s) => Boolean(s.isEncrypted));
   const updatedItem: SavedItem = {
     ...item,
     mediaItems: nextSlides,
     driveFolderId: itemSubfolderId || item.driveFolderId,
     fileSizeMB: totalArchivedMB > 0 ? +totalArchivedMB.toFixed(2) : item.fileSizeMB,
+    isEncrypted: anySlideEncrypted ? true : item.isEncrypted,
   };
 
   onProgress?.({
@@ -957,11 +995,13 @@ export async function appendStudioFilesToItem(
   );
 
   const addedSlides: ExtractedMediaItem[] = [];
+  const shouldEncrypt = Boolean(driveFolder?.isPrivate && hasActiveVaultKey());
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const kindInfo = classifyFile(file);
     const localId = `${item.id}_studio_${Date.now()}_${i}`;
-    await saveLocalBlob(localId, file);
+    const storageFile = shouldEncrypt ? await encryptFileForVault(file) : file;
+    await saveLocalBlob(localId, storageFile);
 
     let thumb: string | undefined;
     if (kindInfo === 'image') {
@@ -975,7 +1015,7 @@ export async function appendStudioFilesToItem(
     if (driveToken && userId && itemSubfolderId) {
       try {
         const uploaded = await uploadFileToGoogleDrive(
-          file,
+          storageFile,
           driveToken,
           userId,
           undefined,
@@ -1010,6 +1050,7 @@ export async function appendStudioFilesToItem(
       fileName: file.name,
       fileSizeMB: sizeMB,
       mimeType: file.type || 'application/octet-stream',
+      isEncrypted: shouldEncrypt || undefined,
     });
   }
 
@@ -1022,9 +1063,181 @@ export async function appendStudioFilesToItem(
     driveFolderId: itemSubfolderId || item.driveFolderId,
     thumbnail: item.thumbnail || addedSlides.find((s) => s.thumb)?.thumb,
     fileSizeMB: totalMB > 0 ? +totalMB.toFixed(2) : item.fileSizeMB,
+    isEncrypted: shouldEncrypt ? true : item.isEncrypted,
   };
 
   return { updatedItem, boardDriveFolderId: resolvedBoardFolderId };
+}
+
+/**
+ * Synchronizes client-side AES-256-GCM encryption for an item's Drive + IndexedDB files
+ * whenever the item moves between Public and Private Vault scopes (or upgrades legacy private files).
+ */
+export async function syncItemEncryptionForPrivacyScope(
+  item: SavedItem,
+  targetIsPrivate: boolean,
+  userId: string,
+  driveFolder?: { folderName?: string; folderId?: string }
+): Promise<{ updatedItem: SavedItem; changed: boolean; driveFolderId?: string }> {
+  if (!hasActiveVaultKey()) {
+    return { updatedItem: item, changed: false, driveFolderId: driveFolder?.folderId };
+  }
+
+  let driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+  if (!driveToken) {
+    return { updatedItem: item, changed: false, driveFolderId: driveFolder?.folderId };
+  }
+
+  let resolvedBoardFolderId = driveFolder?.folderId;
+  let changed = false;
+
+  const transformSingleFile = async (
+    driveFileId: string | undefined,
+    localMediaId: string | undefined,
+    fallbackName: string,
+    fallbackMime: string,
+    explicitParentFolderId?: string
+  ): Promise<{ newDriveFileId?: string; newEncrypted?: boolean; didChange: boolean }> => {
+    if (!driveFileId && !localMediaId) return { didChange: false };
+
+    const driveCacheKey = driveFileId ? `drive_${driveFileId}` : undefined;
+    const primaryCacheKey = localMediaId || driveCacheKey;
+    let rawBlob: Blob | null = null;
+    if (primaryCacheKey) rawBlob = await getLocalBlob(primaryCacheKey);
+    if (!rawBlob && driveCacheKey && driveCacheKey !== primaryCacheKey) {
+      rawBlob = await getLocalBlob(driveCacheKey);
+    }
+    if (!rawBlob && driveFileId && driveToken) {
+      try {
+        rawBlob = await fetchDriveFileBlob(driveFileId, driveToken);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+          const renewed = await refreshDriveTokenFromServer(userId);
+          if (renewed) {
+            driveToken = renewed;
+            rawBlob = await fetchDriveFileBlob(driveFileId, driveToken).catch(() => null);
+          }
+        }
+      }
+    }
+    if (!rawBlob) return { didChange: false };
+
+    const alreadyEncrypted = await isEncryptedVaultBlob(rawBlob);
+    if (targetIsPrivate && alreadyEncrypted) {
+      return { newDriveFileId: driveFileId, newEncrypted: true, didChange: false };
+    }
+    if (!targetIsPrivate && !alreadyEncrypted) {
+      return { newDriveFileId: driveFileId, newEncrypted: false, didChange: false };
+    }
+
+    let nextFile: File;
+    if (targetIsPrivate) {
+      const srcFile = new File([rawBlob], fallbackName || 'file', {
+        type: rawBlob.type || fallbackMime || 'application/octet-stream',
+      });
+      nextFile = await encryptFileForVault(srcFile);
+    } else {
+      const dec = await decryptVaultBlobIfNeeded(rawBlob);
+      nextFile = new File([dec.blob], dec.fileName || fallbackName || 'file', {
+        type: dec.mimeType || fallbackMime || 'application/octet-stream',
+      });
+    }
+
+    let newDriveId = driveFileId;
+    if (driveFileId && driveToken) {
+      try {
+        const uploaded = await uploadFileToGoogleDrive(
+          nextFile,
+          driveToken,
+          userId,
+          undefined,
+          driveFolder?.folderName,
+          resolvedBoardFolderId,
+          targetIsPrivate,
+          explicitParentFolderId
+        );
+        newDriveId = uploaded.fileId;
+        if (uploaded.folderId && !resolvedBoardFolderId) {
+          resolvedBoardFolderId = uploaded.folderId;
+        }
+        // Remove old unencrypted/encrypted Drive file once replacement succeeds
+        if (newDriveId && newDriveId !== driveFileId) {
+          await deleteDriveResourceWithRetry(driveFileId, userId, driveToken);
+          await deleteLocalBlob(`drive_${driveFileId}`);
+        }
+      } catch {
+        return { didChange: false };
+      }
+    }
+
+    if (primaryCacheKey) {
+      await saveLocalBlob(primaryCacheKey, nextFile);
+    }
+    if (newDriveId) {
+      await saveLocalBlob(`drive_${newDriveId}`, nextFile);
+    }
+
+    return {
+      newDriveFileId: newDriveId,
+      newEncrypted: targetIsPrivate,
+      didChange: true,
+    };
+  };
+
+  let nextItem: SavedItem = { ...item };
+
+  if (item.mediaItems && item.mediaItems.length > 0) {
+    const nextSlides = [...item.mediaItems];
+    const sharedMainId = item.driveFileId;
+    let updatedSharedMainId = item.driveFileId;
+    for (let i = 0; i < nextSlides.length; i++) {
+      const s = nextSlides[i];
+      const res = await transformSingleFile(
+        s.driveFileId,
+        s.localMediaId,
+        s.fileName || s.title || `${item.title}_${i + 1}`,
+        s.mimeType || 'application/octet-stream',
+        item.driveFolderId
+      );
+      if (res.didChange) {
+        changed = true;
+        if (sharedMainId && s.driveFileId === sharedMainId && res.newDriveFileId) {
+          updatedSharedMainId = res.newDriveFileId;
+        }
+        nextSlides[i] = {
+          ...s,
+          driveFileId: res.newDriveFileId ?? s.driveFileId,
+          isEncrypted: res.newEncrypted || undefined,
+        };
+      }
+    }
+    if (changed) {
+      nextItem = {
+        ...nextItem,
+        driveFileId: updatedSharedMainId,
+        mediaItems: nextSlides,
+        isEncrypted: targetIsPrivate || undefined,
+      };
+    }
+  } else if (item.driveFileId || item.localMediaId) {
+    const res = await transformSingleFile(
+      item.driveFileId,
+      item.localMediaId,
+      item.fileName || item.title || 'file',
+      item.mimeType || 'application/octet-stream',
+      item.driveFolderId
+    );
+    if (res.didChange) {
+      changed = true;
+      nextItem = {
+        ...nextItem,
+        driveFileId: res.newDriveFileId ?? item.driveFileId,
+        isEncrypted: res.newEncrypted || undefined,
+      };
+    }
+  }
+
+  return { updatedItem: nextItem, changed, driveFolderId: resolvedBoardFolderId };
 }
 
 export interface SupabaseMediaFileSummary {
