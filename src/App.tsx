@@ -96,6 +96,12 @@ import {
   uploadFileToGoogleDrive,
   type DriveQuotaInfo,
 } from './services/googleDriveService';
+import {
+  extractFirstUrl,
+  fetchLinkPreview,
+  getPlatformDisplayName,
+  type LinkPreviewResult,
+} from './services/linkPreviewService';
 import { downloadItemsBundle } from './services/zipService';
 import { MediaViewerModal } from './components/MediaViewerModal';
 import { CustomSelect, type CustomSelectOption } from './components/CustomSelect';
@@ -522,10 +528,16 @@ export default function App() {
   const [inlineNewBoardName, setInlineNewBoardName] = useState('');
   const [saveType, setSaveType] = useState<ItemType>('link');
   const [saveTitle, setSaveTitle] = useState('');
+  const [saveDescription, setSaveDescription] = useState('');
   const [saveTagsInput, setSaveTagsInput] = useState('');
   const [saveUrlOrContent, setSaveUrlOrContent] = useState('');
   const [saveThumbnail, setSaveThumbnail] = useState<string>('');
   const [saveFileSizeMB, setSaveFileSizeMB] = useState<number | undefined>(undefined);
+  const [linkPreview, setLinkPreview] = useState<LinkPreviewResult | null>(null);
+  const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
+  const [linkPreviewImgError, setLinkPreviewImgError] = useState(false);
+  const linkPreviewReqIdRef = useRef(0);
+  const userEditedTitleRef = useRef(false);
 
   const [editingItem, setEditingItem] = useState<{ boardId: string; item: SavedItem } | null>(null);
   const [editItemTitle, setEditItemTitle] = useState('');
@@ -3236,15 +3248,64 @@ export default function App() {
     setInlineNewBoardName('');
     setSaveType('link');
     setSaveTitle('');
+    setSaveDescription('');
     setSaveTagsInput('');
     setSaveUrlOrContent('');
     setSaveThumbnail('');
     setSaveFileSizeMB(undefined);
+    setLinkPreview(null);
+    setLinkPreviewLoading(false);
+    setLinkPreviewImgError(false);
+    userEditedTitleRef.current = false;
     setQueuedFiles([]);
     setUploadProgress(null);
     setModalDragging(false);
     setUniversalSaveOpen(true);
   };
+
+  const runLinkPreviewLookup = useCallback(async (urlToFetch: string, forceRefresh = false) => {
+    const reqId = ++linkPreviewReqIdRef.current;
+    setLinkPreviewLoading(true);
+    setLinkPreviewImgError(false);
+    try {
+      const result = await fetchLinkPreview(urlToFetch, { forceRefresh });
+      if (reqId !== linkPreviewReqIdRef.current) return;
+      setLinkPreview(result);
+      if (result.title && !userEditedTitleRef.current) {
+        setSaveTitle(result.title);
+      }
+      if (result.description) {
+        setSaveDescription((prev) => (prev.trim() ? prev : result.description || ''));
+      }
+      if (result.image) {
+        setSaveThumbnail(result.image);
+      }
+      if (result.mediaType === 'video' || result.mediaType === 'image') {
+        setSaveType(result.mediaType);
+      }
+    } finally {
+      if (reqId === linkPreviewReqIdRef.current) {
+        setLinkPreviewLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!universalSaveOpen || queuedFiles.length > 0 || saveType === 'note') {
+      return;
+    }
+    const extracted = extractFirstUrl(saveUrlOrContent);
+    if (!extracted) {
+      linkPreviewReqIdRef.current += 1;
+      setLinkPreview(null);
+      setLinkPreviewLoading(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runLinkPreviewLookup(extracted);
+    }, 380);
+    return () => window.clearTimeout(timer);
+  }, [universalSaveOpen, queuedFiles.length, saveType, saveUrlOrContent, runLinkPreviewLookup]);
 
   const appendItemsToBoard = (
     itemsToAdd: SavedItem[],
@@ -3473,36 +3534,66 @@ export default function App() {
 
     const rawContent = saveUrlOrContent.trim();
     if (!rawContent && !saveTitle.trim()) return;
+    const extractedUrl = saveType !== 'note' ? extractFirstUrl(rawContent) : null;
+
+    let resolvedPreview = linkPreview;
+    if (extractedUrl && (!resolvedPreview || resolvedPreview.url !== extractedUrl)) {
+      try {
+        setLinkPreviewLoading(true);
+        resolvedPreview = await fetchLinkPreview(extractedUrl);
+      } catch {
+        // Proceed with fallback metadata
+      } finally {
+        setLinkPreviewLoading(false);
+      }
+    }
+
+    const finalType: ItemType =
+      saveType === 'note' || saveType === 'file'
+        ? saveType
+        : resolvedPreview?.mediaType === 'video' || resolvedPreview?.mediaType === 'image'
+        ? resolvedPreview.mediaType
+        : saveType;
     const title =
       saveTitle.trim() ||
-      (rawContent ? rawContent.replace(/^https?:\/\/(www\.)?/, '').slice(0, 42) : 'รายการใหม่');
-    const ytThumb = rawContent ? getYouTubeThumbnail(rawContent) : null;
+      resolvedPreview?.title ||
+      (rawContent ? rawContent.replace(/^https?:\/\/(www\.)?/, '').slice(0, 48) : 'รายการใหม่');
+    const ytThumb = extractedUrl ? getYouTubeThumbnail(extractedUrl) : null;
+    const computedSubtitle =
+      saveDescription.trim() ||
+      resolvedPreview?.description ||
+      (finalType === 'link' || finalType === 'video'
+        ? rawContent.replace(/^https?:\/\//, '').slice(0, 64)
+        : finalType === 'file'
+        ? `${saveFileSizeMB || 0.5} MB`
+        : 'บันทึกด่วน');
 
     const newItem: SavedItem = {
       id: uid('item'),
-      type: saveType,
+      type: finalType,
       title,
-      subtitle:
-        saveType === 'link' || saveType === 'video'
-          ? rawContent.replace(/^https?:\/\//, '').slice(0, 42)
-          : saveType === 'file'
-          ? `${saveFileSizeMB || 0.5} MB`
-          : 'บันทึกด่วน',
-      url: saveType === 'link' || saveType === 'video' ? rawContent : undefined,
-      content: saveType === 'note' ? rawContent : undefined,
+      subtitle: computedSubtitle,
+      url: finalType === 'link' || finalType === 'video' || (finalType === 'image' && extractedUrl)
+        ? extractedUrl || rawContent
+        : undefined,
+      content: finalType === 'note' ? rawContent : undefined,
       thumbnail:
         saveThumbnail ||
+        resolvedPreview?.image ||
         ytThumb ||
-        (saveType === 'image' && /^https?:\/\//i.test(rawContent) ? rawContent : undefined),
+        (finalType === 'image' && extractedUrl ? extractedUrl : undefined),
       tags,
-      fileSizeMB: saveFileSizeMB || (saveType === 'image' ? 0.5 : 0.05),
-      duration: saveType === 'video' ? 'วิดีโอ' : undefined,
+      fileSizeMB: saveFileSizeMB || (finalType === 'image' ? 0.5 : 0.05),
+      duration: finalType === 'video' ? 'วิดีโอ' : undefined,
       createdAt: 'เมื่อสักครู่',
     };
 
     appendItemsToBoard([newItem], saveTargetBoardId, inlineNewBoardName);
     setInlineNewBoardName('');
     setSaveTagsInput('');
+    setSaveDescription('');
+    setLinkPreview(null);
+    userEditedTitleRef.current = false;
     setUniversalSaveOpen(false);
     showToast(`บันทึก "${title}" เรียบร้อย!`);
   };
@@ -6807,12 +6898,16 @@ export default function App() {
               <>
                 <div>
                   <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
-                    ชื่อรายการ <span className="text-zinc-500 font-normal">(ไม่บังคับ — ตั้งให้อัตโนมัติ)</span>
+                    ชื่อรายการ <span className="text-zinc-500 font-normal">(ไม่บังคับ — ดึงจากลิงก์ให้อัตโนมัติ)</span>
                   </label>
                   <input
                     type="text"
                     value={saveTitle}
-                    onChange={(e) => setSaveTitle(e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setSaveTitle(v);
+                      userEditedTitleRef.current = v.trim().length > 0;
+                    }}
                     placeholder="เช่น เว็บหาฟอนต์ฟรี หรือปล่อยว่างให้ดึงจากลิงก์/โน้ต"
                     className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
                   />
@@ -6822,7 +6917,7 @@ export default function App() {
                   <label className="block text-[12.5px] font-medium text-zinc-300 mb-1">
                     {saveType === 'note'
                       ? 'เนื้อหาโน้ต'
-                      : 'วางลิงก์ (รองรับ YouTube และลิงก์เว็บทั่วไป)'}
+                      : 'วางลิงก์ (ดึงชื่อโพสต์ คำอธิบาย และรูปปกอัตโนมัติ)'}
                   </label>
                   {saveType === 'note' ? (
                     <textarea
@@ -6833,21 +6928,88 @@ export default function App() {
                       className="w-full px-3.5 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
                     />
                   ) : (
-                    <input
-                      type="text"
-                      value={saveUrlOrContent}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSaveUrlOrContent(val);
-                        if (/^https?:\/\//i.test(val.trim())) {
-                          setSaveType(detectItemTypeFromInput(val));
-                          const yt = getYouTubeThumbnail(val.trim());
-                          if (yt) setSaveThumbnail(yt);
-                        }
-                      }}
-                      placeholder="https://..."
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
-                    />
+                    <div className="space-y-2.5">
+                      <input
+                        type="text"
+                        value={saveUrlOrContent}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSaveUrlOrContent(val);
+                          if (/^https?:\/\//i.test(val.trim())) {
+                            setSaveType(detectItemTypeFromInput(val));
+                            const yt = getYouTubeThumbnail(val.trim());
+                            if (yt) setSaveThumbnail(yt);
+                          }
+                        }}
+                        placeholder="https://..."
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                      />
+                      {linkPreviewLoading && (
+                        <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 text-[12px] text-zinc-400">
+                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-zinc-300" />
+                          <span>กำลังดึงชื่อโพสต์ คำอธิบาย และรูปปกจากลิงก์...</span>
+                        </div>
+                      )}
+                      {!linkPreviewLoading && linkPreview && (
+                        <div className="rounded-xl bg-white/[0.04] border border-white/15 p-2.5 flex items-start gap-2.5">
+                          {linkPreview.image && !linkPreviewImgError ? (
+                            <img
+                              src={linkPreview.image}
+                              alt=""
+                              onError={() => setLinkPreviewImgError(true)}
+                              className="w-16 h-16 rounded-lg object-cover shrink-0 bg-zinc-900 border border-white/10"
+                            />
+                          ) : (
+                            <div className="w-16 h-16 rounded-lg shrink-0 bg-white/[0.06] border border-white/10 flex items-center justify-center text-zinc-400">
+                              <Link2 className="w-5 h-5" />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-white/10 text-zinc-200">
+                                {linkPreview.siteName || getPlatformDisplayName(linkPreview.platform, linkPreview.url)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const u = extractFirstUrl(saveUrlOrContent);
+                                  if (u) {
+                                    userEditedTitleRef.current = false;
+                                    setSaveDescription('');
+                                    void runLinkPreviewLookup(u, true);
+                                  }
+                                }}
+                                className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2"
+                              >
+                                ดึงใหม่
+                              </button>
+                            </div>
+                            <p className="text-[12.5px] font-medium text-zinc-100 line-clamp-1">
+                              {linkPreview.title || 'พร้อมบันทึก'}
+                            </p>
+                            {linkPreview.description && (
+                              <p className="text-[11.5px] text-zinc-400 line-clamp-2">
+                                {linkPreview.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {extractFirstUrl(saveUrlOrContent) && (
+                        <div>
+                          <label className="block text-[12px] font-medium text-zinc-400 mb-1">
+                            คำอธิบาย / แคปชัน <span className="text-zinc-500 font-normal">(แก้ไขเพิ่มเติมได้)</span>
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={saveDescription}
+                            onChange={(e) => setSaveDescription(e.target.value)}
+                            placeholder="ดึงจากโพสต์ให้อัตโนมัติ หรือพิมพ์สรุปสั้นๆ เพื่อให้ค้นหาง่ายขึ้น..."
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
+                          />
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               </>
