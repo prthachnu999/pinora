@@ -2675,6 +2675,7 @@ export default function App() {
       if (row + rowSpan - 1 > maxRow) maxRow = row + rowSpan - 1;
     };
 
+    void excludeBoardId;
     for (const b of boardsList) {
       if (b.gridCol === undefined || b.gridRow === undefined) continue;
       const colSpan: 1 | 2 = (b.gridColSpan === 2 && cols >= 2 ? 2 : 1) as 1 | 2;
@@ -2682,11 +2683,7 @@ export default function App() {
       const col = Math.min(Math.max(1, b.gridCol), Math.max(1, cols - colSpan + 1));
       const row = Math.max(1, b.gridRow);
       placements.set(b.id, { col, row, colSpan, rowSpan });
-      if (b.id !== excludeBoardId) {
-        mark(col, row, colSpan, rowSpan);
-      } else if (row + rowSpan - 1 > maxRow) {
-        maxRow = row + rowSpan - 1;
-      }
+      mark(col, row, colSpan, rowSpan);
     }
 
     for (const b of boardsList) {
@@ -2698,11 +2695,7 @@ export default function App() {
         for (let c = 1; c <= cols - colSpan + 1; c++) {
           if (fits(c, r, colSpan, rowSpan)) {
             placements.set(b.id, { col: c, row: r, colSpan, rowSpan });
-            if (b.id !== excludeBoardId) {
-              mark(c, r, colSpan, rowSpan);
-            } else if (r + rowSpan - 1 > maxRow) {
-              maxRow = r + rowSpan - 1;
-            }
+            mark(c, r, colSpan, rowSpan);
             placed = true;
             break;
           }
@@ -2710,7 +2703,7 @@ export default function App() {
       }
     }
 
-    const totalRows = includeExtraRow ? Math.max(maxRow + 1, 3) : maxRow;
+    const totalRows = includeExtraRow ? Math.max(maxRow + 1, 2) : maxRow;
     return { placements, occupied, totalRows };
   };
 
@@ -2796,19 +2789,20 @@ export default function App() {
     }
     const onWindowDragOver = (e: DragEvent) => {
       if (showPlusGrid) return;
+      if (e.clientX === 0 && e.clientY === 0) return;
       const rect = boardGridRef.current?.getBoundingClientRect();
       const nearViewportEdge =
-        e.clientX <= 56 ||
-        e.clientX >= window.innerWidth - 56 ||
-        e.clientY <= 88 ||
-        e.clientY >= window.innerHeight - 56;
-      const nearGridEdge = rect
-        ? e.clientX <= rect.left + 44 ||
-          e.clientX >= rect.right - 44 ||
-          e.clientY <= rect.top + 36 ||
-          e.clientY >= rect.bottom - 36
+        e.clientX <= 28 ||
+        e.clientX >= window.innerWidth - 28 ||
+        e.clientY <= 44 ||
+        e.clientY >= window.innerHeight - 28;
+      const outsideGridEdge = rect
+        ? e.clientX < rect.left - 18 ||
+          e.clientX > rect.right + 18 ||
+          e.clientY < rect.top - 42 ||
+          e.clientY > rect.bottom + 24
         : false;
-      if (nearViewportEdge || nearGridEdge) {
+      if (nearViewportEdge || outsideGridEdge) {
         setShowPlusGrid(true);
       }
     };
