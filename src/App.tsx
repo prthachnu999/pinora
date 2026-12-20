@@ -4345,7 +4345,7 @@ export default function App() {
   };
 
   const handleArchiveItemToDrive = async (item: SavedItem): Promise<SavedItem | null> => {
-    if (archivingItemProgress) return null;
+    if (archivingItemProgress || (driveBgProgress?.active && driveBgProgress.itemId === item.id)) return null;
     if (!authUser?.id) {
       showToast('กรุณาเข้าสู่ระบบก่อนเก็บไฟล์ลง Google Drive');
       return null;
@@ -8856,7 +8856,17 @@ export default function App() {
             userId={authUser?.id}
             previewFile={viewerPreviewFile}
             driveConnected={driveConnected}
-            archivingProgress={archivingItemProgress}
+            archivingProgress={
+              archivingItemProgress ||
+              (viewerItem && driveBgProgress?.active && driveBgProgress.itemId === viewerItem.id
+                ? {
+                    current: driveBgProgress.slideCurrent,
+                    total: driveBgProgress.slideTotal,
+                    pct: driveBgProgress.pct,
+                    phase: driveBgProgress.phase,
+                  }
+                : null)
+            }
             onArchiveToDrive={handleArchiveItemToDrive}
             onClose={closeItemViewer}
             onCopy={handleCopyText}
