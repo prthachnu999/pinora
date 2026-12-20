@@ -530,6 +530,25 @@ export default function App() {
   const [dragOverBoardId, setDragOverBoardId] = useState<string | null>(null);
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
   const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
+  const [boardGridCols, setBoardGridCols] = useState<number>(() => {
+    if (typeof window === 'undefined') return 4;
+    if (window.innerWidth >= 1280) return 4;
+    if (window.innerWidth >= 1024) return 3;
+    return 2;
+  });
+  const boardGridRef = useRef<HTMLElement | null>(null);
+  const [showPlusGrid, setShowPlusGrid] = useState(false);
+  const [hoverPlusSlot, setHoverPlusSlot] = useState<{ col: number; row: number } | null>(null);
+  const [resizingBoard, setResizingBoard] = useState<{
+    boardId: string;
+    startX: number;
+    startY: number;
+    baseColSpan: 1 | 2;
+    baseRowSpan: 1 | 2;
+    previewColSpan: 1 | 2;
+    previewRowSpan: 1 | 2;
+  } | null>(null);
+  const resizeJustFinishedRef = useRef(0);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -2607,12 +2626,235 @@ export default function App() {
       const fromIdx = list.findIndex((b) => b.id === sourceId);
       const toIdx = list.findIndex((b) => b.id === targetId);
       if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return prev;
+      const src = list[fromIdx];
+      const dst = list[toIdx];
+      const hasCustomPos =
+        (src.gridCol !== undefined && src.gridRow !== undefined) ||
+        (dst.gridCol !== undefined && dst.gridRow !== undefined);
+      if (hasCustomPos) {
+        list[fromIdx] = { ...src, gridCol: dst.gridCol, gridRow: dst.gridRow };
+        list[toIdx] = { ...dst, gridCol: src.gridCol, gridRow: src.gridRow };
+        return { ...prev, boards: list };
+      }
       const [moved] = list.splice(fromIdx, 1);
       list.splice(toIdx, 0, moved);
       return { ...prev, boards: list };
     });
     showToast('สลับลำดับบอร์ดแล้ว');
   };
+
+  const computeBoardGridLayout = (
+    boardsList: Board[],
+    cols: number,
+    includeExtraRow: boolean,
+    excludeBoardId?: string | null
+  ) => {
+    const occupied = new Set<string>();
+    const placements = new Map<
+      string,
+      { col: number; row: number; colSpan: 1 | 2; rowSpan: 1 | 2 }
+    >();
+    let maxRow = 1;
+
+    const fits = (col: number, row: number, colSpan: number, rowSpan: number) => {
+      if (col < 1 || col + colSpan - 1 > cols || row < 1) return false;
+      for (let r = row; r < row + rowSpan; r++) {
+        for (let c = col; c < col + colSpan; c++) {
+          if (occupied.has(`${c}:${r}`)) return false;
+        }
+      }
+      return true;
+    };
+
+    const mark = (col: number, row: number, colSpan: number, rowSpan: number) => {
+      for (let r = row; r < row + rowSpan; r++) {
+        for (let c = col; c < col + colSpan; c++) {
+          occupied.add(`${c}:${r}`);
+        }
+      }
+      if (row + rowSpan - 1 > maxRow) maxRow = row + rowSpan - 1;
+    };
+
+    for (const b of boardsList) {
+      if (b.gridCol === undefined || b.gridRow === undefined) continue;
+      const colSpan: 1 | 2 = (b.gridColSpan === 2 && cols >= 2 ? 2 : 1) as 1 | 2;
+      const rowSpan: 1 | 2 = (b.gridRowSpan === 2 ? 2 : 1) as 1 | 2;
+      const col = Math.min(Math.max(1, b.gridCol), Math.max(1, cols - colSpan + 1));
+      const row = Math.max(1, b.gridRow);
+      placements.set(b.id, { col, row, colSpan, rowSpan });
+      if (b.id !== excludeBoardId) {
+        mark(col, row, colSpan, rowSpan);
+      } else if (row + rowSpan - 1 > maxRow) {
+        maxRow = row + rowSpan - 1;
+      }
+    }
+
+    for (const b of boardsList) {
+      if (placements.has(b.id)) continue;
+      const colSpan: 1 | 2 = (b.gridColSpan === 2 && cols >= 2 ? 2 : 1) as 1 | 2;
+      const rowSpan: 1 | 2 = (b.gridRowSpan === 2 ? 2 : 1) as 1 | 2;
+      let placed = false;
+      for (let r = 1; !placed && r <= maxRow + 12; r++) {
+        for (let c = 1; c <= cols - colSpan + 1; c++) {
+          if (fits(c, r, colSpan, rowSpan)) {
+            placements.set(b.id, { col: c, row: r, colSpan, rowSpan });
+            if (b.id !== excludeBoardId) {
+              mark(c, r, colSpan, rowSpan);
+            } else if (r + rowSpan - 1 > maxRow) {
+              maxRow = r + rowSpan - 1;
+            }
+            placed = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const totalRows = includeExtraRow ? Math.max(maxRow + 1, 3) : maxRow;
+    return { placements, occupied, totalRows };
+  };
+
+  const placeBoardInGridSlot = (
+    boardId: string,
+    targetCol: number,
+    targetRow: number,
+    visibleList: Board[]
+  ) => {
+    const currentLayout = computeBoardGridLayout(visibleList, boardGridCols, false);
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => {
+        if (b.id === boardId) {
+          const colSpan: 1 | 2 = (b.gridColSpan === 2 && boardGridCols >= 2 ? 2 : 1) as 1 | 2;
+          const safeCol = Math.min(Math.max(1, targetCol), Math.max(1, boardGridCols - colSpan + 1));
+          return { ...b, gridCol: safeCol, gridRow: Math.max(1, targetRow) };
+        }
+        const existingPlacement = currentLayout.placements.get(b.id);
+        if (existingPlacement && (b.gridCol === undefined || b.gridRow === undefined)) {
+          return { ...b, gridCol: existingPlacement.col, gridRow: existingPlacement.row };
+        }
+        return b;
+      }),
+    }));
+    showToast(`วางบอร์ดที่แถว ${targetRow} ช่อง ${targetCol} แล้ว • ลากมุมขวาล่างเพื่อปรับขนาดได้`);
+  };
+
+  const updateBoardGridSize = (boardId: string, colSpan: 1 | 2, rowSpan: 1 | 2) => {
+    const safeColSpan: 1 | 2 = (colSpan === 2 && boardGridCols >= 2 ? 2 : 1) as 1 | 2;
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => {
+        if (b.id !== boardId) return b;
+        const nextCol =
+          b.gridCol !== undefined
+            ? Math.min(Math.max(1, b.gridCol), Math.max(1, boardGridCols - safeColSpan + 1))
+            : undefined;
+        return {
+          ...b,
+          gridCol: nextCol,
+          gridColSpan: safeColSpan,
+          gridRowSpan: rowSpan,
+        };
+      }),
+    }));
+    showToast(`ปรับขนาดบอร์ดเป็น ${safeColSpan}×${rowSpan} แล้ว`);
+  };
+
+  const resetVisibleBoardsLayout = (visibleIds: Set<string>) => {
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        visibleIds.has(b.id)
+          ? {
+              ...b,
+              gridCol: undefined,
+              gridRow: undefined,
+              gridColSpan: undefined,
+              gridRowSpan: undefined,
+            }
+          : b
+      ),
+    }));
+    showToast('รีเซ็ตตำแหน่งและขนาดบอร์ดกลับเป็นปกติแล้ว');
+  };
+
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth >= 1280) setBoardGridCols(4);
+      else if (window.innerWidth >= 1024) setBoardGridCols(3);
+      else setBoardGridCols(2);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!draggingBoardId) {
+      setShowPlusGrid(false);
+      setHoverPlusSlot(null);
+      return;
+    }
+    const onWindowDragOver = (e: DragEvent) => {
+      if (showPlusGrid) return;
+      const rect = boardGridRef.current?.getBoundingClientRect();
+      const nearViewportEdge =
+        e.clientX <= 56 ||
+        e.clientX >= window.innerWidth - 56 ||
+        e.clientY <= 88 ||
+        e.clientY >= window.innerHeight - 56;
+      const nearGridEdge = rect
+        ? e.clientX <= rect.left + 44 ||
+          e.clientX >= rect.right - 44 ||
+          e.clientY <= rect.top + 36 ||
+          e.clientY >= rect.bottom - 36
+        : false;
+      if (nearViewportEdge || nearGridEdge) {
+        setShowPlusGrid(true);
+      }
+    };
+    window.addEventListener('dragover', onWindowDragOver);
+    return () => window.removeEventListener('dragover', onWindowDragOver);
+  }, [draggingBoardId, showPlusGrid]);
+
+  useEffect(() => {
+    if (!resizingBoard) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const dx = e.clientX - resizingBoard.startX;
+      const dy = e.clientY - resizingBoard.startY;
+      let nextCol: 1 | 2 = resizingBoard.baseColSpan;
+      let nextRow: 1 | 2 = resizingBoard.baseRowSpan;
+      if (resizingBoard.baseColSpan === 1 && dx > 55 && boardGridCols >= 2) nextCol = 2;
+      else if (resizingBoard.baseColSpan === 2 && dx < -45) nextCol = 1;
+      if (resizingBoard.baseRowSpan === 1 && dy > 55) nextRow = 2;
+      else if (resizingBoard.baseRowSpan === 2 && dy < -45) nextRow = 1;
+      setResizingBoard((prev) =>
+        prev && (prev.previewColSpan !== nextCol || prev.previewRowSpan !== nextRow)
+          ? { ...prev, previewColSpan: nextCol, previewRowSpan: nextRow }
+          : prev
+      );
+    };
+    const onPointerUp = () => {
+      const finalState = resizingBoard;
+      resizeJustFinishedRef.current = Date.now();
+      setResizingBoard(null);
+      if (
+        finalState.previewColSpan !== finalState.baseColSpan ||
+        finalState.previewRowSpan !== finalState.baseRowSpan
+      ) {
+        updateBoardGridSize(
+          finalState.boardId,
+          finalState.previewColSpan,
+          finalState.previewRowSpan
+        );
+      }
+    };
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [resizingBoard, boardGridCols]);
 
   const reorderItemsInBoard = (boardId: string, sourceItemId: string, targetItemId: string) => {
     updateState((prev) => ({
@@ -4885,7 +5127,12 @@ export default function App() {
   // BOARD CARD RENDERER
   // --------------------------------------------------------------------------
 
-  const renderBoardCard = (board: Board, index: number = 0) => {
+  const renderBoardCard = (
+    board: Board,
+    index: number = 0,
+    placement?: { col: number; row: number; colSpan: 1 | 2; rowSpan: 1 | 2 },
+    useExplicitGrid: boolean = false
+  ) => {
     const progress = getBoardProgress(board);
     const imageItems = board.items.filter((it) => it.thumbnail).map((it) => it.thumbnail!);
     const previewCover = board.coverImage || imageItems[0];
@@ -4896,16 +5143,50 @@ export default function App() {
     const isDragTarget = (dragOverBoardId === board.id && Boolean(draggingBoardId) && draggingBoardId !== board.id) || isLooseDropTarget;
     const isSelected = boardSelectMode && selectedBoardIds.includes(board.id);
     const isMenuOpen = openMenuBoardId === board.id;
+    const isResizingThis = resizingBoard?.boardId === board.id;
+    const effectiveColSpan: 1 | 2 = isResizingThis
+      ? resizingBoard!.previewColSpan
+      : placement?.colSpan || (board.gridColSpan === 2 && boardGridCols >= 2 ? 2 : 1);
+    const effectiveRowSpan: 1 | 2 = isResizingThis
+      ? resizingBoard!.previewRowSpan
+      : placement?.rowSpan || (board.gridRowSpan === 2 ? 2 : 1);
+    const canResizeCard =
+      !boardSelectMode &&
+      !board.isTrashed &&
+      !board.isArchived &&
+      (nav === 'home' || nav === 'boards' || nav === 'private');
+
+    const cardStyle: React.CSSProperties = {};
+    if (board.color && !isDragTarget && !isSelected) {
+      cardStyle.borderColor = `${board.color}55`;
+      cardStyle.backgroundImage = `linear-gradient(180deg, ${board.color}18 0%, rgba(17,18,22,0.94) 48%)`;
+    }
+    if (useExplicitGrid && placement) {
+      const safeCol = Math.min(
+        Math.max(1, placement.col),
+        Math.max(1, boardGridCols - effectiveColSpan + 1)
+      );
+      cardStyle.gridColumn = `${safeCol} / span ${effectiveColSpan}`;
+      cardStyle.gridRow = `${placement.row} / span ${effectiveRowSpan}`;
+    } else {
+      if (effectiveColSpan === 2) cardStyle.gridColumn = 'span 2 / span 2';
+      if (effectiveRowSpan === 2) cardStyle.gridRow = 'span 2 / span 2';
+    }
 
     return (
       <div
         key={board.id}
         data-select-zone="boards"
         data-select-id={board.id}
-        draggable={!boardSelectMode && !board.isTrashed && !board.isArchived}
+        draggable={!boardSelectMode && !isResizingThis && !board.isTrashed && !board.isArchived}
         onDragStart={(e) => {
-          if (boardSelectMode) return;
+          if (boardSelectMode || isResizingThis) {
+            e.preventDefault();
+            return;
+          }
           setDraggingBoardId(board.id);
+          setShowPlusGrid(false);
+          setHoverPlusSlot(null);
           e.dataTransfer.effectAllowed = 'move';
           e.dataTransfer.setData('text/pinora-board', board.id);
         }}
@@ -4943,29 +5224,31 @@ export default function App() {
           }
           setDraggingBoardId(null);
           setDragOverBoardId(null);
+          setShowPlusGrid(false);
+          setHoverPlusSlot(null);
         }}
         onDragEnd={() => {
           setDraggingBoardId(null);
           setDragOverBoardId(null);
+          setShowPlusGrid(false);
+          setHoverPlusSlot(null);
         }}
         onClick={(e) => {
           if (Date.now() - marqueeJustFinishedRef.current < 150) return;
+          if (Date.now() - resizeJustFinishedRef.current < 200) return;
           if (handleBoardCardMultiSelect(board.id, e)) return;
           setSelectedBoardId(board.id);
           setDetailFilter('all');
         }}
-        style={
-          board.color && !isDragTarget && !isSelected
-            ? {
-                borderColor: `${board.color}55`,
-                backgroundImage: `linear-gradient(180deg, ${board.color}18 0%, rgba(17,18,22,0.94) 48%)`,
-              }
-            : undefined
-        }
+        style={cardStyle}
         className={`group relative bg-[#111216]/90 backdrop-blur-md rounded-[18px] sm:rounded-[22px] p-3 sm:p-4 border shadow-[0_8px_28px_rgba(0,0,0,0.45)] transition-all duration-200 cursor-pointer flex flex-col ${
+          effectiveRowSpan === 2 ? 'h-full' : ''
+        } ${
           isMenuOpen ? 'z-[35]' : ''
         } ${
-          isSelected
+          isResizingThis
+            ? 'border-emerald-400 ring-2 ring-emerald-400/50 z-20'
+            : isSelected
             ? 'border-white ring-2 ring-white/40 bg-white/[0.06]'
             : isDraggingThis
             ? 'opacity-45 scale-[0.98] border-white/30'
@@ -4978,6 +5261,11 @@ export default function App() {
             : 'border-white/10 hover:border-white/25 hover:shadow-[0_14px_34px_rgba(255,255,255,0.06)] hover:-translate-y-0.5'
         }`}
       >
+        {isResizingThis && (
+          <div className="pointer-events-none absolute top-2.5 right-2.5 z-30 px-2.5 py-1 rounded-full bg-emerald-500 text-zinc-950 text-[11px] font-bold shadow-lg">
+            ขนาด {effectiveColSpan}×{effectiveRowSpan}
+          </div>
+        )}
         {isLooseDropTarget && (
           <div className="pointer-events-none absolute inset-0 z-20 rounded-[18px] sm:rounded-[22px] bg-emerald-950/60 backdrop-blur-[2px] flex items-center justify-center">
             <span className="px-3.5 py-1.5 rounded-full bg-emerald-500 text-zinc-950 text-[12px] font-bold shadow-lg">
@@ -5130,6 +5418,40 @@ export default function App() {
                     </button>
                     <div className="my-1.5 border-t border-white/[0.08]" />
                     <div className="px-3 py-1.5">
+                      <div className="flex items-center justify-between mb-1.5">
+                        <span className="text-[11.5px] font-medium text-zinc-400">ขนาดบอร์ด</span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1">
+                        {([
+                          { c: 1 as const, r: 1 as const, label: '1×1' },
+                          { c: 2 as const, r: 1 as const, label: '2×1' },
+                          { c: 1 as const, r: 2 as const, label: '1×2' },
+                          { c: 2 as const, r: 2 as const, label: '2×2' },
+                        ]).map((sz) => {
+                          const active =
+                            (board.gridColSpan || 1) === sz.c && (board.gridRowSpan || 1) === sz.r;
+                          return (
+                            <button
+                              key={sz.label}
+                              type="button"
+                              onClick={() => {
+                                updateBoardGridSize(board.id, sz.c, sz.r);
+                                setOpenMenuBoardId(null);
+                              }}
+                              className={`py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                active
+                                  ? 'bg-white text-zinc-950 border-white'
+                                  : 'bg-white/[0.05] text-zinc-300 border-white/10 hover:bg-white/15'
+                              }`}
+                            >
+                              {sz.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="my-1.5 border-t border-white/[0.08]" />
+                    <div className="px-3 py-1.5">
                       <div className="flex items-center justify-between mb-2">
                         <span className="text-[11.5px] font-medium text-zinc-400">สีของบอร์ด</span>
                         {board.color && (
@@ -5211,9 +5533,18 @@ export default function App() {
         </div>
 
         {board.layout === 'collage-2x2' && imageItems.length >= 2 ? (
-          <div className="grid grid-cols-2 gap-2 mb-3">
+          <div
+            className={`grid grid-cols-2 gap-2 mb-3 ${
+              effectiveRowSpan === 2 ? 'flex-1 auto-rows-fr' : ''
+            }`}
+          >
             {imageItems.slice(0, 4).map((src, idx) => (
-              <div key={idx} className="rounded-xl overflow-hidden aspect-[4/3] bg-white/[0.07]">
+              <div
+                key={idx}
+                className={`rounded-xl overflow-hidden bg-white/[0.07] ${
+                  effectiveRowSpan === 2 ? 'min-h-[110px]' : 'aspect-[4/3]'
+                }`}
+              >
                 <SmartThumb
                   src={src}
                   alt=""
@@ -5228,7 +5559,11 @@ export default function App() {
             ))}
           </div>
         ) : previewCover ? (
-          <div className="relative rounded-2xl overflow-hidden mb-3 aspect-[16/9.5] bg-white/[0.07]">
+          <div
+            className={`relative rounded-2xl overflow-hidden mb-3 bg-white/[0.07] ${
+              effectiveRowSpan === 2 ? 'flex-1 min-h-[240px]' : 'aspect-[16/9.5]'
+            }`}
+          >
             <SmartThumb
               src={previewCover}
               fallbackSrcs={imageItems}
@@ -5368,6 +5703,46 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {canResizeCard && (
+          <div
+            role="button"
+            tabIndex={-1}
+            title="ลากมุมเพื่อปรับขนาดบอร์ด (1×1 / 2×1 / 1×2 / 2×2)"
+            aria-label={`ปรับขนาดบอร์ด ${board.title}`}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              setResizingBoard({
+                boardId: board.id,
+                startX: e.clientX,
+                startY: e.clientY,
+                baseColSpan: effectiveColSpan,
+                baseRowSpan: effectiveRowSpan,
+                previewColSpan: effectiveColSpan,
+                previewRowSpan: effectiveRowSpan,
+              });
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute bottom-1 right-1 w-6 h-6 flex items-end justify-end p-1 cursor-nwse-resize rounded-br-[18px] transition-opacity select-none touch-none ${
+              isResizingThis || board.gridCol !== undefined || effectiveColSpan > 1 || effectiveRowSpan > 1
+                ? 'opacity-70 hover:opacity-100'
+                : 'opacity-0 group-hover:opacity-75 hover:!opacity-100'
+            }`}
+          >
+            <svg
+              viewBox="0 0 12 12"
+              className="w-3 h-3 text-zinc-400"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            >
+              <path d="M10 3L3 10" />
+              <path d="M10 7.5L7.5 10" />
+            </svg>
+          </div>
+        )}
       </div>
     );
   };
@@ -6462,6 +6837,24 @@ export default function App() {
                       </>
                     ) : (
                       <div className="flex items-center gap-1.5">
+                        {visibleBoards.some(
+                          (b) =>
+                            b.gridCol !== undefined ||
+                            b.gridRow !== undefined ||
+                            (b.gridColSpan && b.gridColSpan > 1) ||
+                            (b.gridRowSpan && b.gridRowSpan > 1)
+                        ) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              resetVisibleBoardsLayout(new Set(visibleBoards.map((b) => b.id)))
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/10 text-[12px] font-medium text-zinc-300 hover:text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
+                            title="รีเซ็ตตำแหน่งและขนาดบอร์ดกลับเป็นปกติ"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" /> รีเซ็ตจัดวาง
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -6494,15 +6887,100 @@ export default function App() {
                   </div>
                 </div>
               )}
+            {(() => {
+              const hasCustomGrid = visibleBoards.some(
+                (b) => b.gridCol !== undefined && b.gridRow !== undefined
+              );
+              const useExplicitGrid = hasCustomGrid || showPlusGrid;
+              const gridLayout = useExplicitGrid
+                ? computeBoardGridLayout(
+                    visibleBoards,
+                    boardGridCols,
+                    showPlusGrid,
+                    showPlusGrid ? draggingBoardId : null
+                  )
+                : null;
+              const plusSlots: { col: number; row: number }[] = [];
+              if (showPlusGrid && gridLayout) {
+                for (let r = 1; r <= gridLayout.totalRows; r++) {
+                  for (let c = 1; c <= boardGridCols; c++) {
+                    if (!gridLayout.occupied.has(`${c}:${r}`)) {
+                      plusSlots.push({ col: c, row: r });
+                    }
+                  }
+                }
+              }
+              return (
             <section
+              ref={boardGridRef}
               onPointerDown={(e) => startMarqueeSelection('boards', e)}
-              className={`grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start ${
+              className={`grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-stretch grid-flow-dense ${
                 marqueeBox?.zone === 'boards' ? 'select-none' : ''
               }`}
             >
-              {visibleBoards.map((board, idx) => renderBoardCard(board, idx))}
+              {visibleBoards.map((board, idx) =>
+                renderBoardCard(
+                  board,
+                  idx,
+                  gridLayout?.placements.get(board.id),
+                  useExplicitGrid
+                )
+              )}
+              {showPlusGrid &&
+                plusSlots.map((slot) => {
+                  const isHover =
+                    hoverPlusSlot?.col === slot.col && hoverPlusSlot?.row === slot.row;
+                  return (
+                    <div
+                      key={`plus-slot-${slot.col}-${slot.row}`}
+                      style={{
+                        gridColumn: `${slot.col} / span 1`,
+                        gridRow: `${slot.row} / span 1`,
+                      }}
+                      onDragOver={(e) => {
+                        if (!draggingBoardId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'move';
+                        setHoverPlusSlot(slot);
+                      }}
+                      onDragLeave={() => {
+                        if (hoverPlusSlot?.col === slot.col && hoverPlusSlot?.row === slot.row) {
+                          setHoverPlusSlot(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        if (!draggingBoardId) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const bId = draggingBoardId;
+                        setDraggingBoardId(null);
+                        setDragOverBoardId(null);
+                        setShowPlusGrid(false);
+                        setHoverPlusSlot(null);
+                        placeBoardInGridSlot(bId, slot.col, slot.row, visibleBoards);
+                      }}
+                      className={`min-h-[224px] rounded-[22px] border-2 border-dashed flex flex-col items-center justify-center gap-2 transition-all duration-150 ${
+                        isHover
+                          ? 'border-emerald-400 bg-emerald-500/15 text-emerald-300 scale-[1.02] shadow-[0_0_28px_rgba(16,185,129,0.22)]'
+                          : 'border-white/20 bg-white/[0.03] text-zinc-400 hover:border-white/40'
+                      }`}
+                    >
+                      <div
+                        className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors ${
+                          isHover ? 'bg-emerald-500 text-zinc-950' : 'bg-white/[0.08] text-zinc-300'
+                        }`}
+                      >
+                        <Plus className="w-7 h-7 stroke-[2.5]" />
+                      </div>
+                      <span className="text-[12px] font-semibold">
+                        {isHover ? 'ปล่อยเพื่อวางที่นี่' : 'วางบอร์ดที่นี่'}
+                      </span>
+                    </div>
+                  );
+                })}
 
-              {nav !== 'archive' && nav !== 'trash' && nav !== 'starred' && (
+              {!showPlusGrid && nav !== 'archive' && nav !== 'trash' && nav !== 'starred' && (
                 <div
                   onClick={() => openUniversalSave()}
                   onDragOver={(e) => {
@@ -6584,6 +7062,13 @@ export default function App() {
                 </div>
               )}
             </section>
+              );
+            })()}
+            {draggingBoardId && !showPlusGrid && (
+              <div className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-[#121318]/95 border border-white/20 shadow-2xl text-[12px] font-medium text-zinc-200 backdrop-blur-md">
+                ลากไปชนขอบหน้าจอเพื่อเปิดช่อง <span className="text-emerald-400 font-bold">+</span> วางตำแหน่งอิสระ
+              </div>
+            )}
             </div>
           )}
 

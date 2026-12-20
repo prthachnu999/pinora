@@ -63,6 +63,10 @@ export interface Board {
   isShared?: boolean;
   isPrivate?: boolean;
   driveFolderId?: string;
+  gridCol?: number;
+  gridRow?: number;
+  gridColSpan?: 1 | 2;
+  gridRowSpan?: 1 | 2;
 }
 
 export interface UserProfile {
