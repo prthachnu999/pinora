@@ -79,14 +79,7 @@ export const BoardWorkspaceModal: React.FC<BoardWorkspaceModalProps> = ({
     }
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  // Escape key is handled centrally in App.tsx by modal z-index priority
 
   const paneCount = layout === '4' ? 4 : layout === '3' ? 3 : 2;
 
@@ -159,7 +152,7 @@ export const BoardWorkspaceModal: React.FC<BoardWorkspaceModalProps> = ({
         onClick={onClose}
       />
 
-      <div className="relative z-10 w-full max-w-[1440px] h-[calc(100dvh-2rem)] sm:h-[calc(100dvh-2.5rem)] max-h-[calc(100dvh-env(safe-area-inset-top)-1.5rem)] bg-[#0f1015]/95 backdrop-blur-xl rounded-[22px] sm:rounded-[26px] border border-white/15 shadow-2xl flex flex-col overflow-hidden">
+      <div className="relative z-10 w-full max-w-[1440px] h-[calc(100dvh-2rem)] sm:h-[calc(100dvh-2.5rem)] max-h-[calc(100dvh-env(safe-area-inset-top)-1.5rem)] bg-[#121318]/95 backdrop-blur-xl rounded-[22px] sm:rounded-[26px] border border-white/15 shadow-2xl flex flex-col overflow-hidden">
         {/* Top Bar */}
         <div className="px-3.5 sm:px-5 py-2.5 sm:py-3 border-b border-white/10 bg-zinc-900/90 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -204,8 +197,8 @@ export const BoardWorkspaceModal: React.FC<BoardWorkspaceModalProps> = ({
                 }`}
               >
                 <span className="w-4 h-3.5 rounded-[3px] border border-current flex flex-col lg:flex-row gap-[1.5px] p-[1.5px]">
-                  <span className="flex-1 bg-current/40 rounded-[1px]" />
-                  <span className="flex-1 bg-current/40 rounded-[1px]" />
+                  <span className="flex-1 bg-current opacity-40 rounded-[1px]" />
+                  <span className="flex-1 bg-current opacity-40 rounded-[1px]" />
                 </span>
                 <span>2 ช่อง</span>
               </button>
@@ -223,9 +216,9 @@ export const BoardWorkspaceModal: React.FC<BoardWorkspaceModalProps> = ({
                 }`}
               >
                 <span className="w-4 h-3.5 rounded-[3px] border border-current grid grid-cols-2 grid-rows-2 gap-[1.5px] p-[1.5px]">
-                  <span className="row-span-2 bg-current/40 rounded-[1px]" />
-                  <span className="bg-current/40 rounded-[1px]" />
-                  <span className="bg-current/40 rounded-[1px]" />
+                  <span className="row-span-2 bg-current opacity-40 rounded-[1px]" />
+                  <span className="bg-current opacity-40 rounded-[1px]" />
+                  <span className="bg-current opacity-40 rounded-[1px]" />
                 </span>
                 <span>3 ช่อง</span>
               </button>
@@ -243,10 +236,10 @@ export const BoardWorkspaceModal: React.FC<BoardWorkspaceModalProps> = ({
                 }`}
               >
                 <span className="w-4 h-3.5 rounded-[3px] border border-current grid grid-cols-2 grid-rows-2 gap-[1.5px] p-[1.5px]">
-                  <span className="bg-current/40 rounded-[1px]" />
-                  <span className="bg-current/40 rounded-[1px]" />
-                  <span className="bg-current/40 rounded-[1px]" />
-                  <span className="bg-current/40 rounded-[1px]" />
+                  <span className="bg-current opacity-40 rounded-[1px]" />
+                  <span className="bg-current opacity-40 rounded-[1px]" />
+                  <span className="bg-current opacity-40 rounded-[1px]" />
+                  <span className="bg-current opacity-40 rounded-[1px]" />
                 </span>
                 <span>4 ช่อง</span>
               </button>
@@ -313,7 +306,7 @@ export const BoardWorkspaceModal: React.FC<BoardWorkspaceModalProps> = ({
                     ? { borderColor: `${meta.color}55` }
                     : undefined
                 }
-                className={`relative min-h-0 flex-col rounded-2xl bg-[#14161d]/95 border transition-all overflow-hidden ${hiddenOnMobile} ${spanClass} ${
+                className={`relative min-h-0 flex-col rounded-2xl bg-[#111216]/90 border transition-all overflow-hidden ${hiddenOnMobile} ${spanClass} ${
                   isDropTarget
                     ? 'border-emerald-400 ring-2 ring-emerald-400/50 bg-emerald-950/20'
                     : 'border-white/10'
@@ -425,7 +418,7 @@ export const BoardWorkspaceModal: React.FC<BoardWorkspaceModalProps> = ({
                               setDraggingCard(null);
                               setDragOverPaneIdx(null);
                             }}
-                            className={`group rounded-xl bg-[#101218] border p-2 flex items-center gap-2.5 cursor-grab active:cursor-grabbing transition-all ${
+                            className={`group rounded-xl bg-[#14161D] border p-2 flex items-center gap-2.5 cursor-grab active:cursor-grabbing transition-all ${
                               isDraggingThis
                                 ? 'opacity-45 scale-[0.98] border-emerald-400/50'
                                 : 'border-white/10 hover:border-white/25'

@@ -1132,6 +1132,7 @@ export default function App() {
         setThemeMenuOpen(false);
         setProfileMenuOpen(false);
         if (confirmDelete) setConfirmDelete(null);
+        else if (privateModalMode) setPrivateModalMode(null);
         else if (editingItem) setEditingItem(null);
         else if (editingBoard) setEditingBoard(null);
         else if (storageModalOpen) setStorageModalOpen(false);
@@ -1140,11 +1141,12 @@ export default function App() {
         else if (authModalOpen) setAuthModalOpen(false);
         else if (profileEditOpen) setProfileEditOpen(false);
         else if (selectedBoardId) setSelectedBoardId(null);
+        else if (workspaceOpen) setWorkspaceOpen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [viewerItem, confirmDelete, editingItem, editingBoard, storageModalOpen, universalSaveOpen, uploadProgress?.active, createBoardOpen, authModalOpen, profileEditOpen, selectedBoardId]);
+  }, [viewerItem, confirmDelete, privateModalMode, editingItem, editingBoard, storageModalOpen, universalSaveOpen, uploadProgress?.active, createBoardOpen, authModalOpen, profileEditOpen, selectedBoardId, workspaceOpen]);
 
   const handleGoogleLogin = async () => {
     if (!supabase) {
@@ -7582,6 +7584,7 @@ export default function App() {
                           onDragEnd={() => {
                             setDraggingItemId(null);
                             setDragOverItemId(null);
+                            setDockHoverTargetId(null);
                           }}
                           onClick={(e) => {
                             if (Date.now() - marqueeJustFinishedRef.current < 150) return;
@@ -8058,7 +8061,7 @@ export default function App() {
       {/* MODAL 3: UNIVERSAL SAVE (Multi-file Drag & Drop + Thumbnails + Upload Progress) */}
       {universalSaveOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] flex items-center justify-center px-3 sm:px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
           onDragOver={(e) => {
             e.preventDefault();
             setModalDragging(true);
