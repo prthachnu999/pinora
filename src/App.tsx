@@ -105,6 +105,7 @@ import {
 import { downloadItemsBundle } from './services/zipService';
 import { MediaViewerModal } from './components/MediaViewerModal';
 import { CustomSelect, type CustomSelectOption } from './components/CustomSelect';
+import { SmartThumb } from './components/SmartThumb';
 import type {
   Board,
   BoardLayout,
@@ -536,8 +537,11 @@ export default function App() {
   const [linkPreview, setLinkPreview] = useState<LinkPreviewResult | null>(null);
   const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
   const [linkPreviewImgError, setLinkPreviewImgError] = useState(false);
+  const [saveMultiMediaMode, setSaveMultiMediaMode] = useState<'bundle' | 'split'>('bundle');
   const linkPreviewReqIdRef = useRef(0);
   const userEditedTitleRef = useRef(false);
+  const userEditedDescriptionRef = useRef(false);
+  const lastPreviewUrlRef = useRef('');
 
   const [editingItem, setEditingItem] = useState<{ boardId: string; item: SavedItem } | null>(null);
   const [editItemTitle, setEditItemTitle] = useState('');
@@ -1506,6 +1510,25 @@ export default function App() {
         return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' });
       };
 
+      const freshDriveThumbs = new Map<string, string>();
+      for (const f of driveFiles) {
+        if (f.thumbnailLink) freshDriveThumbs.set(f.id, f.thumbnailLink);
+      }
+      const shouldRefreshThumb = (currentThumb?: string, freshThumb?: string) => {
+        if (!freshThumb) return false;
+        if (!currentThumb) return true;
+        if (currentThumb === freshThumb) return false;
+        return currentThumb.includes('googleusercontent.com');
+      };
+      const allExistingItems = [
+        ...snapshot.boards.flatMap((b) => b.items),
+        ...(snapshot.looseItems || []),
+        ...(snapshot.privateLooseItems || []),
+      ];
+      const hasThumbRefresh = allExistingItems.some(
+        (it) => it.driveFileId && shouldRefreshThumb(it.thumbnail, freshDriveThumbs.get(it.driveFileId))
+      );
+
       type RecoveredEntry = { item: SavedItem; folderId?: string; folderName?: string; isPrivate?: boolean };
       const recoveredEntries: RecoveredEntry[] = [];
       for (const f of driveFiles) {
@@ -1539,14 +1562,26 @@ export default function App() {
         });
       }
 
-      if (boardFolderUpdates.size > 0 || recoveredEntries.length > 0) {
+      if (boardFolderUpdates.size > 0 || recoveredEntries.length > 0 || hasThumbRefresh) {
         updateState((prev) => {
+          const refreshItemThumb = (it: SavedItem): SavedItem => {
+            if (!it.driveFileId) return it;
+            const fresh = freshDriveThumbs.get(it.driveFileId);
+            return shouldRefreshThumb(it.thumbnail, fresh) ? { ...it, thumbnail: fresh } : it;
+          };
           const nextBoards = prev.boards.map((b) => {
             const fid = boardFolderUpdates.get(b.id);
+            const refreshedItems = b.items.map(refreshItemThumb);
+            let nextCover = b.coverImage;
+            if (nextCover && nextCover.includes('googleusercontent.com')) {
+              const freshCover = refreshedItems.find((it) => it.thumbnail)?.thumbnail;
+              if (freshCover) nextCover = freshCover;
+            }
             return {
               ...b,
               driveFolderId: fid || b.driveFolderId,
-              items: [...b.items],
+              coverImage: nextCover,
+              items: refreshedItems,
             };
           });
           const newLoose: SavedItem[] = [];
@@ -1595,8 +1630,8 @@ export default function App() {
           return {
             ...prev,
             boards: nextBoards,
-            looseItems: [...newLoose, ...(prev.looseItems ?? [])],
-            privateLooseItems: [...newPrivateLoose, ...(prev.privateLooseItems ?? [])],
+            looseItems: [...newLoose, ...(prev.looseItems ?? []).map(refreshItemThumb)],
+            privateLooseItems: [...newPrivateLoose, ...(prev.privateLooseItems ?? []).map(refreshItemThumb)],
           };
         });
         if (recoveredEntries.length > 0) {
@@ -3256,7 +3291,10 @@ export default function App() {
     setLinkPreview(null);
     setLinkPreviewLoading(false);
     setLinkPreviewImgError(false);
+    setSaveMultiMediaMode('bundle');
     userEditedTitleRef.current = false;
+    userEditedDescriptionRef.current = false;
+    lastPreviewUrlRef.current = '';
     setQueuedFiles([]);
     setUploadProgress(null);
     setModalDragging(false);
@@ -3271,16 +3309,14 @@ export default function App() {
       const result = await fetchLinkPreview(urlToFetch, { forceRefresh });
       if (reqId !== linkPreviewReqIdRef.current) return;
       setLinkPreview(result);
-      if (result.title && !userEditedTitleRef.current) {
-        setSaveTitle(result.title);
+      if (!userEditedTitleRef.current) {
+        setSaveTitle(result.title || '');
       }
-      if (result.description) {
-        setSaveDescription((prev) => (prev.trim() ? prev : result.description || ''));
+      if (!userEditedDescriptionRef.current) {
+        setSaveDescription(result.description || '');
       }
-      if (result.image) {
-        setSaveThumbnail(result.image);
-      }
-      if (result.mediaType === 'video' || result.mediaType === 'image') {
+      setSaveThumbnail(result.image || '');
+      if (result.mediaType === 'video' || result.mediaType === 'image' || result.mediaType === 'link') {
         setSaveType(result.mediaType);
       }
     } finally {
@@ -3297,13 +3333,24 @@ export default function App() {
     const extracted = extractFirstUrl(saveUrlOrContent);
     if (!extracted) {
       linkPreviewReqIdRef.current += 1;
+      lastPreviewUrlRef.current = '';
       setLinkPreview(null);
       setLinkPreviewLoading(false);
       return;
     }
+    if (extracted !== lastPreviewUrlRef.current) {
+      lastPreviewUrlRef.current = extracted;
+      userEditedTitleRef.current = false;
+      userEditedDescriptionRef.current = false;
+      setSaveTitle('');
+      setSaveDescription('');
+      setSaveThumbnail('');
+      setSaveMultiMediaMode('bundle');
+      setLinkPreview(null);
+    }
     const timer = window.setTimeout(() => {
       void runLinkPreviewLookup(extracted);
-    }, 380);
+    }, 350);
     return () => window.clearTimeout(timer);
   }, [universalSaveOpen, queuedFiles.length, saveType, saveUrlOrContent, runLinkPreviewLookup]);
 
@@ -3551,7 +3598,7 @@ export default function App() {
     const finalType: ItemType =
       saveType === 'note' || saveType === 'file'
         ? saveType
-        : resolvedPreview?.mediaType === 'video' || resolvedPreview?.mediaType === 'image'
+        : resolvedPreview?.mediaType === 'video' || resolvedPreview?.mediaType === 'image' || resolvedPreview?.mediaType === 'link'
         ? resolvedPreview.mediaType
         : saveType;
     const title =
@@ -3568,34 +3615,67 @@ export default function App() {
         ? `${saveFileSizeMB || 0.5} MB`
         : 'บันทึกด่วน');
 
-    const newItem: SavedItem = {
-      id: uid('item'),
-      type: finalType,
-      title,
-      subtitle: computedSubtitle,
-      url: finalType === 'link' || finalType === 'video' || (finalType === 'image' && extractedUrl)
-        ? extractedUrl || rawContent
-        : undefined,
-      content: finalType === 'note' ? rawContent : undefined,
-      thumbnail:
-        saveThumbnail ||
-        resolvedPreview?.image ||
-        ytThumb ||
-        (finalType === 'image' && extractedUrl ? extractedUrl : undefined),
-      tags,
-      fileSizeMB: saveFileSizeMB || (finalType === 'image' ? 0.5 : 0.05),
-      duration: finalType === 'video' ? 'วิดีโอ' : undefined,
-      createdAt: 'เมื่อสักครู่',
-    };
+    const extractedMedia = resolvedPreview?.mediaItems?.filter((m) => Boolean(m?.url));
+    const mediaReferer = resolvedPreview?.finalUrl || extractedUrl || undefined;
 
-    appendItemsToBoard([newItem], saveTargetBoardId, inlineNewBoardName);
+    let itemsToSave: SavedItem[];
+    if (saveMultiMediaMode === 'split' && extractedMedia && extractedMedia.length > 1) {
+      itemsToSave = extractedMedia.map((m, idx) => ({
+        id: uid('item'),
+        type: m.kind === 'video' ? 'video' : m.kind === 'image' ? 'image' : 'file',
+        title: `${title} (${idx + 1}/${extractedMedia.length})`,
+        subtitle: computedSubtitle,
+        url: extractedUrl || rawContent,
+        thumbnail: m.kind === 'image' ? m.url : m.thumb || saveThumbnail || resolvedPreview?.image,
+        mediaItems: [m],
+        mediaReferer,
+        tags,
+        fileSizeMB: saveFileSizeMB || 0.05,
+        duration: m.kind === 'video' ? 'วิดีโอ' : undefined,
+        createdAt: 'เมื่อสักครู่',
+      }));
+    } else {
+      itemsToSave = [
+        {
+          id: uid('item'),
+          type: finalType,
+          title,
+          subtitle: computedSubtitle,
+          url:
+            finalType === 'link' || finalType === 'video' || (finalType === 'image' && extractedUrl)
+              ? extractedUrl || rawContent
+              : undefined,
+          content: finalType === 'note' ? rawContent : undefined,
+          thumbnail:
+            saveThumbnail ||
+            resolvedPreview?.image ||
+            ytThumb ||
+            (finalType === 'image' && extractedUrl ? extractedUrl : undefined),
+          mediaItems: extractedMedia && extractedMedia.length > 0 ? extractedMedia : undefined,
+          mediaReferer,
+          tags,
+          fileSizeMB: saveFileSizeMB || (finalType === 'image' ? 0.5 : 0.05),
+          duration: finalType === 'video' ? 'วิดีโอ' : undefined,
+          createdAt: 'เมื่อสักครู่',
+        },
+      ];
+    }
+
+    appendItemsToBoard(itemsToSave, saveTargetBoardId, inlineNewBoardName);
     setInlineNewBoardName('');
     setSaveTagsInput('');
     setSaveDescription('');
     setLinkPreview(null);
+    setSaveMultiMediaMode('bundle');
     userEditedTitleRef.current = false;
+    userEditedDescriptionRef.current = false;
+    lastPreviewUrlRef.current = '';
     setUniversalSaveOpen(false);
-    showToast(`บันทึก "${title}" เรียบร้อย!`);
+    showToast(
+      itemsToSave.length > 1
+        ? `บันทึกแยก ${itemsToSave.length} รายการจาก "${title}" เรียบร้อย!`
+        : `บันทึก "${title}" เรียบร้อย!`
+    );
   };
 
   const handleDownloadItems = async (items: SavedItem[], bundleName: string) => {
@@ -4116,19 +4196,49 @@ export default function App() {
           <div className="grid grid-cols-2 gap-2 mb-3">
             {imageItems.slice(0, 4).map((src, idx) => (
               <div key={idx} className="rounded-xl overflow-hidden aspect-[4/3] bg-white/[0.07]">
-                <img src={src} alt="" className="w-full h-full object-cover" />
+                <SmartThumb
+                  src={src}
+                  alt=""
+                  className="w-full h-full object-cover"
+                  fallback={
+                    <div className="w-full h-full flex items-center justify-center text-zinc-500">
+                      <ImageIcon className="w-5 h-5" />
+                    </div>
+                  }
+                />
               </div>
             ))}
           </div>
         ) : previewCover ? (
           <div className="relative rounded-2xl overflow-hidden mb-3 aspect-[16/9.5] bg-white/[0.07]">
-            <img
+            <SmartThumb
               src={previewCover}
+              fallbackSrcs={imageItems}
               alt={board.title}
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+              fallback={
+                <div
+                  style={
+                    board.color
+                      ? {
+                          background: `linear-gradient(135deg, ${board.color}55 0%, ${board.color}22 55%, rgba(15,16,20,0.92) 100%)`,
+                        }
+                      : undefined
+                  }
+                  className={`w-full h-full ${board.color ? '' : `bg-gradient-to-br ${getBoardGradient(board.iconKey)}`} p-3.5 flex flex-col justify-between text-white`}
+                >
+                  <div className="w-7 h-7 rounded-lg bg-white/20 backdrop-blur-md flex items-center justify-center">
+                    <Sparkles className="w-3.5 h-3.5 text-white" />
+                  </div>
+                  <div>
+                    <p className="font-semibold text-[13px] truncate">{board.title}</p>
+                    <p className="text-[11px] text-white/80">{board.items.length} รายการที่เก็บไว้</p>
+                  </div>
+                </div>
+              }
             />
             {board.layout === 'video-feature' && (
-              <div className="absolute inset-0 bg-slate-950/25 flex items-center justify-center">
+              <div className="absolute inset-0 bg-slate-950/25 flex items-center justify-center pointer-events-none">
                 <div className="w-11 h-11 rounded-full bg-slate-950/55 border-2 border-white/90 flex items-center justify-center text-white">
                   <Play className="w-4 h-4 fill-white ml-0.5" />
                 </div>
@@ -5193,12 +5303,23 @@ export default function App() {
                       className="bg-[#111216]/90 rounded-2xl p-3.5 border border-white/10 shadow-sm hover:border-white/25 transition-all cursor-pointer flex flex-col justify-between"
                     >
                       {entry.item.thumbnail && (
-                        <div className="rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07]">
-                          <img
+                        <div className="relative rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07]">
+                          <SmartThumb
                             src={entry.item.thumbnail}
+                            referer={entry.item.mediaReferer || entry.item.url}
                             alt={entry.item.title}
                             className="w-full h-full object-cover"
+                            fallback={
+                              <div className="w-full h-full flex items-center justify-center text-zinc-500">
+                                {entry.item.type === 'video' ? <Video className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
+                              </div>
+                            }
                           />
+                          {entry.item.mediaItems && entry.item.mediaItems.length > 1 && (
+                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 text-[10px] font-semibold text-white inline-flex items-center gap-1">
+                              <Layers className="w-2.5 h-2.5" /> {entry.item.mediaItems.length}
+                            </span>
+                          )}
                         </div>
                       )}
                       <div>
@@ -5641,16 +5762,27 @@ export default function App() {
                               }}
                               className="relative w-full rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07] block group text-left"
                             >
-                              <img
+                              <SmartThumb
                                 src={item.thumbnail}
+                                referer={item.mediaReferer || item.url}
                                 alt={item.title}
                                 className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
+                                fallback={
+                                  <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-400 bg-zinc-950/90">
+                                    {item.type === 'video' ? <Video className="w-6 h-6" /> : item.type === 'image' ? <ImageIcon className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
+                                  </div>
+                                }
                               />
                               {item.type === 'video' && (
-                                <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+                                <span className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
                                   <span className="w-9 h-9 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow">
                                     <Play className="w-4 h-4 fill-current ml-0.5" />
                                   </span>
+                                </span>
+                              )}
+                              {item.mediaItems && item.mediaItems.length > 1 && (
+                                <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 text-[10px] font-semibold text-white inline-flex items-center gap-1">
+                                  <Layers className="w-2.5 h-2.5" /> {item.mediaItems.length}
                                 </span>
                               )}
                               {item.duration && (
@@ -5792,10 +5924,16 @@ export default function App() {
                           onClick={() => setViewerItem(entry.item)}
                           className="relative w-full rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07] block group text-left"
                         >
-                          <img
+                          <SmartThumb
                             src={entry.item.thumbnail}
+                            referer={entry.item.mediaReferer || entry.item.url}
                             alt={entry.item.title}
                             className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity"
+                            fallback={
+                              <div className="w-full h-full flex items-center justify-center text-zinc-500">
+                                {entry.item.type === 'video' ? <Video className="w-6 h-6" /> : <FileText className="w-6 h-6" />}
+                              </div>
+                            }
                           />
                           {entry.item.type === 'video' && (
                             <span className="absolute inset-0 flex items-center justify-center bg-black/25">
@@ -6293,12 +6431,18 @@ export default function App() {
                           <div>
                             {item.thumbnail && (
                               <div className="relative rounded-xl overflow-hidden aspect-[16/9] mb-2.5 bg-zinc-950 border border-white/10">
-                                <img
+                                <SmartThumb
                                   src={item.thumbnail}
+                                  referer={item.mediaReferer || item.url}
                                   alt={item.title}
                                   className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                                  fallback={
+                                    <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-500 bg-zinc-950">
+                                      {item.type === 'video' ? <Video className="w-6 h-6" /> : item.type === 'image' ? <ImageIcon className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
+                                    </div>
+                                  }
                                 />
-                                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center">
+                                <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition-colors flex items-center justify-center pointer-events-none">
                                   {item.type === 'video' ? (
                                     <span className="w-10 h-10 rounded-full bg-white/90 text-zinc-950 flex items-center justify-center shadow-lg">
                                       <Play className="w-4 h-4 fill-zinc-950 ml-0.5" />
@@ -6309,6 +6453,11 @@ export default function App() {
                                     </span>
                                   )}
                                 </div>
+                                {item.mediaItems && item.mediaItems.length > 1 && (
+                                  <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-black/75 text-white text-[10.5px] font-semibold inline-flex items-center gap-1">
+                                    <Layers className="w-3 h-3" /> {item.mediaItems.length} สื่อ
+                                  </span>
+                                )}
                                 {item.type === 'video' && item.duration && (
                                   <span className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/75 text-white text-[10.5px] font-medium">
                                     {item.duration}
@@ -6951,48 +7100,129 @@ export default function App() {
                         </div>
                       )}
                       {!linkPreviewLoading && linkPreview && (
-                        <div className="rounded-xl bg-white/[0.04] border border-white/15 p-2.5 flex items-start gap-2.5">
-                          {linkPreview.image && !linkPreviewImgError ? (
-                            <img
-                              src={linkPreview.image}
-                              alt=""
-                              onError={() => setLinkPreviewImgError(true)}
-                              className="w-16 h-16 rounded-lg object-cover shrink-0 bg-zinc-900 border border-white/10"
-                            />
-                          ) : (
-                            <div className="w-16 h-16 rounded-lg shrink-0 bg-white/[0.06] border border-white/10 flex items-center justify-center text-zinc-400">
-                              <Link2 className="w-5 h-5" />
+                        <div className="rounded-xl bg-white/[0.04] border border-white/15 p-2.5 space-y-2.5">
+                          <div className="flex items-start gap-2.5">
+                            {linkPreview.image && !linkPreviewImgError ? (
+                              <SmartThumb
+                                src={linkPreview.image}
+                                referer={linkPreview.finalUrl || linkPreview.url}
+                                alt=""
+                                className="w-16 h-16 rounded-lg object-cover shrink-0 bg-zinc-900 border border-white/10"
+                                fallback={
+                                  <div className="w-16 h-16 rounded-lg shrink-0 bg-white/[0.06] border border-white/10 flex items-center justify-center text-zinc-400">
+                                    <Link2 className="w-5 h-5" />
+                                  </div>
+                                }
+                              />
+                            ) : (
+                              <div className="w-16 h-16 rounded-lg shrink-0 bg-white/[0.06] border border-white/10 flex items-center justify-center text-zinc-400">
+                                <Link2 className="w-5 h-5" />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-white/10 text-zinc-200">
+                                    {linkPreview.siteName || getPlatformDisplayName(linkPreview.platform, linkPreview.url)}
+                                  </span>
+                                  {linkPreview.mediaItems && linkPreview.mediaItems.length > 0 && (
+                                    <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 inline-flex items-center gap-1">
+                                      <Layers className="w-2.5 h-2.5" />
+                                      พบ {linkPreview.mediaItems.length} สื่อ
+                                    </span>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const u = extractFirstUrl(saveUrlOrContent);
+                                    if (u) {
+                                      userEditedTitleRef.current = false;
+                                      userEditedDescriptionRef.current = false;
+                                      setSaveDescription('');
+                                      void runLinkPreviewLookup(u, true);
+                                    }
+                                  }}
+                                  className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2 shrink-0"
+                                >
+                                  ดึงใหม่
+                                </button>
+                              </div>
+                              <p className="text-[12.5px] font-medium text-zinc-100 line-clamp-1">
+                                {linkPreview.title || 'พร้อมบันทึก'}
+                              </p>
+                              {linkPreview.description && (
+                                <p className="text-[11.5px] text-zinc-400 line-clamp-2">
+                                  {linkPreview.description}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          {linkPreview.mediaItems && linkPreview.mediaItems.length > 1 && (
+                            <div className="space-y-2 pt-1.5 border-t border-white/10">
+                              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                                {linkPreview.mediaItems.slice(0, 12).map((m, idx) => (
+                                  <div
+                                    key={`${m.url}-${idx}`}
+                                    className="relative w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-zinc-900 border border-white/10"
+                                  >
+                                    <SmartThumb
+                                      src={m.kind === 'image' ? m.url : m.thumb}
+                                      referer={linkPreview.finalUrl || linkPreview.url}
+                                      alt=""
+                                      className="w-full h-full object-cover"
+                                      fallback={
+                                        <div className="w-full h-full flex items-center justify-center text-zinc-400">
+                                          {m.kind === 'video' ? <Video className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
+                                        </div>
+                                      }
+                                    />
+                                    {m.kind === 'video' && (
+                                      <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/80 text-[8px] font-bold text-white">
+                                        MP4
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                                {linkPreview.mediaItems.length > 12 && (
+                                  <span className="text-[11px] text-zinc-400 px-1.5 shrink-0">
+                                    +{linkPreview.mediaItems.length - 12}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSaveMultiMediaMode('bundle')}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                                    saveMultiMediaMode === 'bundle'
+                                      ? 'bg-white text-zinc-950 border-white'
+                                      : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/[0.08]'
+                                  }`}
+                                >
+                                  รวมเป็น 1 โพสต์ (ดูแบบสไลด์)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSaveMultiMediaMode('split')}
+                                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium border transition-colors ${
+                                    saveMultiMediaMode === 'split'
+                                      ? 'bg-white text-zinc-950 border-white'
+                                      : 'bg-white/[0.04] text-zinc-300 border-white/10 hover:bg-white/[0.08]'
+                                  }`}
+                                >
+                                  แยกเก็บเป็น {linkPreview.mediaItems.length} รายการ
+                                </button>
+                              </div>
                             </div>
                           )}
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10.5px] font-medium px-1.5 py-0.5 rounded bg-white/10 text-zinc-200">
-                                {linkPreview.siteName || getPlatformDisplayName(linkPreview.platform, linkPreview.url)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const u = extractFirstUrl(saveUrlOrContent);
-                                  if (u) {
-                                    userEditedTitleRef.current = false;
-                                    setSaveDescription('');
-                                    void runLinkPreviewLookup(u, true);
-                                  }
-                                }}
-                                className="text-[11px] text-zinc-400 hover:text-white underline underline-offset-2"
-                              >
-                                ดึงใหม่
-                              </button>
-                            </div>
-                            <p className="text-[12.5px] font-medium text-zinc-100 line-clamp-1">
-                              {linkPreview.title || 'พร้อมบันทึก'}
+
+                          {linkPreview.warning && (
+                            <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-400/20 rounded-lg px-2.5 py-1.5">
+                              {linkPreview.warning}
                             </p>
-                            {linkPreview.description && (
-                              <p className="text-[11.5px] text-zinc-400 line-clamp-2">
-                                {linkPreview.description}
-                              </p>
-                            )}
-                          </div>
+                          )}
                         </div>
                       )}
                       {extractFirstUrl(saveUrlOrContent) && (
@@ -7003,7 +7233,10 @@ export default function App() {
                           <textarea
                             rows={2}
                             value={saveDescription}
-                            onChange={(e) => setSaveDescription(e.target.value)}
+                            onChange={(e) => {
+                              userEditedDescriptionRef.current = true;
+                              setSaveDescription(e.target.value);
+                            }}
                             placeholder="ดึงจากโพสต์ให้อัตโนมัติ หรือพิมพ์สรุปสั้นๆ เพื่อให้ค้นหาง่ายขึ้น..."
                             className="w-full px-3 py-2 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-500 text-[12.5px] focus:outline-none focus:ring-2 focus:ring-white/30"
                           />
@@ -7775,6 +8008,22 @@ export default function App() {
               } else if (privateLooseItems.some((x) => x.id === it.id)) {
                 openEditItem(PRIVATE_LOOSE_BOARD_ID, it);
               }
+            }}
+            onUpdateItem={(updated) => {
+              setViewerItem(updated);
+              setViewerList((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+              updateState((prev) => ({
+                ...prev,
+                boards: prev.boards.map((b) =>
+                  b.items.some((x) => x.id === updated.id)
+                    ? { ...b, items: b.items.map((x) => (x.id === updated.id ? updated : x)) }
+                    : b
+                ),
+                looseItems: (prev.looseItems ?? []).map((x) => (x.id === updated.id ? updated : x)),
+                privateLooseItems: (prev.privateLooseItems ?? []).map((x) =>
+                  x.id === updated.id ? updated : x
+                ),
+              }));
             }}
             hasPrev={hasPrev}
             hasNext={hasNext}

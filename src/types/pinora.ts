@@ -9,6 +9,14 @@ export interface ChecklistItem {
   done: boolean;
 }
 
+export interface ExtractedMediaItem {
+  url: string;
+  kind: 'image' | 'video' | 'audio' | 'file';
+  ext?: string;
+  thumb?: string;
+  title?: string;
+}
+
 export interface SavedItem {
   id: string;
   type: ItemType;
@@ -17,6 +25,8 @@ export interface SavedItem {
   url?: string;
   content?: string;
   thumbnail?: string;
+  mediaItems?: ExtractedMediaItem[];
+  mediaReferer?: string;
   tags?: string[];
   fileSizeMB?: number;
   duration?: string;

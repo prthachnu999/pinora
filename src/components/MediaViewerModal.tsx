@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   ZoomIn,
@@ -17,9 +17,20 @@ import {
   ChevronRight,
   Pencil,
   Sparkles,
+  Music,
+  Layers,
+  RefreshCw,
 } from 'lucide-react';
-import type { SavedItem } from '../types/pinora';
+import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
 import { extractYouTubeId, resolvePlayableMediaUrl } from '../services/mediaService';
+import {
+  buildMediaProxyUrl,
+  detectPlatformFromUrl,
+  fetchLinkPreview,
+  getPlatformDisplayName,
+  shouldProxyMediaUrl,
+} from '../services/linkPreviewService';
+import { SmartThumb } from './SmartThumb';
 
 interface MediaViewerModalProps {
   item: SavedItem | null;
@@ -28,6 +39,7 @@ interface MediaViewerModalProps {
   onClose: () => void;
   onCopy: (text: string) => void;
   onEdit?: (item: SavedItem) => void;
+  onUpdateItem?: (updated: SavedItem) => void;
   onPrev?: () => void;
   onNext?: () => void;
   hasPrev?: boolean;
@@ -45,6 +57,7 @@ export function MediaViewerModal({
   onClose,
   onCopy,
   onEdit,
+  onUpdateItem,
   onPrev,
   onNext,
   hasPrev,
@@ -64,6 +77,15 @@ export function MediaViewerModal({
     return saved === null ? true : saved === 'true';
   });
   const [ambientCanvasActive, setAmbientCanvasActive] = useState(false);
+
+  // Multi-slide / social media extraction state
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [slideImgUseProxy, setSlideImgUseProxy] = useState(false);
+  const [slideImgError, setSlideImgError] = useState(false);
+  const [slideVideoError, setSlideVideoError] = useState(false);
+  const [liveMediaItems, setLiveMediaItems] = useState<ExtractedMediaItem[] | null>(null);
+  const [extractingLive, setExtractingLive] = useState(false);
+  const [extractNotice, setExtractNotice] = useState<string | null>(null);
 
   // Smooth zoom & pan state
   const [zoom, setZoom] = useState(1);
@@ -94,6 +116,29 @@ export function MediaViewerModal({
 
   const itemId = item?.id ?? null;
 
+  const isHostedLocalOrCloudFile = Boolean(
+    previewFile || item?.driveFileId || item?.localMediaId || item?.storagePath
+  );
+  const isExternalWebItem = Boolean(
+    item && !isHostedLocalOrCloudFile && item.url && /^https?:\/\//i.test(item.url)
+  );
+  const ytId = item?.url ? extractYouTubeId(item.url) : null;
+
+  const activeMediaItems = useMemo<ExtractedMediaItem[]>(() => {
+    if (!item || isHostedLocalOrCloudFile || ytId) return [];
+    const list = liveMediaItems ?? item.mediaItems ?? [];
+    return list.filter((m) => Boolean(m?.url));
+  }, [item, isHostedLocalOrCloudFile, ytId, liveMediaItems]);
+
+  const safeSlideIndex =
+    activeMediaItems.length > 0 ? Math.min(slideIndex, activeMediaItems.length - 1) : 0;
+  const activeSlide = activeMediaItems[safeSlideIndex] ?? null;
+
+  const canZoomCurrentView = Boolean(
+    (item?.type === 'image' && mediaUrl && !activeSlide) ||
+      (activeSlide && activeSlide.kind === 'image' && !slideImgError)
+  );
+
   const resetView = () => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
@@ -122,10 +167,20 @@ export function MediaViewerModal({
     setZoom(clamped);
   };
 
+  // Reset slide-specific states when switching slides
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+    setSlideImgUseProxy(false);
+    setSlideImgError(false);
+    setSlideVideoError(false);
+  }, [safeSlideIndex, itemId]);
+
   useEffect(() => {
     if (!item) {
       setMediaUrl(null);
       setDriveFallbackUrl(null);
+      setLiveMediaItems(null);
       return;
     }
 
@@ -136,6 +191,13 @@ export function MediaViewerModal({
     setAmbientCanvasActive(false);
     setDriveFallbackUrl(null);
     setDownloadProgress(null);
+    setSlideIndex(0);
+    setSlideImgUseProxy(false);
+    setSlideImgError(false);
+    setSlideVideoError(false);
+    setLiveMediaItems(null);
+    setExtractingLive(false);
+    setExtractNotice(null);
 
     if (previewFile) {
       const objUrl = URL.createObjectURL(previewFile);
@@ -144,6 +206,13 @@ export function MediaViewerModal({
       return () => {
         URL.revokeObjectURL(objUrl);
       };
+    }
+
+    // External web/social link with extracted mediaItems or rich link card doesn't need Drive/IDB blob loading
+    if (!item.driveFileId && !item.localMediaId && !item.storagePath && item.url && /^https?:\/\//i.test(item.url)) {
+      setMediaUrl(item.url);
+      setLoading(false);
+      return;
     }
 
     let revokeFn: (() => void) | undefined;
@@ -179,6 +248,11 @@ export function MediaViewerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId, userId, previewFile]);
 
+  const activeMediaCountRef = useRef(0);
+  const safeSlideIdxRef = useRef(0);
+  activeMediaCountRef.current = activeMediaItems.length;
+  safeSlideIdxRef.current = safeSlideIndex;
+
   useEffect(() => {
     if (!item) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -197,16 +271,36 @@ export function MediaViewerModal({
         setZoom(1);
         setPan({ x: 0, y: 0 });
       }
-      if (e.key === 'ArrowLeft' && onPrevRef.current) onPrevRef.current();
-      if (e.key === 'ArrowRight' && onNextRef.current) onNextRef.current();
+      if (e.key === 'ArrowLeft') {
+        if (activeMediaCountRef.current > 1 && safeSlideIdxRef.current > 0) {
+          setSlideIndex((i) => Math.max(0, i - 1));
+        } else if (onPrevRef.current) {
+          onPrevRef.current();
+        }
+      }
+      if (e.key === 'ArrowRight') {
+        if (
+          activeMediaCountRef.current > 1 &&
+          safeSlideIdxRef.current < activeMediaCountRef.current - 1
+        ) {
+          setSlideIndex((i) => Math.min(activeMediaCountRef.current - 1, i + 1));
+        } else if (onNextRef.current) {
+          onNextRef.current();
+        }
+      }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [itemId, item]);
 
   // Real-time low-res canvas ambient glow synced to live video frames (~20fps, <0.1ms/frame)
+  const isPlayingHtmlVideo = Boolean(
+    (!activeSlide && item?.type === 'video' && mediaUrl && !videoError && !ytId && isHostedLocalOrCloudFile) ||
+      (activeSlide?.kind === 'video' && !slideVideoError)
+  );
+
   useEffect(() => {
-    if (!ambientEnabled || !item || item.type !== 'video' || !mediaUrl || videoError) {
+    if (!ambientEnabled || !item || !isPlayingHtmlVideo) {
       setAmbientCanvasActive(false);
       return;
     }
@@ -264,17 +358,81 @@ export function MediaViewerModal({
       video.removeEventListener('loadeddata', handleSingleFrame);
       video.removeEventListener('seeked', handleSingleFrame);
     };
-  }, [ambientEnabled, item, mediaUrl, videoError]);
+  }, [ambientEnabled, item, isPlayingHtmlVideo, safeSlideIndex]);
 
   if (!item) return null;
 
-  const ytId = item.url ? extractYouTubeId(item.url) : null;
   const isPdf =
     item.mimeType === 'application/pdf' ||
     item.fileName?.toLowerCase().endsWith('.pdf') ||
     item.title.toLowerCase().endsWith('.pdf');
 
+  const refererUrl = item.mediaReferer || item.url;
+  const activeSlideProxySrc = activeSlide
+    ? shouldProxyMediaUrl(activeSlide.url)
+      ? buildMediaProxyUrl(activeSlide.url, { referer: refererUrl })
+      : activeSlide.url
+    : null;
+  const activeSlideImageSrc = activeSlide
+    ? slideImgUseProxy && shouldProxyMediaUrl(activeSlide.url)
+      ? buildMediaProxyUrl(activeSlide.url, { referer: refererUrl })
+      : activeSlide.url
+    : null;
+
+  const handleExtractLiveMedia = async () => {
+    if (!item.url || extractingLive) return;
+    setExtractingLive(true);
+    setExtractNotice(null);
+    try {
+      const res = await fetchLinkPreview(item.url, { forceRefresh: true });
+      if (res.mediaItems && res.mediaItems.length > 0) {
+        setLiveMediaItems(res.mediaItems);
+        setSlideIndex(0);
+        if (onUpdateItem) {
+          onUpdateItem({
+            ...item,
+            title: item.title || res.title || item.title,
+            subtitle: item.subtitle || res.description,
+            thumbnail: item.thumbnail || res.image,
+            mediaItems: res.mediaItems,
+            mediaReferer: res.finalUrl || item.url,
+            type: res.mediaType === 'video' ? 'video' : item.type === 'video' ? 'link' : item.type,
+          });
+        }
+        if (res.warning) setExtractNotice(res.warning);
+      } else {
+        setExtractNotice(
+          res.warning || 'ไม่พบไฟล์รูปหรือวิดีโอสาธารณะเพิ่มเติมในลิงก์นี้ (อาจเป็นโพสต์ส่วนตัวที่ต้องล็อกอิน)'
+        );
+      }
+    } catch {
+      setExtractNotice('ดึงสื่อไม่สำเร็จในขณะนี้ กรุณากดเปิดโพสต์ต้นฉบับแทน');
+    } finally {
+      setExtractingLive(false);
+    }
+  };
+
   const handleDownload = () => {
+    if (activeSlide) {
+      const ext =
+        activeSlide.ext ||
+        (activeSlide.kind === 'video' ? 'mp4' : activeSlide.kind === 'audio' ? 'mp3' : 'jpg');
+      const dlName = `${item.title.slice(0, 48)}${activeMediaItems.length > 1 ? `_${safeSlideIndex + 1}` : ''}.${ext}`;
+      const href = shouldProxyMediaUrl(activeSlide.url)
+        ? buildMediaProxyUrl(activeSlide.url, {
+            referer: refererUrl,
+            download: true,
+            filename: dlName,
+          })
+        : activeSlide.url;
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = dlName;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+      return;
+    }
     if (!mediaUrl) return;
     const a = document.createElement('a');
     a.href = mediaUrl;
@@ -285,7 +443,7 @@ export function MediaViewerModal({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (item.type !== 'image' || zoom <= 1) return;
+    if (!canZoomCurrentView || zoom <= 1) return;
     if (e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -320,19 +478,18 @@ export function MediaViewerModal({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (item.type !== 'image') return;
+    if (!canZoomCurrentView) return;
     e.preventDefault();
     setIsWheeling(true);
     if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
     wheelTimerRef.current = window.setTimeout(() => setIsWheeling(false), 120);
 
-    // Smooth exponential zoom anchored on mouse pointer
     const factor = Math.exp(-e.deltaY * 0.0018);
     applyZoom(zoom * factor, e.clientX, e.clientY);
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (item.type !== 'image') return;
+    if (!canZoomCurrentView) return;
     e.stopPropagation();
     if (zoom > 1.05) {
       resetView();
@@ -340,6 +497,17 @@ export function MediaViewerModal({
       applyZoom(2.2, e.clientX, e.clientY);
     }
   };
+
+  const platformName = item.url
+    ? getPlatformDisplayName(detectPlatformFromUrl(item.url), item.url)
+    : undefined;
+
+  const canDownloadCurrent = Boolean(
+    activeSlide ||
+      (mediaUrl &&
+        isHostedLocalOrCloudFile &&
+        (item.type === 'image' || item.type === 'video' || item.type === 'file'))
+  );
 
   return (
     <div
@@ -350,24 +518,38 @@ export function MediaViewerModal({
       <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-[#0C0D11]/95">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-8 h-8 rounded-xl bg-white/10 text-zinc-200 flex items-center justify-center shrink-0">
-            {item.type === 'image' && <ImageIcon className="w-4 h-4" />}
-            {item.type === 'video' && <Film className="w-4 h-4" />}
-            {item.type === 'file' && <FileText className="w-4 h-4" />}
-            {item.type === 'link' && <Link2 className="w-4 h-4" />}
-            {item.type === 'note' && <StickyNote className="w-4 h-4" />}
+            {activeMediaItems.length > 1 ? (
+              <Layers className="w-4 h-4" />
+            ) : item.type === 'image' ? (
+              <ImageIcon className="w-4 h-4" />
+            ) : item.type === 'video' ? (
+              <Film className="w-4 h-4" />
+            ) : item.type === 'file' ? (
+              <FileText className="w-4 h-4" />
+            ) : item.type === 'link' ? (
+              <Link2 className="w-4 h-4" />
+            ) : (
+              <StickyNote className="w-4 h-4" />
+            )}
           </div>
           <div className="min-w-0">
             <h3 className="font-semibold text-[14px] text-white truncate">{item.title}</h3>
             <p className="text-[11.5px] text-zinc-400 truncate">
-              {item.fileSizeMB ? `${item.fileSizeMB.toFixed(2)} MB` : item.subtitle || item.createdAt}
-              {item.duration && item.type === 'video' ? ` • ${item.duration}` : ''}
+              {activeMediaItems.length > 1
+                ? `หน้า ${safeSlideIndex + 1} / ${activeMediaItems.length}${platformName ? ` • ${platformName}` : ''}`
+                : item.fileSizeMB && isHostedLocalOrCloudFile
+                ? `${item.fileSizeMB.toFixed(2)} MB`
+                : platformName || item.subtitle || item.createdAt}
+              {item.duration && item.type === 'video' && isHostedLocalOrCloudFile
+                ? ` • ${item.duration}`
+                : ''}
               {item.localOnlyReason ? ` • ${item.localOnlyReason}` : ''}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {item.type === 'image' && mediaUrl && (
+          {canZoomCurrentView && (
             <div className="flex items-center gap-1 bg-white/10 rounded-xl px-1.5 py-1 border border-white/10 mr-1">
               <button
                 type="button"
@@ -399,7 +581,7 @@ export function MediaViewerModal({
             </div>
           )}
 
-          {(item.type === 'image' || item.type === 'video' || Boolean(item.thumbnail)) && (
+          {(item.type === 'image' || item.type === 'video' || Boolean(item.thumbnail) || Boolean(activeSlide)) && (
             <button
               type="button"
               onClick={toggleAmbient}
@@ -437,14 +619,16 @@ export function MediaViewerModal({
             </button>
           )}
 
-          {mediaUrl && (item.type === 'image' || item.type === 'video' || item.type === 'file') && (
+          {canDownloadCurrent && (
             <button
               type="button"
               onClick={handleDownload}
               className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">ดาวน์โหลด</span>
+              <span className="hidden sm:inline">
+                {activeMediaItems.length > 1 ? 'ดาวน์โหลดหน้านี้' : 'ดาวน์โหลด'}
+              </span>
             </button>
           )}
 
@@ -456,7 +640,7 @@ export function MediaViewerModal({
               className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">เปิดแท็บใหม่</span>
+              <span className="hidden sm:inline">เปิดต้นฉบับ</span>
             </a>
           )}
 
@@ -474,8 +658,8 @@ export function MediaViewerModal({
       {/* Main Viewer Stage */}
       <div
         ref={stageRef}
-        className={`relative flex-1 flex items-center justify-center p-4 sm:p-6 ${
-          item.type === 'image'
+        className={`relative flex-1 flex flex-col items-center justify-center p-4 sm:p-6 ${
+          canZoomCurrentView
             ? `overflow-hidden touch-none ${
                 zoom > 1 ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
               }`
@@ -491,13 +675,18 @@ export function MediaViewerModal({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
       >
-        {hasPrev && onPrev && (
+        {/* Left/Right Navigation: navigates slides first if multi-slide, else navigates board items */}
+        {(activeMediaItems.length > 1 ? safeSlideIndex > 0 || (hasPrev && onPrev) : hasPrev && onPrev) && (
           <button
             type="button"
-            aria-label="รายการก่อนหน้า"
+            aria-label={activeMediaItems.length > 1 && safeSlideIndex > 0 ? 'หน้าก่อนหน้า' : 'รายการก่อนหน้า'}
             onClick={(e) => {
               e.stopPropagation();
-              onPrev();
+              if (activeMediaItems.length > 1 && safeSlideIndex > 0) {
+                setSlideIndex((i) => Math.max(0, i - 1));
+              } else if (onPrev) {
+                onPrev();
+              }
             }}
             onPointerDown={(e) => e.stopPropagation()}
             className="fixed left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
@@ -506,13 +695,23 @@ export function MediaViewerModal({
           </button>
         )}
 
-        {hasNext && onNext && (
+        {(activeMediaItems.length > 1
+          ? safeSlideIndex < activeMediaItems.length - 1 || (hasNext && onNext)
+          : hasNext && onNext) && (
           <button
             type="button"
-            aria-label="รายการถัดไป"
+            aria-label={
+              activeMediaItems.length > 1 && safeSlideIndex < activeMediaItems.length - 1
+                ? 'หน้าถัดไป'
+                : 'รายการถัดไป'
+            }
             onClick={(e) => {
               e.stopPropagation();
-              onNext();
+              if (activeMediaItems.length > 1 && safeSlideIndex < activeMediaItems.length - 1) {
+                setSlideIndex((i) => Math.min(activeMediaItems.length - 1, i + 1));
+              } else if (onNext) {
+                onNext();
+              }
             }}
             onPointerDown={(e) => e.stopPropagation()}
             className="fixed right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
@@ -521,10 +720,22 @@ export function MediaViewerModal({
           </button>
         )}
 
-        {/* Ambient Light Backdrop Layer (Images, Videos, YouTube & Thumbnails) */}
+        {/* Ambient Light Backdrop Layer */}
         {ambientEnabled && !loading && (
           <div className="pointer-events-none absolute inset-0 overflow-hidden flex items-center justify-center z-0">
-            {item.type === 'image' && mediaUrl && (
+            {activeSlide && activeSlide.kind === 'image' && activeSlideImageSrc && !slideImgError && (
+              <img
+                src={activeSlideImageSrc}
+                alt=""
+                aria-hidden="true"
+                className="w-[82%] max-w-[1100px] h-[78%] object-contain scale-125 transition-opacity duration-500"
+                style={{
+                  filter: 'blur(90px) saturate(2) brightness(1.08)',
+                  opacity: zoom > 1.25 ? 0.38 : 0.65,
+                }}
+              />
+            )}
+            {!activeSlide && item.type === 'image' && mediaUrl && (
               <img
                 src={mediaUrl}
                 alt=""
@@ -545,7 +756,7 @@ export function MediaViewerModal({
                 style={{ filter: 'blur(95px) saturate(2.1) brightness(1.08)' }}
               />
             )}
-            {item.type === 'video' && mediaUrl && !videoError && !ytId && (
+            {isPlayingHtmlVideo && (
               <>
                 <canvas
                   ref={ambientCanvasRef}
@@ -557,13 +768,12 @@ export function MediaViewerModal({
                   }`}
                   style={{ filter: 'blur(95px) saturate(2.1) brightness(1.12)' }}
                 />
-                {!ambientCanvasActive && item.thumbnail && (
-                  <img
-                    src={item.thumbnail}
+                {!ambientCanvasActive && (activeSlide?.thumb || item.thumbnail) && (
+                  <SmartThumb
+                    src={activeSlide?.thumb || item.thumbnail}
+                    referer={refererUrl}
                     alt=""
-                    aria-hidden="true"
                     className="absolute w-[84%] max-w-[1150px] h-[78%] object-contain scale-125 opacity-65"
-                    style={{ filter: 'blur(95px) saturate(2) brightness(1.08)' }}
                   />
                 )}
               </>
@@ -610,7 +820,191 @@ export function MediaViewerModal({
               </a>
             )}
           </div>
-        ) : item.type === 'image' && mediaUrl ? (
+        ) : ytId ? (
+          <div className="relative z-10 w-full max-w-4xl aspect-video rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-black">
+            <iframe
+              src={`https://www.youtube.com/embed/${ytId}?autoplay=1`}
+              title={item.title}
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+              allowFullScreen
+              className="w-full h-full"
+            />
+          </div>
+        ) : activeSlide ? (
+          /* Multi-Media / Extracted Social Media Viewer */
+          <div
+            className="relative z-10 flex flex-col items-center justify-center w-full max-w-5xl gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {activeSlide.kind === 'image' && activeSlideImageSrc && !slideImgError ? (
+              <img
+                src={activeSlideImageSrc}
+                alt={activeSlide.title || item.title}
+                draggable={false}
+                onError={() => {
+                  if (!slideImgUseProxy && shouldProxyMediaUrl(activeSlide.url)) {
+                    setSlideImgUseProxy(true);
+                  } else {
+                    setSlideImgError(true);
+                  }
+                }}
+                style={{
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                  transformOrigin: 'center center',
+                  willChange: 'transform',
+                  transition:
+                    isPanning || isWheeling
+                      ? 'none'
+                      : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
+                className="max-w-full max-h-[66vh] object-contain rounded-xl shadow-2xl pointer-events-none select-none"
+              />
+            ) : activeSlide.kind === 'video' && activeSlideProxySrc && !slideVideoError ? (
+              <video
+                ref={videoRef}
+                key={activeSlideProxySrc}
+                src={activeSlideProxySrc}
+                controls
+                autoPlay
+                playsInline
+                crossOrigin="anonymous"
+                poster={
+                  activeSlide.thumb
+                    ? shouldProxyMediaUrl(activeSlide.thumb)
+                      ? buildMediaProxyUrl(activeSlide.thumb, { referer: refererUrl })
+                      : activeSlide.thumb
+                    : undefined
+                }
+                onError={() => setSlideVideoError(true)}
+                className="max-w-full max-h-[66vh] rounded-2xl border border-white/15 shadow-2xl bg-black"
+              />
+            ) : activeSlide.kind === 'audio' && activeSlideProxySrc ? (
+              <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-6 text-center space-y-4">
+                <div className="w-14 h-14 rounded-2xl bg-white/10 text-zinc-200 flex items-center justify-center mx-auto">
+                  <Music className="w-7 h-7" />
+                </div>
+                <p className="text-[13.5px] font-semibold text-white truncate">
+                  {activeSlide.title || item.title}
+                </p>
+                <audio controls src={activeSlideProxySrc} className="w-full" />
+              </div>
+            ) : (
+              <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-7 text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-white/10 text-zinc-200 flex items-center justify-center mx-auto">
+                  {activeSlide.kind === 'video' ? (
+                    <Film className="w-6 h-6" />
+                  ) : activeSlide.kind === 'image' ? (
+                    <ImageIcon className="w-6 h-6" />
+                  ) : (
+                    <FileText className="w-6 h-6" />
+                  )}
+                </div>
+                <p className="text-[13px] text-zinc-300">
+                  {slideVideoError
+                    ? 'ลิงก์วิดีโอต้นทางหมดอายุหรือติดการป้องกัน สามารถกดดึงใหม่หรือเปิดโพสต์ต้นฉบับได้'
+                    : 'พร้อมดาวน์โหลดหรือเปิดดูจากโพสต์ต้นฉบับ'}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {item.url && (
+                    <button
+                      type="button"
+                      onClick={() => void handleExtractLiveMedia()}
+                      disabled={extractingLive}
+                      className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12.5px] font-medium inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${extractingLive ? 'animate-spin' : ''}`} />
+                      ดึงสื่อใหม่
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    className="px-4 py-2 rounded-xl bg-white text-zinc-950 text-[12.5px] font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    ดาวน์โหลดไฟล์นี้
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Multi-Slide Filmstrip */}
+            {activeMediaItems.length > 1 && (
+              <div className="flex items-center gap-1.5 px-2.5 py-2 rounded-2xl bg-[#111217]/90 border border-white/15 max-w-full overflow-x-auto">
+                {activeMediaItems.map((m, idx) => {
+                  const isCurrent = idx === safeSlideIndex;
+                  const thumbSrc = m.kind === 'image' ? m.url : m.thumb;
+                  return (
+                    <button
+                      key={`${m.url}-${idx}`}
+                      type="button"
+                      onClick={() => setSlideIndex(idx)}
+                      className={`relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border transition-all ${
+                        isCurrent
+                          ? 'border-white ring-2 ring-white/40 scale-105'
+                          : 'border-white/15 opacity-65 hover:opacity-100'
+                      }`}
+                    >
+                      {thumbSrc ? (
+                        <SmartThumb
+                          src={thumbSrc}
+                          referer={refererUrl}
+                          alt=""
+                          className="w-full h-full object-cover"
+                          fallback={
+                            <div className="w-full h-full bg-white/10 flex items-center justify-center text-zinc-300">
+                              {m.kind === 'video' ? (
+                                <Film className="w-4 h-4" />
+                              ) : m.kind === 'audio' ? (
+                                <Music className="w-4 h-4" />
+                              ) : (
+                                <ImageIcon className="w-4 h-4" />
+                              )}
+                            </div>
+                          }
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-white/10 flex items-center justify-center text-zinc-300">
+                          {m.kind === 'video' ? (
+                            <Film className="w-4 h-4" />
+                          ) : m.kind === 'audio' ? (
+                            <Music className="w-4 h-4" />
+                          ) : (
+                            <FileText className="w-4 h-4" />
+                          )}
+                        </div>
+                      )}
+                      {m.kind === 'video' && (
+                        <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/80 text-[8.5px] font-bold text-white">
+                          MP4
+                        </span>
+                      )}
+                      {m.kind === 'audio' && (
+                        <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/80 text-[8.5px] font-bold text-white">
+                          MP3
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Post Caption & Source Bar */}
+            {(item.subtitle || item.content || extractNotice) && (
+              <div className="w-full max-w-2xl rounded-2xl bg-[#111217]/90 border border-white/10 px-4 py-3 text-left select-text">
+                {item.subtitle && (
+                  <p className="text-[12.5px] text-zinc-200 whitespace-pre-wrap leading-relaxed max-h-24 overflow-y-auto">
+                    {item.subtitle}
+                  </p>
+                )}
+                {extractNotice && (
+                  <p className="text-[11.5px] text-amber-300 mt-1">{extractNotice}</p>
+                )}
+              </div>
+            )}
+          </div>
+        ) : item.type === 'image' && mediaUrl && isHostedLocalOrCloudFile ? (
           <>
             <img
               src={mediaUrl}
@@ -633,17 +1027,7 @@ export function MediaViewerModal({
                 : 'หมุนลูกกลิ้งหรือดับเบิลคลิกที่รูปเพื่อซูมดูรายละเอียด'}
             </div>
           </>
-        ) : item.type === 'video' && ytId ? (
-          <div className="relative z-10 w-full max-w-4xl aspect-video rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-black">
-            <iframe
-              src={`https://www.youtube.com/embed/${ytId}?autoplay=1`}
-              title={item.title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-              className="w-full h-full"
-            />
-          </div>
-        ) : item.type === 'video' && mediaUrl && !videoError ? (
+        ) : item.type === 'video' && mediaUrl && !videoError && isHostedLocalOrCloudFile ? (
           <video
             ref={videoRef}
             key={mediaUrl}
@@ -679,6 +1063,86 @@ export function MediaViewerModal({
                 ))}
               </div>
             )}
+          </div>
+        ) : isExternalWebItem ? (
+          /* Rich Link / Social Post Card (fixes broken video/file screen for saved links!) */
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-xl bg-[#121318] border border-white/15 rounded-2xl overflow-hidden shadow-2xl select-text"
+          >
+            {item.thumbnail && (
+              <div className="w-full max-h-[42vh] bg-zinc-950 overflow-hidden flex items-center justify-center border-b border-white/10">
+                <SmartThumb
+                  src={item.thumbnail}
+                  referer={refererUrl}
+                  alt={item.title}
+                  className="w-full max-h-[42vh] object-contain"
+                />
+              </div>
+            )}
+            <div className="p-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-zinc-200 text-[11px] font-semibold">
+                  {platformName || 'ลิงก์เว็บ'}
+                </span>
+                <span className="text-[11.5px] text-zinc-500">{item.createdAt}</span>
+              </div>
+              <div>
+                <h4 className="text-[16px] font-bold text-white leading-snug break-words">
+                  {item.title}
+                </h4>
+                {(item.subtitle || item.content) && (
+                  <p className="text-[13px] text-zinc-300 mt-2 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">
+                    {item.subtitle || item.content}
+                  </p>
+                )}
+              </div>
+              {item.tags && item.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {item.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="px-2.5 py-0.5 rounded-full bg-white/10 text-zinc-300 text-[11px]"
+                    >
+                      #{tag}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {extractNotice && (
+                <p className="text-[12px] text-amber-300 bg-amber-500/10 border border-amber-400/20 rounded-xl px-3 py-2">
+                  {extractNotice}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {item.url && (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-5 py-2.5 rounded-xl bg-white text-zinc-950 font-semibold text-[13px] hover:bg-zinc-200 inline-flex items-center gap-2"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    เปิดโพสต์ต้นฉบับ
+                  </a>
+                )}
+                {item.url && (
+                  <button
+                    type="button"
+                    disabled={extractingLive}
+                    onClick={() => void handleExtractLiveMedia()}
+                    className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[13px] inline-flex items-center gap-2 disabled:opacity-60"
+                  >
+                    {extractingLive ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Layers className="w-4 h-4" />
+                    )}
+                    {extractingLive ? 'กำลังดึงรูป/วิดีโอ...' : 'ดึงรูป / วิดีโอจากโพสต์นี้'}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         ) : (
           <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-8 text-center space-y-4">

@@ -1,13 +1,19 @@
-// Universal Link Preview Service for Pinora
+// Universal Link Preview & Multi-Media Extraction Service for Pinora
 // Multi-layer extraction:
-//   1. Instant direct media / YouTube oEmbed
-//   2. Supabase Edge Function (fetch-link-preview) — resolves Facebook /share/, Reels, Videos,
-//      Instagram, TikTok, X/Twitter, and general web OG metadata without CORS limits
-//   3. Microlink public API fallback (works immediately even before Edge Function deploy)
-//   4. Smart platform label fallback (never leaves ugly raw URLs)
+//   1. Direct media fast-path (.jpg/.png/.mp4/...)
+//   2. Parallel Kirito Media API (/extract + /proxy) + Supabase Edge Function (fetch-link-preview)
+//      - Kirito Media API extracts ALL media items (Facebook multi-photo albums & HD/SD MP4,
+//        Instagram carousels & Reels MP4, TikTok HD MP4 / slideshows / real captions,
+//        X/Twitter multi-photos & videos, YouTube streams, general web images/videos/files)
+//      - Supabase Edge Function enriches full post caption (og:description), siteName & author
+//   3. Microlink public API fallback
+//   4. Smart platform label fallback
+
+import type { ExtractedMediaItem } from '../types/pinora';
 
 export interface LinkPreviewResult {
   url: string;
+  finalUrl?: string;
   title?: string;
   description?: string;
   image?: string;
@@ -15,14 +21,52 @@ export interface LinkPreviewResult {
   author?: string;
   platform: string;
   mediaType: 'link' | 'video' | 'image' | 'file';
+  mediaItems?: ExtractedMediaItem[];
+  warning?: string;
   source: string;
 }
 
 const DEFAULT_SUPABASE_URL = 'https://tflaujonfxwhplffkpwg.supabase.co';
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY =
   'sb_publishable_QcEcJ-ZA3O3n_W8lYtWdjw_JGliKzWc';
+export const KIRITO_MEDIA_API_URL =
+  ((import.meta.env.VITE_KIRITO_MEDIA_API_URL as string | undefined) ||
+    'https://kirito-media-api.kirito-studio.workers.dev').replace(/\/+$/, '');
 
 const previewCache = new Map<string, LinkPreviewResult>();
+
+export function buildMediaProxyUrl(
+  mediaUrl: string,
+  options?: { referer?: string; download?: boolean; filename?: string }
+): string {
+  if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) return mediaUrl;
+  if (mediaUrl.startsWith(KIRITO_MEDIA_API_URL)) return mediaUrl;
+  const params = new URLSearchParams();
+  params.set('url', mediaUrl);
+  if (options?.referer) params.set('referer', options.referer);
+  if (options?.download) params.set('dl', '1');
+  if (options?.filename) params.set('filename', options.filename);
+  return `${KIRITO_MEDIA_API_URL}/proxy?${params.toString()}`;
+}
+
+export function shouldProxyMediaUrl(mediaUrl: string | undefined): boolean {
+  if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) return false;
+  if (mediaUrl.startsWith(KIRITO_MEDIA_API_URL)) return false;
+  try {
+    const h = new URL(mediaUrl).hostname.toLowerCase();
+    // Never proxy Google Drive thumbnails (require user auth/signed cookie) or YouTube static thumbs
+    if (
+      h.includes('googleusercontent.com') ||
+      h.includes('ytimg.com') ||
+      h.includes('supabase.co')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function extractFirstUrl(text: string): string | null {
   const trimmed = text.trim();
@@ -62,6 +106,7 @@ export function getPlatformDisplayName(platform: string, urlStr?: string): strin
     case 'tiktok':
       return 'TikTok';
     case 'x':
+    case 'twitter':
       return 'X (Twitter)';
     case 'threads':
       return 'Threads';
@@ -119,6 +164,7 @@ function isGenericTitle(title: string | undefined, platform: string): boolean {
   if (!title) return true;
   const t = title.trim().toLowerCase();
   if (!t || t.length < 2) return true;
+  if (t === 'facebook_media' || t === 'instagram_media' || t === 'tiktok_video') return true;
   if (platform === 'facebook') {
     return (
       t === 'facebook' ||
@@ -132,8 +178,30 @@ function isGenericTitle(title: string | undefined, platform: string): boolean {
   if (platform === 'instagram') {
     return t === 'instagram' || t === 'login • instagram';
   }
+  if (platform === 'tiktok') {
+    return (
+      t === 'tiktok' ||
+      t === 'tiktok - make your day' ||
+      t.includes('ดูวิดีโอฉบับเต็มตอนนี้') ||
+      t.includes('watch the latest video')
+    );
+  }
   if (platform === 'x') {
     return t === 'x' || t === 'twitter' || t.includes('javascript is not available');
+  }
+  return false;
+}
+
+function isGenericDescription(desc: string | undefined, platform: string): boolean {
+  if (!desc) return true;
+  const d = desc.trim().toLowerCase();
+  if (!d) return true;
+  if (platform === 'tiktok') {
+    return (
+      d.includes('ดูวิดีโอฉบับเต็มตอนนี้') ||
+      d === 'tiktok - make your day' ||
+      d.includes('watch the latest video')
+    );
   }
   return false;
 }
@@ -156,7 +224,7 @@ function getYouTubeId(urlStr: string): string | null {
   }
 }
 
-async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 6500): Promise<Response> {
+async function fetchJsonWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 9000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -211,6 +279,36 @@ async function tryClientYouTubeOembed(urlStr: string): Promise<LinkPreviewResult
   return null;
 }
 
+interface KiritoExtractResponse {
+  ok?: boolean;
+  platform?: string;
+  title?: string;
+  finalUrl?: string;
+  warning?: string;
+  items?: ExtractedMediaItem[];
+}
+
+async function tryKiritoMediaExtract(urlStr: string): Promise<KiritoExtractResponse | null> {
+  if (!KIRITO_MEDIA_API_URL) return null;
+  try {
+    const res = await fetchJsonWithTimeout(
+      `${KIRITO_MEDIA_API_URL}/extract`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: urlStr }),
+      },
+      12000
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as KiritoExtractResponse;
+    if (!data?.ok) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
 async function trySupabaseEdgePreview(urlStr: string): Promise<LinkPreviewResult | null> {
   const supabaseUrl =
     (import.meta.env.VITE_SUPABASE_URL as string | undefined) || DEFAULT_SUPABASE_URL;
@@ -231,18 +329,21 @@ async function trySupabaseEdgePreview(urlStr: string): Promise<LinkPreviewResult
         },
         body: JSON.stringify({ url: urlStr }),
       },
-      7500
+      8000
     );
     if (!res.ok) return null;
     const data = (await res.json()) as Partial<LinkPreviewResult> & { error?: string };
     if (data.error) return null;
     const platform = data.platform || detectPlatformFromUrl(data.url || urlStr);
     const cleanTitle = isGenericTitle(data.title, platform) ? undefined : data.title?.trim();
-    if (!cleanTitle && !data.image && !data.description) return null;
+    const cleanDesc = isGenericDescription(data.description, platform)
+      ? undefined
+      : data.description?.trim();
+    if (!cleanTitle && !data.image && !cleanDesc) return null;
     return {
       url: data.url || urlStr,
       title: cleanTitle,
-      description: data.description?.trim(),
+      description: cleanDesc,
       image: data.image,
       siteName: data.siteName || getPlatformDisplayName(platform, data.url || urlStr),
       author: data.author,
@@ -284,8 +385,7 @@ async function tryMicrolinkPreview(urlStr: string): Promise<LinkPreviewResult | 
     const isVideo =
       Boolean(d.video?.url) ||
       /\/(reel|reels|watch|videos?|shorts|share\/r|share\/v)\b/i.test(resolvedUrl) ||
-      platform === 'youtube' ||
-      platform === 'tiktok';
+      platform === 'youtube';
     if (!cleanTitle && !d.image?.url && !d.description) return null;
     return {
       url: resolvedUrl,
@@ -301,6 +401,28 @@ async function tryMicrolinkPreview(urlStr: string): Promise<LinkPreviewResult | 
   } catch {
     return null;
   }
+}
+
+function normalizeExtractedItems(rawItems: ExtractedMediaItem[] | undefined): ExtractedMediaItem[] {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return [];
+  const seen = new Set<string>();
+  const cleaned: ExtractedMediaItem[] = [];
+  for (const item of rawItems) {
+    if (!item?.url || !/^https?:\/\//i.test(item.url)) continue;
+    const kind = item.kind || 'image';
+    const key = `${kind}|${item.url.split('?')[0]}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleaned.push({
+      url: item.url,
+      kind,
+      ext: item.ext,
+      thumb: item.thumb,
+      title: item.title,
+    });
+    if (cleaned.length >= 30) break;
+  }
+  return cleaned;
 }
 
 export async function fetchLinkPreview(
@@ -325,6 +447,7 @@ export async function fetchLinkPreview(
       siteName: getPlatformDisplayName(platform, urlStr),
       platform,
       mediaType: 'image',
+      mediaItems: [{ url: urlStr, kind: 'image', title: fileName }],
       source: 'direct-image',
     };
     previewCache.set(urlStr, directImg);
@@ -339,13 +462,14 @@ export async function fetchLinkPreview(
       siteName: getPlatformDisplayName(platform, urlStr),
       platform,
       mediaType: 'video',
+      mediaItems: [{ url: urlStr, kind: 'video', ext: 'mp4', title: fileName }],
       source: 'direct-video',
     };
     previewCache.set(urlStr, directVid);
     return directVid;
   }
 
-  // Layer 1: Instant YouTube oEmbed
+  // Layer 1: Instant YouTube oEmbed (fast & reliable, no need to wait for proxy)
   if (platform === 'youtube') {
     const yt = await tryClientYouTubeOembed(urlStr);
     if (yt && yt.title && yt.source === 'youtube-oembed') {
@@ -354,23 +478,102 @@ export async function fetchLinkPreview(
     }
   }
 
-  // Layer 2: Supabase Edge Function (best for Facebook, Instagram, TikTok, X, and CORS-blocked sites)
-  const edgeRes = await trySupabaseEdgePreview(urlStr);
-  if (edgeRes && (edgeRes.title || edgeRes.image)) {
-    const finalized: LinkPreviewResult = {
-      ...edgeRes,
-      title: edgeRes.title || getSmartFallbackTitle(edgeRes.url || urlStr, edgeRes.platform),
-    };
-    previewCache.set(urlStr, finalized);
-    return finalized;
+  // Layer 2: Run Kirito Media API (multi-media extractor) + Supabase Edge Function (OG caption) in PARALLEL!
+  const [kiritoRes, edgeRes] = await Promise.all([
+    tryKiritoMediaExtract(urlStr),
+    trySupabaseEdgePreview(urlStr),
+  ]);
+
+  const extractedItems = normalizeExtractedItems(kiritoRes?.items);
+  const resolvedPlatform =
+    (kiritoRes?.platform === 'twitter' ? 'x' : kiritoRes?.platform) ||
+    edgeRes?.platform ||
+    platform;
+  const resolvedFinalUrl = kiritoRes?.finalUrl || edgeRes?.url || urlStr;
+
+  const kiritoTitleClean = isGenericTitle(kiritoRes?.title, resolvedPlatform)
+    ? undefined
+    : kiritoRes?.title?.trim();
+  const edgeTitleClean = isGenericTitle(edgeRes?.title, resolvedPlatform)
+    ? undefined
+    : edgeRes?.title?.trim();
+  const edgeDescClean = isGenericDescription(edgeRes?.description, resolvedPlatform)
+    ? undefined
+    : edgeRes?.description?.trim();
+
+  // For TikTok & X, Kirito Media API gets the real caption/tweet text (Edge often gets generic SEO)
+  const mergedTitle =
+    resolvedPlatform === 'tiktok' || resolvedPlatform === 'x'
+      ? kiritoTitleClean || edgeTitleClean || getSmartFallbackTitle(resolvedFinalUrl, resolvedPlatform)
+      : edgeTitleClean || kiritoTitleClean || getSmartFallbackTitle(resolvedFinalUrl, resolvedPlatform);
+
+  const mergedDescription =
+    edgeDescClean ||
+    (kiritoTitleClean && kiritoTitleClean !== mergedTitle ? kiritoTitleClean : undefined) ||
+    (resolvedPlatform === 'tiktok' && kiritoTitleClean ? kiritoTitleClean : undefined);
+
+  // Pick best cover image: prefer first extracted image or video thumbnail, fallback to Edge OG image
+  const firstVideo = extractedItems.find((i) => i.kind === 'video');
+  const firstImage = extractedItems.find((i) => i.kind === 'image');
+  const mergedImage =
+    firstVideo?.thumb ||
+    firstImage?.url ||
+    edgeRes?.image ||
+    undefined;
+
+  // Accurate mediaType classification (NEVER misclassify Facebook /share/p/ photo posts as video!)
+  let mergedMediaType: 'link' | 'video' | 'image' | 'file' = 'link';
+  if (resolvedPlatform === 'youtube') {
+    mergedMediaType = 'video';
+  } else if (firstVideo) {
+    mergedMediaType = 'video';
+  } else if (extractedItems.length === 1 && extractedItems[0].kind === 'file') {
+    mergedMediaType = 'file';
+  } else {
+    mergedMediaType = 'link';
   }
 
-  // Layer 3: Microlink public API fallback (works immediately without Edge Function deployment)
+  if (extractedItems.length > 0 || edgeRes || kiritoTitleClean) {
+    // If Edge returned an image that isn't in extractedItems yet, keep it as cover (and add as fallback media if 0 items)
+    const finalMediaItems =
+      extractedItems.length > 0
+        ? extractedItems
+        : mergedImage
+        ? [{ url: mergedImage, kind: 'image' as const, title: mergedTitle }]
+        : undefined;
+
+    const merged: LinkPreviewResult = {
+      url: urlStr,
+      finalUrl: resolvedFinalUrl,
+      title: mergedTitle,
+      description: mergedDescription,
+      image: mergedImage,
+      siteName: edgeRes?.siteName || getPlatformDisplayName(resolvedPlatform, resolvedFinalUrl),
+      author: edgeRes?.author,
+      platform: resolvedPlatform,
+      mediaType: mergedMediaType,
+      mediaItems: finalMediaItems,
+      warning: kiritoRes?.warning,
+      source:
+        extractedItems.length > 0 && edgeRes
+          ? 'kirito+edge'
+          : extractedItems.length > 0
+          ? 'kirito-media-api'
+          : edgeRes?.source || 'supabase-edge',
+    };
+    previewCache.set(urlStr, merged);
+    return merged;
+  }
+
+  // Layer 3: Microlink public API fallback
   const microRes = await tryMicrolinkPreview(urlStr);
   if (microRes && (microRes.title || microRes.image || microRes.description)) {
     const finalized: LinkPreviewResult = {
       ...microRes,
       title: microRes.title || getSmartFallbackTitle(microRes.url || urlStr, microRes.platform),
+      mediaItems: microRes.image
+        ? [{ url: microRes.image, kind: 'image', title: microRes.title }]
+        : undefined,
     };
     previewCache.set(urlStr, finalized);
     return finalized;
@@ -379,8 +582,7 @@ export async function fetchLinkPreview(
   // Layer 4: Smart platform fallback
   const isVideoUrl =
     /\/(reel|reels|watch|videos?|shorts|share\/r|share\/v)\b/i.test(urlStr) ||
-    platform === 'youtube' ||
-    platform === 'tiktok';
+    platform === 'youtube';
   const fallback: LinkPreviewResult = {
     url: urlStr,
     title: getSmartFallbackTitle(urlStr, platform),
