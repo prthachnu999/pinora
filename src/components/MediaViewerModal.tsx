@@ -178,9 +178,12 @@ export function MediaViewerModal({
 
   const clampPan = (x: number, y: number, targetZoom: number) => {
     if (targetZoom <= 1 || !stageRef.current) return { x: 0, y: 0 };
-    const rect = stageRef.current.getBoundingClientRect();
-    const maxX = Math.max(0, (rect.width * (targetZoom - 1)) / 2);
-    const maxY = Math.max(0, (rect.height * (targetZoom - 1)) / 2);
+    const stageRect = stageRef.current.getBoundingClientRect();
+    const imgEl = stageRef.current.querySelector('[data-zoom-image="true"]') as HTMLElement | null;
+    const baseW = imgEl?.offsetWidth || stageRect.width;
+    const baseH = imgEl?.offsetHeight || stageRect.height;
+    const maxX = Math.max(0, (baseW * targetZoom - Math.min(baseW, stageRect.width)) / 2);
+    const maxY = Math.max(0, (baseH * targetZoom - Math.min(baseH, stageRect.height)) / 2);
     return {
       x: Math.min(maxX, Math.max(-maxX, x)),
       y: Math.min(maxY, Math.max(-maxY, y)),
@@ -196,9 +199,10 @@ export function MediaViewerModal({
     }
 
     if (focalClientX !== undefined && focalClientY !== undefined && stageRef.current) {
-      const rect = stageRef.current.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
+      const imgEl = stageRef.current.querySelector('[data-zoom-image="true"]') as HTMLElement | null;
+      const refRect = imgEl ? imgEl.getBoundingClientRect() : stageRef.current.getBoundingClientRect();
+      const cx = refRect.left + refRect.width / 2 - pan.x;
+      const cy = refRect.top + refRect.height / 2 - pan.y;
       const dx = focalClientX - cx;
       const dy = focalClientY - cy;
       const ratio = clamped / zoom;
@@ -707,7 +711,7 @@ export function MediaViewerModal({
     if (!canZoomCurrentView || zoom <= 1) return;
     if (e.button !== 0) return;
     const target = e.target as Element | null;
-    if (target?.closest('button, a, input, textarea, video, audio')) return;
+    if (target?.closest('[data-viewer-ui="true"], button, a, input, textarea, video, audio')) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsPanning(true);
@@ -739,6 +743,9 @@ export function MediaViewerModal({
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!canZoomCurrentView) return;
+    const target = e.target as Element | null;
+    // Allow normal scrolling inside caption box / filmstrip without hijacking into zoom
+    if (target?.closest('[data-viewer-ui="true"], button, a, input, textarea')) return;
     e.preventDefault();
     setIsWheeling(true);
     if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
@@ -751,8 +758,8 @@ export function MediaViewerModal({
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!canZoomCurrentView) return;
     const target = e.target as Element | null;
-    // Only zoom when double-clicking directly on the image itself (never on < > arrows, thumbnails, or buttons)
-    if (!target || target.tagName !== 'IMG' || target.closest('button, a')) return;
+    // Only zoom when double-clicking directly on the main viewed image (never on < > arrows, thumbnails, or buttons)
+    if (!target?.closest('[data-zoom-image="true"]')) return;
     e.stopPropagation();
     if (zoom > 1.05) {
       resetView();
@@ -1208,6 +1215,7 @@ export function MediaViewerModal({
               </div>
             ) : activeSlide.kind === 'image' && activeSlideImageSrc && !slideImgError ? (
               <img
+                data-zoom-image="true"
                 src={activeSlideImageSrc}
                 alt={activeSlide.title || item.title}
                 draggable={false}
@@ -1227,7 +1235,7 @@ export function MediaViewerModal({
                       ? 'none'
                       : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
                 }}
-                className="max-w-full max-h-[66vh] object-contain rounded-xl shadow-2xl pointer-events-none select-none"
+                className="max-w-full max-h-[66vh] object-contain rounded-xl shadow-2xl select-none"
               />
             ) : activeSlide.kind === 'video' && activeSlideProxySrc && !slideVideoError ? (
               <>
@@ -1342,7 +1350,10 @@ export function MediaViewerModal({
 
             {/* Multi-Slide Filmstrip */}
             {activeMediaItems.length > 1 && (
-              <div className="flex items-center gap-1.5 px-2.5 py-2 rounded-2xl bg-[#111217]/90 border border-white/15 max-w-full overflow-x-auto">
+              <div
+                data-viewer-ui="true"
+                className="relative z-20 flex items-center gap-1.5 px-2.5 py-2 rounded-2xl bg-[#111217]/90 border border-white/15 max-w-full overflow-x-auto"
+              >
                 {activeMediaItems.map((m, idx) => {
                   const isCurrent = idx === safeSlideIndex;
                   const thumbSrc = m.kind === 'image' ? m.url : m.thumb;
@@ -1404,7 +1415,10 @@ export function MediaViewerModal({
 
             {/* Post Caption & Source Bar */}
             {(item.subtitle || item.content || extractNotice || (item.url && /^https?:\/\//i.test(item.url))) && (
-              <div className="w-full max-w-2xl rounded-2xl bg-[#111217]/90 border border-white/10 px-3.5 py-2.5 sm:px-4 sm:py-3 text-left select-text space-y-2">
+              <div
+                data-viewer-ui="true"
+                className="relative z-20 w-full max-w-2xl rounded-2xl bg-[#111217]/90 border border-white/10 px-3.5 py-2.5 sm:px-4 sm:py-3 text-left select-text space-y-2"
+              >
                 {item.subtitle && (
                   <p className="text-[12px] sm:text-[12.5px] text-zinc-200 whitespace-pre-wrap leading-relaxed max-h-20 sm:max-h-24 overflow-y-auto">
                     {item.subtitle}
@@ -1445,6 +1459,7 @@ export function MediaViewerModal({
         ) : item.type === 'image' && mediaUrl && isHostedLocalOrCloudFile ? (
           <>
             <img
+              data-zoom-image="true"
               src={mediaUrl}
               alt={item.title}
               draggable={false}
@@ -1457,9 +1472,9 @@ export function MediaViewerModal({
                     ? 'none'
                     : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
-              className="relative z-10 max-w-full max-h-[82vh] object-contain rounded-xl shadow-2xl pointer-events-none select-none"
+              className="relative z-10 max-w-full max-h-[82vh] object-contain rounded-xl shadow-2xl select-none"
             />
-            <div className="pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-black/70 border border-white/15 text-[11.5px] text-zinc-300 backdrop-blur-md">
+            <div className="hidden sm:block pointer-events-none fixed bottom-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-black/70 border border-white/15 text-[11.5px] text-zinc-300 backdrop-blur-md">
               {zoom > 1
                 ? 'ลากเมาส์เพื่อเลื่อนดู • หมุนลูกกลิ้งเพื่อซูม • ดับเบิลคลิกเพื่อรีเซ็ต'
                 : 'หมุนลูกกลิ้งหรือดับเบิลคลิกที่รูปเพื่อซูมดูรายละเอียด'}
