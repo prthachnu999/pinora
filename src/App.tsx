@@ -109,6 +109,7 @@ import {
 } from './services/linkPreviewService';
 import { downloadItemsBundle } from './services/zipService';
 import { MediaViewerModal } from './components/MediaViewerModal';
+import { BoardWorkspaceModal, type WorkspaceLayoutMode } from './components/BoardWorkspaceModal';
 import { CustomSelect, type CustomSelectOption } from './components/CustomSelect';
 import { SmartThumb } from './components/SmartThumb';
 import type {
@@ -413,6 +414,15 @@ export default function App() {
     itemId: string;
     sourceBoardId: string;
   } | null>(null);
+  const [dockHoverTargetId, setDockHoverTargetId] = useState<string | null>(null);
+  const [workspaceOpen, setWorkspaceOpen] = useState(false);
+  const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayoutMode>('2');
+  const [workspacePanes, setWorkspacePanes] = useState<string[]>([
+    LOOSE_BOARD_ID,
+    LOOSE_BOARD_ID,
+    LOOSE_BOARD_ID,
+    LOOSE_BOARD_ID,
+  ]);
   const [createBoardOpen, setCreateBoardOpen] = useState(false);
 
   useEffect(() => {
@@ -6449,16 +6459,35 @@ export default function App() {
                         </button>
                       </>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setBoardSelectMode(true);
-                          setSelectedBoardIds([]);
-                        }}
-                        className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/10 text-[12px] font-medium text-zinc-300 hover:text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
-                      >
-                        <CheckSquare className="w-3.5 h-3.5" /> เลือกบอร์ด
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const pool = selectableBoards.map((b) => b.id);
+                            const p0 = pool[0] || LOOSE_BOARD_ID;
+                            const p1 = pool[1] || LOOSE_BOARD_ID;
+                            const p2 = pool[2] || LOOSE_BOARD_ID;
+                            const p3 = pool[3] || LOOSE_BOARD_ID;
+                            setWorkspacePanes([p0, p1 === p0 ? LOOSE_BOARD_ID : p1, p2, p3]);
+                            setSelectedBoardId(null);
+                            setWorkspaceOpen(true);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/10 text-[12px] font-medium text-zinc-300 hover:text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
+                          title="เปิดหลายบอร์ดพร้อมกันเพื่อลากจัดระเบียบข้ามบอร์ด"
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5" /> แบ่งจอ
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBoardSelectMode(true);
+                            setSelectedBoardIds([]);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/10 text-[12px] font-medium text-zinc-300 hover:text-zinc-100 inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <CheckSquare className="w-3.5 h-3.5" /> เลือกบอร์ด
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -7133,26 +7162,45 @@ export default function App() {
 
       {/* MODAL 1: BOARD DETAIL */}
       {selectedBoard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center px-2.5 sm:px-5 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
           <div
             className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
             onClick={() => setSelectedBoardId(null)}
           />
-          <div className="relative z-10 w-full max-w-3xl max-h-[88vh] bg-[#121318]/95 backdrop-blur-xl rounded-[26px] shadow-2xl border border-white/10 flex flex-col overflow-hidden">
-            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-3 bg-zinc-900/90">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 shadow-sm flex items-center justify-center shrink-0">
+          <div className="relative z-10 w-full max-w-3xl max-h-[calc(100dvh-2rem)] sm:max-h-[88vh] bg-[#121318]/95 backdrop-blur-xl rounded-[22px] sm:rounded-[26px] shadow-2xl border border-white/10 flex flex-col overflow-hidden">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 flex items-center justify-between gap-2 sm:gap-3 bg-zinc-900/90">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/10 border border-white/15 shadow-sm flex items-center justify-center shrink-0">
                   {renderBoardIcon(selectedBoard.iconKey)}
                 </div>
                 <div className="min-w-0">
-                  <h2 className="font-bold text-lg text-white truncate">{selectedBoard.title}</h2>
-                  <p className="text-[12px] text-zinc-400 flex items-center gap-1.5">
+                  <h2 className="font-bold text-[15.5px] sm:text-lg text-white truncate">{selectedBoard.title}</h2>
+                  <p className="text-[11.5px] sm:text-[12px] text-zinc-400 flex items-center gap-1.5">
                     <Clock className="w-3.5 h-3.5" />
                     {selectedBoard.items.length} รายการ • {selectedBoard.updatedAt}
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const others = selectableBoards.filter((b) => b.id !== selectedBoard.id).map((b) => b.id);
+                    setWorkspacePanes([
+                      selectedBoard.id,
+                      others[0] || LOOSE_BOARD_ID,
+                      others[1] || LOOSE_BOARD_ID,
+                      others[2] || LOOSE_BOARD_ID,
+                    ]);
+                    setSelectedBoardId(null);
+                    setWorkspaceOpen(true);
+                  }}
+                  className="px-2.5 sm:px-3 py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+                  title="แบ่งจอเปิดหลายบอร์ดพร้อมกันเพื่อลากข้ามบอร์ด"
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                  <span className="hidden sm:inline">แบ่งจอ</span>
+                </button>
                 {selectedBoard.items.length > 0 && (
                   <button
                     type="button"
@@ -7754,9 +7802,138 @@ export default function App() {
                 )}
               </div>
             </div>
+            {/* Smart Drop Dock — appears automatically while dragging an item inside a board */}
+            {draggingItemId && (
+              <div className="px-4 py-2.5 border-t border-white/15 bg-zinc-950/95 backdrop-blur-md flex items-center gap-2 overflow-x-auto shrink-0">
+                <span className="text-[11px] font-semibold text-zinc-400 whitespace-nowrap shrink-0">
+                  ปล่อยเพื่อย้ายไปที่:
+                </span>
+                {[
+                  { id: LOOSE_BOARD_ID, label: 'หน้าหลัก (นอกบอร์ด)', isPrivate: false },
+                  ...(privateUnlocked || Boolean(state.privatePasscodeHash)
+                    ? [{ id: PRIVATE_LOOSE_BOARD_ID, label: 'พื้นที่ส่วนตัว (นอกบอร์ด)', isPrivate: true }]
+                    : []),
+                  ...selectableBoards
+                    .filter((b) => b.id !== selectedBoard.id)
+                    .map((b) => ({ id: b.id, label: b.title, isPrivate: Boolean(b.isPrivate) })),
+                ].map((dest) => {
+                  const isOver = dockHoverTargetId === dest.id;
+                  return (
+                    <div
+                      key={dest.id}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        setDockHoverTargetId(dest.id);
+                      }}
+                      onDragLeave={() => {
+                        if (dockHoverTargetId === dest.id) setDockHoverTargetId(null);
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const itemId = draggingItemId;
+                        setDraggingItemId(null);
+                        setDragOverItemId(null);
+                        setDockHoverTargetId(null);
+                        if (!itemId) return;
+                        const crossingPrivate = Boolean(selectedBoard.isPrivate) !== dest.isPrivate;
+                        if (crossingPrivate) {
+                          setConfirmDelete({
+                            title: dest.isPrivate
+                              ? `ย้ายรายการเข้าพื้นที่ส่วนตัว ("${dest.label}")?`
+                              : `นำรายการออกจากพื้นที่ส่วนตัวไปที่ "${dest.label}"?`,
+                            description: dest.isPrivate
+                              ? 'รายการนี้จะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู'
+                              : 'รายการนี้จะกลับมาแสดงในพื้นที่ปกติ',
+                            confirmLabel: dest.isPrivate ? 'ย้ายเข้าส่วนตัว' : 'นำออกจากส่วนตัว',
+                            variant: 'primary',
+                            icon: dest.isPrivate ? 'lock' : 'unlock',
+                            onConfirm: () =>
+                              handleBulkMoveBoardItems(selectedBoard.id, [itemId], dest.id),
+                          });
+                        } else {
+                          handleBulkMoveBoardItems(selectedBoard.id, [itemId], dest.id);
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-xl border text-[11.5px] font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all ${
+                        isOver
+                          ? 'bg-emerald-500 text-zinc-950 border-emerald-300 scale-105 font-bold shadow-lg'
+                          : 'bg-white/[0.07] border-white/15 text-zinc-200'
+                      }`}
+                    >
+                      {dest.isPrivate && <Lock className="w-3 h-3 shrink-0" />}
+                      {dest.label}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* MODAL 1B: MULTI-BOARD SNAP LAYOUT WORKSPACE */}
+      <BoardWorkspaceModal
+        open={workspaceOpen}
+        layout={workspaceLayout}
+        paneTargets={workspacePanes}
+        looseBoardId={LOOSE_BOARD_ID}
+        privateLooseBoardId={PRIVATE_LOOSE_BOARD_ID}
+        boards={selectableBoards}
+        looseItems={looseItems}
+        privateLooseItems={privateLooseItems}
+        privateUnlocked={privateUnlocked}
+        hasPrivatePasscode={Boolean(state.privatePasscodeHash)}
+        onChangeLayout={setWorkspaceLayout}
+        onChangePaneTarget={(paneIdx, targetId) => {
+          setWorkspacePanes((prev) => {
+            const next = [...prev];
+            next[paneIdx] = targetId;
+            return next;
+          });
+        }}
+        onSwitchToSingle={(boardId) => {
+          setWorkspaceOpen(false);
+          if (boardId) {
+            setSelectedBoardId(boardId);
+            setDetailFilter('all');
+          }
+        }}
+        onClose={() => setWorkspaceOpen(false)}
+        onMoveItem={(sourceBoardId, itemId, targetBoardId) => {
+          const srcBoard = state.boards.find((b) => b.id === sourceBoardId);
+          const dstBoard = state.boards.find((b) => b.id === targetBoardId);
+          const srcPrivate = sourceBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(srcBoard?.isPrivate);
+          const dstPrivate = targetBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(dstBoard?.isPrivate);
+          if (srcPrivate !== dstPrivate) {
+            const dstName =
+              targetBoardId === LOOSE_BOARD_ID
+                ? 'หน้าหลัก (นอกบอร์ด)'
+                : targetBoardId === PRIVATE_LOOSE_BOARD_ID
+                ? 'พื้นที่ส่วนตัว (นอกบอร์ด)'
+                : dstBoard?.title || 'บอร์ดปลายทาง';
+            setConfirmDelete({
+              title: dstPrivate
+                ? `ย้ายรายการเข้าพื้นที่ส่วนตัว ("${dstName}")?`
+                : `นำรายการออกจากพื้นที่ส่วนตัวไปที่ "${dstName}"?`,
+              description: dstPrivate
+                ? 'รายการนี้จะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู'
+                : 'รายการนี้จะกลับมาแสดงในพื้นที่ปกติ',
+              confirmLabel: dstPrivate ? 'ย้ายเข้าส่วนตัว' : 'นำออกจากส่วนตัว',
+              variant: 'primary',
+              icon: dstPrivate ? 'lock' : 'unlock',
+              onConfirm: () => handleBulkMoveBoardItems(sourceBoardId, [itemId], targetBoardId),
+            });
+          } else {
+            handleBulkMoveBoardItems(sourceBoardId, [itemId], targetBoardId);
+          }
+        }}
+        onOpenViewer={(item, list) => openItemViewer(item, list)}
+        onOpenEdit={(boardId, item) => openEditItem(boardId, item)}
+        onAddItem={(boardId) => openUniversalSave(boardId)}
+        onUnlockPrivateInPlace={openPrivateUnlockInPlace}
+      />
 
       {/* MODAL 2: CREATE NEW BOARD */}
       {createBoardOpen && (
