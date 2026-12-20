@@ -4,6 +4,9 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
+  RotateCw,
+  Play,
+  Pause,
   Download,
   ExternalLink,
   Copy,
@@ -43,7 +46,12 @@ interface MediaViewerModalProps {
   userId?: string | null;
   previewFile?: File | null;
   driveConnected?: boolean;
-  archivingProgress?: { current: number; total: number; pct: number } | null;
+  archivingProgress?: {
+    current: number;
+    total: number;
+    pct: number;
+    phase?: 'downloading' | 'uploading';
+  } | null;
   onArchiveToDrive?: (item: SavedItem) => Promise<SavedItem | null>;
   onClose: () => void;
   onCopy: (text: string) => void;
@@ -107,6 +115,12 @@ export function MediaViewerModal({
   const [isPanning, setIsPanning] = useState(false);
   const [isWheeling, setIsWheeling] = useState(false);
 
+  const [videoFeedback, setVideoFeedback] = useState<{
+    kind: 'seek-back' | 'seek-forward' | 'play' | 'pause';
+    seconds?: number;
+    id: number;
+  } | null>(null);
+
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -114,6 +128,8 @@ export function MediaViewerModal({
   const wheelTimerRef = useRef<number | null>(null);
   const touchSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const autoExtractedIdsRef = useRef<Set<string>>(new Set());
+  const videoFeedbackTimerRef = useRef<number | null>(null);
+  const lastVideoTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
 
   const toggleAmbient = () => {
     setAmbientEnabled((prev) => {
@@ -343,15 +359,164 @@ export function MediaViewerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId, userId, previewFile]);
 
+  // Real-time low-res canvas ambient glow synced to live video frames (~20fps, <0.1ms/frame)
+  const isPlayingHtmlVideo = Boolean(
+    (!activeSlide && item?.type === 'video' && mediaUrl && !videoError && !ytId && isHostedLocalOrCloudFile) ||
+      (activeSlide?.kind === 'video' && !slideVideoError)
+  );
+
   const activeMediaCountRef = useRef(0);
   const safeSlideIdxRef = useRef(0);
+  const isPlayingHtmlVideoRef = useRef(false);
   activeMediaCountRef.current = activeMediaItems.length;
   safeSlideIdxRef.current = safeSlideIndex;
+  isPlayingHtmlVideoRef.current = isPlayingHtmlVideo;
+
+  const showVideoFeedback = (kind: 'seek-back' | 'seek-forward' | 'play' | 'pause', deltaSeconds?: number) => {
+    if (videoFeedbackTimerRef.current) {
+      window.clearTimeout(videoFeedbackTimerRef.current);
+    }
+    setVideoFeedback((prev) => {
+      const accumulate =
+        deltaSeconds !== undefined &&
+        prev &&
+        prev.kind === kind &&
+        prev.seconds !== undefined;
+      return {
+        kind,
+        seconds: deltaSeconds !== undefined ? (accumulate ? prev.seconds! + Math.abs(deltaSeconds) : Math.abs(deltaSeconds)) : undefined,
+        id: Date.now(),
+      };
+    });
+    videoFeedbackTimerRef.current = window.setTimeout(() => {
+      setVideoFeedback(null);
+      videoFeedbackTimerRef.current = null;
+    }, 750);
+  };
+
+  const seekVideoBy = (deltaSeconds: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const current = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+    const nextTime = Math.max(0, Math.min(duration, current + deltaSeconds));
+    try {
+      video.currentTime = nextTime;
+    } catch {
+      // Ignore seek error if metadata not ready yet
+    }
+    showVideoFeedback(deltaSeconds < 0 ? 'seek-back' : 'seek-forward', deltaSeconds);
+  };
+
+  const toggleVideoPlayPause = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {      
+      void video.play().catch(() => {});
+      showVideoFeedback('play');
+    } else {
+      video.pause();
+      showVideoFeedback('pause');
+    }
+  };
+
+  const handleVideoTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.changedTouches.length !== 1) return;
+    const touch = e.changedTouches[0];
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    // Exclude bottom control bar (~56px) so tapping native seekbar/play doesn't trigger double-tap seek
+    if (touch.clientY > rect.bottom - 56) return;
+    const relX = (touch.clientX - rect.left) / rect.width;
+    const side: 'left' | 'right' | null = relX <= 0.35 ? 'left' : relX >= 0.65 ? 'right' : null;
+    if (!side) {
+      lastVideoTapRef.current = null;
+      return;
+    }
+    const now = Date.now();
+    if (lastVideoTapRef.current && lastVideoTapRef.current.side === side && now - lastVideoTapRef.current.time < 320) {
+      e.preventDefault();
+      seekVideoBy(side === 'left' ? -10 : 10);
+      lastVideoTapRef.current = { time: now, side };
+    } else {
+      lastVideoTapRef.current = { time: now, side };
+    }
+  };
+
+  const navigatePrevSlideOrItem = () => {
+    if (activeMediaCountRef.current > 1 && safeSlideIdxRef.current > 0) {
+      setSlideIndex((i) => Math.max(0, i - 1));
+    } else if (onPrevRef.current) {
+      onPrevRef.current();
+    }
+  };
+
+  const navigateNextSlideOrItem = () => {
+    if (
+      activeMediaCountRef.current > 1 &&
+      safeSlideIdxRef.current < activeMediaCountRef.current - 1
+    ) {
+      setSlideIndex((i) => Math.min(activeMediaCountRef.current - 1, i + 1));
+    } else if (onNextRef.current) {
+      onNextRef.current();
+    }
+  };
 
   useEffect(() => {
     if (!item) return;
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      if (e.key === 'Escape') {
+        onCloseRef.current();
+        return;
+      }
+      if (isTyping) return;
+
+      const hasActiveVideo = isPlayingHtmlVideoRef.current && Boolean(videoRef.current);
+      if (hasActiveVideo) {
+        const lower = e.key.toLowerCase();
+        if (e.key === 'ArrowLeft' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          seekVideoBy(-10);
+          return;
+        }
+        if (e.key === 'ArrowRight' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          seekVideoBy(10);
+          return;
+        }
+        if (lower === 'j' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          seekVideoBy(-10);
+          return;
+        }
+        if (lower === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          seekVideoBy(10);
+          return;
+        }
+        if ((e.key === ' ' || e.code === 'Space' || lower === 'k') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          toggleVideoPlayPause();
+          return;
+        }
+        if (e.key === 'ArrowLeft' && e.shiftKey) {
+          e.preventDefault();
+          navigatePrevSlideOrItem();
+          return;
+        }
+        if (e.key === 'ArrowRight' && e.shiftKey) {
+          e.preventDefault();
+          navigateNextSlideOrItem();
+          return;
+        }
+      }
+
       if (e.key === '+' || e.key === '=') {
         setZoom((z) => Math.min(MAX_ZOOM, +(z * 1.2).toFixed(2)));
       }
@@ -366,33 +531,16 @@ export function MediaViewerModal({
         setZoom(1);
         setPan({ x: 0, y: 0 });
       }
-      if (e.key === 'ArrowLeft') {
-        if (activeMediaCountRef.current > 1 && safeSlideIdxRef.current > 0) {
-          setSlideIndex((i) => Math.max(0, i - 1));
-        } else if (onPrevRef.current) {
-          onPrevRef.current();
-        }
+      if (e.key === 'ArrowLeft' && !hasActiveVideo) {
+        navigatePrevSlideOrItem();
       }
-      if (e.key === 'ArrowRight') {
-        if (
-          activeMediaCountRef.current > 1 &&
-          safeSlideIdxRef.current < activeMediaCountRef.current - 1
-        ) {
-          setSlideIndex((i) => Math.min(activeMediaCountRef.current - 1, i + 1));
-        } else if (onNextRef.current) {
-          onNextRef.current();
-        }
+      if (e.key === 'ArrowRight' && !hasActiveVideo) {
+        navigateNextSlideOrItem();
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
   }, [itemId, item]);
-
-  // Real-time low-res canvas ambient glow synced to live video frames (~20fps, <0.1ms/frame)
-  const isPlayingHtmlVideo = Boolean(
-    (!activeSlide && item?.type === 'video' && mediaUrl && !videoError && !ytId && isHostedLocalOrCloudFile) ||
-      (activeSlide?.kind === 'video' && !slideVideoError)
-  );
 
   useEffect(() => {
     if (!ambientEnabled || !item || !isPlayingHtmlVideo) {
@@ -759,7 +907,9 @@ export function MediaViewerModal({
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     <span className="hidden sm:inline tabular-nums">
-                      {archivingProgress.current}/{archivingProgress.total} ({archivingProgress.pct}%)
+                      {archivingProgress.phase === 'downloading'
+                        ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
+                        : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`}
                     </span>
                   </>
                 ) : (
@@ -1049,30 +1199,61 @@ export function MediaViewerModal({
               />
             ) : activeSlide.kind === 'video' && activeSlideProxySrc && !slideVideoError ? (
               <>
-                <video
-                  ref={videoRef}
-                  key={activeSlideProxySrc}
-                  src={activeSlideProxySrc}
-                  controls
-                  autoPlay
-                  playsInline
-                  preload="auto"
-                  crossOrigin={slideResolvedUrl ? 'anonymous' : undefined}
-                  poster={
-                    activeSlide.thumb
-                      ? shouldProxyMediaUrl(activeSlide.thumb)
-                        ? buildMediaProxyUrl(activeSlide.thumb, { referer: refererUrl })
-                        : activeSlide.thumb
-                      : undefined
-                  }
-                  onError={() => setSlideVideoError(true)}
-                  className="max-w-full max-h-[66vh] rounded-2xl border border-white/15 shadow-2xl bg-black"
-                />
-                {!slideResolvedUrl && !activeSlide.driveFileId && (
-                  <p className="text-[11px] text-zinc-400 text-center px-3">
-                    กำลังสตรีมจากต้นทาง (บางแพลตฟอร์มไม่รองรับการเลื่อนกรอข้ามช่วง — กด &quot;เก็บลง Drive&quot; ด้านบนเพื่อให้เลื่อนกรอได้ลื่นทุกวินาที)
-                  </p>
-                )}
+                <div
+                  className="relative inline-flex items-center justify-center max-w-full"
+                  onTouchEnd={handleVideoTouchEnd}
+                >
+                  <video
+                    ref={videoRef}
+                    key={activeSlideProxySrc}
+                    src={activeSlideProxySrc}
+                    controls
+                    autoPlay
+                    playsInline
+                    preload="auto"
+                    crossOrigin={slideResolvedUrl ? 'anonymous' : undefined}
+                    poster={
+                      activeSlide.thumb
+                        ? shouldProxyMediaUrl(activeSlide.thumb)
+                          ? buildMediaProxyUrl(activeSlide.thumb, { referer: refererUrl })
+                          : activeSlide.thumb
+                        : undefined
+                    }
+                    onError={() => setSlideVideoError(true)}
+                    className="max-w-full max-h-[66vh] rounded-2xl border border-white/15 shadow-2xl bg-black"
+                  />
+                  {videoFeedback && (
+                    <div
+                      key={videoFeedback.id}
+                      className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 px-4 py-2.5 rounded-2xl bg-black/75 border border-white/20 text-white text-[13px] font-semibold backdrop-blur-md shadow-2xl flex items-center gap-1.5 tabular-nums ${
+                        videoFeedback.kind === 'seek-back'
+                          ? 'left-6 sm:left-10'
+                          : videoFeedback.kind === 'seek-forward'
+                          ? 'right-6 sm:right-10'
+                          : 'left-1/2 -translate-x-1/2'
+                      }`}
+                    >
+                      {videoFeedback.kind === 'seek-back' && (
+                        <>
+                          <RotateCcw className="w-4 h-4" /> -{videoFeedback.seconds} วิ
+                        </>
+                      )}
+                      {videoFeedback.kind === 'seek-forward' && (
+                        <>
+                          +{videoFeedback.seconds} วิ <RotateCw className="w-4 h-4" />
+                        </>
+                      )}
+                      {videoFeedback.kind === 'play' && <Play className="w-5 h-5 fill-white" />}
+                      {videoFeedback.kind === 'pause' && <Pause className="w-5 h-5 fill-white" />}
+                    </div>
+                  )}
+                </div>
+                <p className="text-[11px] text-zinc-400 text-center px-3">
+                  ← / → กรอ ±10 วิ • Space เล่น/หยุด • Shift + ←/→ เปลี่ยนรายการ
+                  {!slideResolvedUrl && !activeSlide.driveFileId
+                    ? ' • กด "เก็บลง Drive" ด้านบนเพื่อเก็บสำเนาถาวร'
+                    : ''}
+                </p>
               </>
             ) : activeSlide.kind === 'audio' && activeSlideProxySrc ? (
               <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-6 text-center space-y-4">
@@ -1224,17 +1405,53 @@ export function MediaViewerModal({
             </div>
           </>
         ) : item.type === 'video' && mediaUrl && !videoError && isHostedLocalOrCloudFile ? (
-          <video
-            ref={videoRef}
-            key={mediaUrl}
-            src={mediaUrl}
-            controls
-            autoPlay
-            playsInline
-            poster={item.thumbnail}
-            onError={() => setVideoError(true)}
-            className="relative z-10 max-w-full max-h-[82vh] rounded-2xl border border-white/15 shadow-2xl bg-black"
-          />
+          <div className="relative z-10 flex flex-col items-center gap-2.5 max-w-full" onClick={(e) => e.stopPropagation()}>
+            <div
+              className="relative inline-flex items-center justify-center max-w-full"
+              onTouchEnd={handleVideoTouchEnd}
+            >
+              <video
+                ref={videoRef}
+                key={mediaUrl}
+                src={mediaUrl}
+                controls
+                autoPlay
+                playsInline
+                preload="auto"
+                poster={item.thumbnail}
+                onError={() => setVideoError(true)}
+                className="max-w-full max-h-[78vh] rounded-2xl border border-white/15 shadow-2xl bg-black"
+              />
+              {videoFeedback && (
+                <div
+                  key={videoFeedback.id}
+                  className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-20 px-4 py-2.5 rounded-2xl bg-black/75 border border-white/20 text-white text-[13px] font-semibold backdrop-blur-md shadow-2xl flex items-center gap-1.5 tabular-nums ${
+                    videoFeedback.kind === 'seek-back'
+                      ? 'left-6 sm:left-10'
+                      : videoFeedback.kind === 'seek-forward'
+                      ? 'right-6 sm:right-10'
+                      : 'left-1/2 -translate-x-1/2'
+                  }`}
+                >
+                  {videoFeedback.kind === 'seek-back' && (
+                    <>
+                      <RotateCcw className="w-4 h-4" /> -{videoFeedback.seconds} วิ
+                    </>
+                  )}
+                  {videoFeedback.kind === 'seek-forward' && (
+                    <>
+                      +{videoFeedback.seconds} วิ <RotateCw className="w-4 h-4" />
+                    </>
+                  )}
+                  {videoFeedback.kind === 'play' && <Play className="w-5 h-5 fill-white" />}
+                  {videoFeedback.kind === 'pause' && <Pause className="w-5 h-5 fill-white" />}
+                </div>
+              )}
+            </div>
+            <p className="text-[11px] text-zinc-400 text-center px-3">
+              ← / → กรอ ±10 วิ • Space เล่น/หยุด • Shift + ←/→ เปลี่ยนรายการ
+            </p>
+          </div>
         ) : item.type === 'file' && isPdf && mediaUrl ? (
           <iframe
             src={mediaUrl}

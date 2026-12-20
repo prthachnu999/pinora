@@ -583,7 +583,13 @@ export async function archiveItemMediaToDrive(
   item: SavedItem,
   userId: string,
   driveFolder?: { folderName?: string; folderId?: string; isPrivate?: boolean },
-  onProgress?: (info: { current: number; total: number; fileName: string; pct: number }) => void
+  onProgress?: (info: {
+    current: number;
+    total: number;
+    fileName: string;
+    pct: number;
+    phase: 'downloading' | 'uploading';
+  }) => void
 ): Promise<{
   updatedItem: SavedItem;
   uploadedCount: number;
@@ -624,6 +630,7 @@ export async function archiveItemMediaToDrive(
       total: pendingIndices.length,
       fileName: tempName,
       pct: Math.round((p / pendingIndices.length) * 100),
+      phase: 'downloading',
     });
 
     const blob = await downloadSlideBlobForArchive(s, referer);
@@ -637,6 +644,14 @@ export async function archiveItemMediaToDrive(
     const file = new File([blob], fileName, { type: mime });
     const slideLocalId = `${item.id}_slide_${idx}`;
     await saveLocalBlob(slideLocalId, file);
+
+    onProgress?.({
+      current: p + 1,
+      total: pendingIndices.length,
+      fileName,
+      pct: Math.round((p / pendingIndices.length) * 100),
+      phase: 'uploading',
+    });
 
     const tryUpload = async (token: string) =>
       uploadFileToGoogleDrive(
@@ -653,6 +668,7 @@ export async function archiveItemMediaToDrive(
             total: pendingIndices.length,
             fileName,
             pct: overallPct,
+            phase: 'uploading',
           });
         },
         driveFolder?.folderName,
@@ -687,6 +703,13 @@ export async function archiveItemMediaToDrive(
         mimeType: mime,
       };
       uploadedCount += 1;
+      onProgress?.({
+        current: p + 1,
+        total: pendingIndices.length,
+        fileName,
+        pct: Math.round(((p + 1) / pendingIndices.length) * 100),
+        phase: 'uploading',
+      });
     } catch {
       failedCount += 1;
     }
@@ -704,6 +727,7 @@ export async function archiveItemMediaToDrive(
     total: pendingIndices.length,
     fileName: baseTitle,
     pct: 100,
+    phase: 'uploading',
   });
 
   return {

@@ -561,6 +561,19 @@ export default function App() {
     current: number;
     total: number;
     pct: number;
+    phase?: 'downloading' | 'uploading';
+  } | null>(null);
+  const [driveBgProgress, setDriveBgProgress] = useState<{
+    active: boolean;
+    itemId: string;
+    itemTitle: string;
+    itemIndex: number;
+    itemTotal: number;
+    slideCurrent: number;
+    slideTotal: number;
+    fileName: string;
+    pct: number;
+    phase: 'downloading' | 'uploading';
   } | null>(null);
   const autoArchivedItemIdsRef = useRef<Set<string>>(new Set());
   const autoArchiveRunningRef = useRef(false);
@@ -1761,8 +1774,42 @@ export default function App() {
     void (async () => {
       let totalAutoArchivedFiles = 0;
       try {
-        for (const cand of candidates) {
+        for (let ci = 0; ci < candidates.length; ci++) {
+          const cand = candidates[ci];
           let workingItem = cand.item;
+          const reportBgProgress = (info: {
+            current: number;
+            total: number;
+            fileName: string;
+            pct: number;
+            phase: 'downloading' | 'uploading';
+          }) => {
+            setDriveBgProgress({
+              active: true,
+              itemId: cand.item.id,
+              itemTitle: workingItem.title || cand.item.title || 'สื่อจากลิงก์',
+              itemIndex: ci + 1,
+              itemTotal: candidates.length,
+              slideCurrent: info.current,
+              slideTotal: info.total,
+              fileName: info.fileName,
+              pct: info.pct,
+              phase: info.phase,
+            });
+          };
+
+          setDriveBgProgress({
+            active: true,
+            itemId: cand.item.id,
+            itemTitle: workingItem.title || 'สื่อจากลิงก์',
+            itemIndex: ci + 1,
+            itemTotal: candidates.length,
+            slideCurrent: 1,
+            slideTotal: Math.max(1, workingItem.mediaItems?.length || 1),
+            fileName: workingItem.title || 'สื่อจากลิงก์',
+            pct: 0,
+            phase: 'downloading',
+          });
 
           // If this is an older saved link without extracted mediaItems yet, extract once first
           if ((!workingItem.mediaItems || workingItem.mediaItems.length === 0) && workingItem.url) {
@@ -1794,11 +1841,16 @@ export default function App() {
           }
 
           try {
-            let archived = await archiveItemMediaToDrive(workingItem, uidForDrive, {
-              folderName: cand.folderName,
-              folderId: cand.folderId,
-              isPrivate: cand.isPrivate,
-            });
+            let archived = await archiveItemMediaToDrive(
+              workingItem,
+              uidForDrive,
+              {
+                folderName: cand.folderName,
+                folderId: cand.folderId,
+                isPrivate: cand.isPrivate,
+              },
+              reportBgProgress
+            );
 
             // If old social CDN URLs expired, refresh once from original link and retry archiving
             if (archived.uploadedCount === 0 && archived.failedCount > 0 && workingItem.url) {
@@ -1810,11 +1862,16 @@ export default function App() {
                     mediaItems: freshPreview.mediaItems,
                     mediaReferer: freshPreview.finalUrl || workingItem.url,
                   };
-                  archived = await archiveItemMediaToDrive(workingItem, uidForDrive, {
-                    folderName: cand.folderName,
-                    folderId: cand.folderId,
-                    isPrivate: cand.isPrivate,
-                  });
+                  archived = await archiveItemMediaToDrive(
+                    workingItem,
+                    uidForDrive,
+                    {
+                      folderName: cand.folderName,
+                      folderId: cand.folderId,
+                      isPrivate: cand.isPrivate,
+                    },
+                    reportBgProgress
+                  );
                 }
               } catch {
                 // Keep initial result
@@ -1874,6 +1931,7 @@ export default function App() {
         }
       } finally {
         autoArchiveRunningRef.current = false;
+        setDriveBgProgress(null);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4232,7 +4290,10 @@ export default function App() {
                 current: info.current,
                 total: info.total,
                 percent: info.pct,
-                label: `กำลังเก็บสำเนาสื่อลง Google Drive (${info.current}/${info.total}): ${info.fileName}`,
+                label:
+                  info.phase === 'downloading'
+                    ? `กำลังดึงสื่อจากต้นทาง (${info.current}/${info.total}): ${info.fileName}`
+                    : `กำลังอัปขึ้น Google Drive (${info.current}/${info.total}): ${info.fileName}`,
               });
             }
           );
@@ -4306,7 +4367,12 @@ export default function App() {
     const isPrivateLoose = privateLooseItems.some((x) => x.id === item.id);
     const isPrivate = isPrivateLoose || Boolean(ownerBoard?.isPrivate);
 
-    setArchivingItemProgress({ current: 1, total: item.mediaItems.length, pct: 0 });
+    setArchivingItemProgress({
+      current: 1,
+      total: item.mediaItems.length,
+      pct: 0,
+      phase: 'downloading',
+    });
     try {
       const result = await archiveItemMediaToDrive(
         item,
@@ -4317,7 +4383,12 @@ export default function App() {
           isPrivate,
         },
         (info) => {
-          setArchivingItemProgress({ current: info.current, total: info.total, pct: info.pct });
+          setArchivingItemProgress({
+            current: info.current,
+            total: info.total,
+            pct: info.pct,
+            phase: info.phase,
+          });
         }
       );
 
@@ -6537,9 +6608,22 @@ export default function App() {
                                 note: 'โน้ต',
                               }[item.type]}
                             </span>
-                            <span className="text-[11px] text-zinc-500 shrink-0">
-                              {item.fileSizeMB ? formatStorageMB(item.fileSizeMB) : item.createdAt}
-                            </span>
+                            {driveBgProgress?.active && driveBgProgress.itemId === item.id ? (
+                              <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-300 tabular-nums shrink-0">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                {driveBgProgress.phase === 'downloading'
+                                  ? 'กำลังดึงสื่อ...'
+                                  : `ขึ้น Drive ${driveBgProgress.pct}%`}
+                              </span>
+                            ) : getAllItemDriveFileIds(item).length > 0 ? (
+                              <span className="text-[11px] text-emerald-400/90 font-medium shrink-0">
+                                Google Drive
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-zinc-500 shrink-0">
+                                {item.fileSizeMB ? formatStorageMB(item.fileSizeMB) : item.createdAt}
+                              </span>
+                            )}
                           </div>
                           <h4
                             onClick={(e) => {
@@ -7197,15 +7281,26 @@ export default function App() {
                                 {item.type === 'note' && <StickyNote className="w-3 h-3" />}
                                 {{ link: 'ลิงก์', image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์', note: 'โน้ต' }[item.type]}
                               </span>
-                              <span className="text-[11px] text-zinc-500">
-                                {getAllItemDriveFileIds(item).length > 0
-                                  ? 'Google Drive'
-                                  : item.storagePath
-                                  ? 'คลาวด์'
-                                  : item.localMediaId
-                                  ? 'ในเครื่อง'
-                                  : item.createdAt}
-                              </span>
+                              {driveBgProgress?.active && driveBgProgress.itemId === item.id ? (
+                                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-300 tabular-nums shrink-0">
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  {driveBgProgress.phase === 'downloading'
+                                    ? 'กำลังดึงสื่อ...'
+                                    : `ขึ้น Drive ${driveBgProgress.pct}%`}
+                                </span>
+                              ) : getAllItemDriveFileIds(item).length > 0 ? (
+                                <span className="text-[11px] text-emerald-400/90 font-medium shrink-0">
+                                  Google Drive
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-zinc-500 shrink-0">
+                                  {item.storagePath
+                                    ? 'คลาวด์'
+                                    : item.localMediaId
+                                    ? 'ในเครื่อง'
+                                    : item.createdAt}
+                                </span>
+                              )}
                             </div>
                             <h4 className="font-semibold text-[13.5px] text-zinc-100 break-words">{item.title}</h4>
                             {item.content && (
@@ -8829,6 +8924,41 @@ export default function App() {
               style={{
                 width: `${Math.round((bulkDownload.current / Math.max(1, bulkDownload.total)) * 100)}%`,
               }}
+            />
+          </div>
+        </div>
+      )}
+
+      {driveBgProgress?.active && !bulkDownload && (
+        <div className="fixed bottom-5 right-4 sm:right-6 z-[78] w-[calc(100vw-2rem)] sm:w-80 px-4 py-3 rounded-2xl bg-[#121318]/95 border border-sky-400/25 shadow-2xl backdrop-blur-md space-y-2">
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="flex items-center gap-2 text-sky-200 font-semibold truncate">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-sky-400" />
+              {driveBgProgress.phase === 'downloading'
+                ? 'กำลังดึงสื่อเพื่อเก็บลง Drive'
+                : 'กำลังอัปขึ้น Google Drive'}
+            </span>
+            <span className="text-[12px] font-bold text-white tabular-nums shrink-0">
+              {driveBgProgress.pct}%
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+            <span className="truncate">{driveBgProgress.fileName || driveBgProgress.itemTitle}</span>
+            <span className="shrink-0 tabular-nums text-zinc-500">
+              {driveBgProgress.itemTotal > 1
+                ? `รายการ ${driveBgProgress.itemIndex}/${driveBgProgress.itemTotal}`
+                : ''}
+              {driveBgProgress.slideTotal > 1
+                ? `${driveBgProgress.itemTotal > 1 ? ' • ' : ''}ไฟล์ ${driveBgProgress.slideCurrent}/${driveBgProgress.slideTotal}`
+                : ''}
+            </span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className={`h-full rounded-full transition-all duration-200 ${
+                driveBgProgress.phase === 'downloading' ? 'bg-sky-400/75' : 'bg-emerald-400'
+              }`}
+              style={{ width: `${Math.max(4, driveBgProgress.pct)}%` }}
             />
           </div>
         </div>
