@@ -39,6 +39,7 @@ export interface SavedItem {
   fileName?: string;
   storagePath?: string;
   driveFileId?: string;
+  driveFolderId?: string;
   localMediaId?: string;
   localOnlyReason?: string;
   privateOriginBoardId?: string;

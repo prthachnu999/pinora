@@ -70,6 +70,7 @@ import {
   pushCloudState,
 } from './services/storageService';
 import {
+  appendStudioFilesToItem,
   archiveItemMediaToDrive,
   classifyFile,
   clearAllLocalBlobs,
@@ -555,6 +556,18 @@ export default function App() {
     immediate?: boolean;
   } | null>(null);
   const boardDragJustFinishedRef = useRef<number>(0);
+  const [studioPopup, setStudioPopup] = useState<{
+    url: string;
+    sourceBoardId: string;
+    sourceItemId?: string;
+    sourceTitle?: string;
+    savedCount: number;
+    saving?: boolean;
+  } | null>(null);
+  const studioPopupRef = useRef(studioPopup);
+  useEffect(() => {
+    studioPopupRef.current = studioPopup;
+  }, [studioPopup]);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
   const floatingSavedBoundsRef = useRef<
@@ -1159,9 +1172,160 @@ export default function App() {
 
   // Receive direct files/links from My-Personal-Space (Studio OS) via Shared IndexedDB + BroadcastChannel
   useEffect(() => {
-    return subscribeCrossAppBridge('pinora', (transfer) => {
+    const handleIncomingTransfer = async (transfer: { title?: string; url?: string; text?: string; files?: import('./services/crossAppBridge').BridgeFilePayload[] }) => {
       const files = bridgePayloadsToFiles(transfer.files || []);
       const combined = (transfer.url || transfer.text || '').trim();
+      const activePopup = studioPopupRef.current;
+
+      // When Studio OS is open as an in-app popup, auto-save directly WITHOUT closing popup or overwriting previous checkpoints!
+      if (activePopup && files.length > 0) {
+        setStudioPopup((prev) => (prev ? { ...prev, saving: true } : null));
+        try {
+          const curState = stateRef.current;
+          const targetBoardId = activePopup.sourceBoardId || LOOSE_BOARD_ID;
+          const isPrivateLoose = targetBoardId === PRIVATE_LOOSE_BOARD_ID;
+          const targetBoard =
+            targetBoardId === LOOSE_BOARD_ID || isPrivateLoose
+              ? undefined
+              : curState.boards.find((b) => b.id === targetBoardId);
+          const driveFolder = targetBoard
+            ? { folderName: targetBoard.title, folderId: targetBoard.driveFolderId, isPrivate: Boolean(targetBoard.isPrivate) }
+            : { isPrivate: isPrivateLoose };
+
+          // Case 1: Sent from a specific item -> append new Studio OS version(s) into that item's mediaItems & Drive subfolder!
+          const sourceItem = activePopup.sourceItemId
+            ? targetBoard
+              ? targetBoard.items.find((it) => it.id === activePopup.sourceItemId)
+              : isPrivateLoose
+              ? (curState.privateLooseItems ?? []).find((it) => it.id === activePopup.sourceItemId)
+              : (curState.looseItems ?? []).find((it) => it.id === activePopup.sourceItemId)
+            : undefined;
+
+          if (sourceItem) {
+            const { updatedItem, boardDriveFolderId } = await appendStudioFilesToItem(
+              sourceItem,
+              files,
+              authUser?.id,
+              driveFolder
+            );
+            updateState((prev) => {
+              if (targetBoardId === LOOSE_BOARD_ID) {
+                return {
+                  ...prev,
+                  looseItems: (prev.looseItems ?? []).map((it) => (it.id === sourceItem.id ? updatedItem : it)),
+                };
+              }
+              if (targetBoardId === PRIVATE_LOOSE_BOARD_ID) {
+                return {
+                  ...prev,
+                  privateLooseItems: (prev.privateLooseItems ?? []).map((it) => (it.id === sourceItem.id ? updatedItem : it)),
+                };
+              }
+              return {
+                ...prev,
+                boards: prev.boards.map((b) =>
+                  b.id === targetBoardId
+                    ? {
+                        ...b,
+                        updatedAt: 'อัปเดตเมื่อสักครู่',
+                        driveFolderId: boardDriveFolderId || b.driveFolderId,
+                        coverImage: b.coverImage || updatedItem.thumbnail,
+                        items: b.items.map((it) => (it.id === sourceItem.id ? updatedItem : it)),
+                      }
+                    : b
+                ),
+              };
+            });
+            setStudioPopup((prev) =>
+              prev ? { ...prev, saving: false, savedCount: prev.savedCount + files.length } : null
+            );
+            showToast(
+              `บันทึกเข้า "${sourceItem.title}" แล้ว (+${files.length} ไฟล์ • รวม ${updatedItem.mediaItems?.length || 1} สื่อ)`
+            );
+            return;
+          }
+
+          // Case 2: Opened from header or multi-select -> save as a new item in targetBoardId (or loose home)
+          const firstFile = files[0];
+          const firstType = classifyFile(firstFile);
+          const newItemId = uid('item');
+          let newItem: SavedItem;
+          let boardDriveFolderId = targetBoard?.driveFolderId;
+
+          if (files.length === 1) {
+            const uploaded = await uploadMediaFile(firstFile, newItemId, authUser?.id, undefined, driveFolder);
+            if (uploaded.driveFolderId && !boardDriveFolderId) boardDriveFolderId = uploaded.driveFolderId;
+            let thumb: string | undefined;
+            if (firstType === 'image') {
+              thumb = (await generateImageThumbnail(firstFile)) || undefined;
+            } else if (firstType === 'video') {
+              const poster = await generateVideoPoster(firstFile);
+              thumb = poster.thumbnail || undefined;
+            }
+            newItem = {
+              id: newItemId,
+              type: firstType,
+              title: firstFile.name.replace(/\.[^/.]+$/, '') || firstFile.name,
+              fileName: firstFile.name,
+              mimeType: firstFile.type || 'application/octet-stream',
+              fileSizeMB: +(firstFile.size / (1024 * 1024)).toFixed(2),
+              thumbnail: thumb,
+              driveFileId: uploaded.driveFileId,
+              localMediaId: uploaded.localMediaId,
+              storagePath: uploaded.storagePath,
+              createdAt: 'เมื่อสักครู่',
+            };
+          } else {
+            const baseItem: SavedItem = {
+              id: newItemId,
+              type: firstType,
+              title: transfer.title?.trim() || `${files.length} ไฟล์จาก Studio OS`,
+              mediaItems: [],
+              createdAt: 'เมื่อสักครู่',
+            };
+            const res = await appendStudioFilesToItem(baseItem, files, authUser?.id, driveFolder);
+            newItem = {
+              ...res.updatedItem,
+              mediaItems: (res.updatedItem.mediaItems || []).filter((s) => Boolean(s.driveFileId || s.localMediaId)),
+            };
+            if (res.boardDriveFolderId && !boardDriveFolderId) boardDriveFolderId = res.boardDriveFolderId;
+          }
+
+          updateState((prev) => {
+            if (targetBoardId === LOOSE_BOARD_ID) {
+              return { ...prev, looseItems: [newItem, ...(prev.looseItems ?? [])] };
+            }
+            if (targetBoardId === PRIVATE_LOOSE_BOARD_ID) {
+              return { ...prev, privateLooseItems: [newItem, ...(prev.privateLooseItems ?? [])] };
+            }
+            return {
+              ...prev,
+              boards: prev.boards.map((b) =>
+                b.id === targetBoardId
+                  ? {
+                      ...b,
+                      updatedAt: 'อัปเดตเมื่อสักครู่',
+                      driveFolderId: boardDriveFolderId || b.driveFolderId,
+                      coverImage: b.coverImage || newItem.thumbnail,
+                      items: [newItem, ...b.items],
+                    }
+                  : b
+              ),
+            };
+          });
+          setStudioPopup((prev) =>
+            prev ? { ...prev, saving: false, savedCount: prev.savedCount + files.length } : null
+          );
+          showToast(
+            `บันทึก ${files.length} ไฟล์เข้า ${targetBoard ? `"${targetBoard.title}"` : 'หน้าหลัก'} แล้ว`
+          );
+        } catch {
+          setStudioPopup((prev) => (prev ? { ...prev, saving: false } : null));
+          showToast('ไม่สามารถบันทึกไฟล์จาก Studio OS ได้');
+        }
+        return;
+      }
+
       if (files.length > 0) {
         void processDroppedFilesOrText(files, combined || undefined);
         if (transfer.title?.trim() && files.length === 1) {
@@ -1185,6 +1349,10 @@ export default function App() {
         setUniversalSaveOpen(true);
         showToast('รับข้อมูลจาก My-Personal-Space แล้ว');
       }
+    };
+
+    return subscribeCrossAppBridge('pinora', (transfer) => {
+      void handleIncomingTransfer(transfer);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -3460,11 +3628,20 @@ export default function App() {
       } else if (sourceBoardId === PRIVATE_LOOSE_BOARD_ID) {
         nextPrivateLoose = nextPrivateLoose.filter((it) => !idSet.has(it.id));
       } else {
-        nextBoards = nextBoards.map((b) =>
-          b.id === sourceBoardId
-            ? { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: b.items.filter((it) => !idSet.has(it.id)) }
-            : b
-        );
+        nextBoards = nextBoards.map((b) => {
+          if (b.id !== sourceBoardId) return b;
+          const remaining = b.items.filter((it) => !idSet.has(it.id));
+          const removedThumbs = new Set(
+            b.items.filter((it) => idSet.has(it.id) && it.thumbnail).map((it) => it.thumbnail!)
+          );
+          const nextCover =
+            remaining.length === 0
+              ? undefined
+              : b.coverImage && removedThumbs.has(b.coverImage)
+              ? remaining.find((it) => it.thumbnail)?.thumbnail
+              : b.coverImage;
+          return { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: remaining, coverImage: nextCover };
+        });
       }
 
       for (const [destId, movedGroup] of destMap.entries()) {
@@ -3494,7 +3671,9 @@ export default function App() {
       const uidForDrive = authUser.id;
       const driveGroups: Array<{ destBoard?: Board; isPrivate: boolean; items: SavedItem[] }> = [];
       for (const [destId, movedGroup] of destMap.entries()) {
-        const driveItems = movedGroup.filter((it) => getAllItemDriveFileIds(it).length > 0);
+        const driveItems = movedGroup.filter(
+          (it) => Boolean(it.driveFolderId) || getAllItemDriveFileIds(it).length > 0
+        );
         if (driveItems.length === 0) continue;
         const destBoard =
           destId === LOOSE_BOARD_ID || destId === PRIVATE_LOOSE_BOARD_ID
@@ -3512,7 +3691,8 @@ export default function App() {
             const targetFolderName = group.destBoard ? group.destBoard.title : undefined;
             let resolvedId = group.destBoard?.driveFolderId;
             for (const it of group.items) {
-              for (const fid of getAllItemDriveFileIds(it)) {
+              const idsToMove = it.driveFolderId ? [it.driveFolderId] : getAllItemDriveFileIds(it);
+              for (const fid of idsToMove) {
                 const movedId = await moveDriveFileToSubfolder(
                   fid,
                   token,
@@ -4173,11 +4353,17 @@ export default function App() {
       } else if (fromBoardId === PRIVATE_LOOSE_BOARD_ID) {
         nextPrivateLoose = nextPrivateLoose.filter((it) => it.id !== item.id);
       } else {
-        nextBoards = nextBoards.map((b) =>
-          b.id === fromBoardId
-            ? { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: b.items.filter((it) => it.id !== item.id) }
-            : b
-        );
+        nextBoards = nextBoards.map((b) => {
+          if (b.id !== fromBoardId) return b;
+          const remaining = b.items.filter((it) => it.id !== item.id);
+          const nextCover =
+            remaining.length === 0
+              ? undefined
+              : b.coverImage && item.thumbnail && b.coverImage === item.thumbnail
+              ? remaining.find((it) => it.thumbnail)?.thumbnail
+              : b.coverImage;
+          return { ...b, updatedAt: 'อัปเดตเมื่อสักครู่', items: remaining, coverImage: nextCover };
+        });
       }
 
       if (toBoardId === LOOSE_BOARD_ID) {
@@ -4200,8 +4386,9 @@ export default function App() {
       return { ...prev, looseItems: nextLoose, privateLooseItems: nextPrivateLoose, boards: nextBoards };
     });
 
-    const itemDriveIdsToMove = getAllItemDriveFileIds(item);
-    if (fromBoardId !== toBoardId && itemDriveIdsToMove.length > 0 && authUser?.id) {
+    const itemDriveIdsToMove = item.driveFolderId ? [item.driveFolderId] : getAllItemDriveFileIds(item);
+    const shouldRenameItemFolder = Boolean(item.driveFolderId && updatedItem.title.trim() && updatedItem.title !== item.title);
+    if (((fromBoardId !== toBoardId && itemDriveIdsToMove.length > 0) || shouldRenameItemFolder) && authUser?.id) {
       const uidForDrive = authUser.id;
       const destBoard =
         toBoardId === LOOSE_BOARD_ID || toBoardId === PRIVATE_LOOSE_BOARD_ID
@@ -4212,25 +4399,30 @@ export default function App() {
       void (async () => {
         const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
         if (!token) return;
-        let resolvedFolderId = destBoard?.driveFolderId;
-        for (const fid of itemDriveIdsToMove) {
-          const movedFolderId = await moveDriveFileToSubfolder(
-            fid,
-            token,
-            uidForDrive,
-            targetFolderName,
-            resolvedFolderId,
-            targetIsPrivate
-          );
-          if (movedFolderId && !resolvedFolderId) resolvedFolderId = movedFolderId;
+        if (shouldRenameItemFolder && item.driveFolderId) {
+          await renameDriveFolder(item.driveFolderId, updatedItem.title, token);
         }
-        if (resolvedFolderId && destBoard && !destBoard.driveFolderId) {
-          updateState((prev) => ({
-            ...prev,
-            boards: prev.boards.map((b) =>
-              b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedFolderId } : b
-            ),
-          }));
+        if (fromBoardId !== toBoardId && itemDriveIdsToMove.length > 0) {
+          let resolvedFolderId = destBoard?.driveFolderId;
+          for (const fid of itemDriveIdsToMove) {
+            const movedFolderId = await moveDriveFileToSubfolder(
+              fid,
+              token,
+              uidForDrive,
+              targetFolderName,
+              resolvedFolderId,
+              targetIsPrivate
+            );
+            if (movedFolderId && !resolvedFolderId) resolvedFolderId = movedFolderId;
+          }
+          if (resolvedFolderId && destBoard && !destBoard.driveFolderId) {
+            updateState((prev) => ({
+              ...prev,
+              boards: prev.boards.map((b) =>
+                b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedFolderId } : b
+              ),
+            }));
+          }
         }
       })();
     }
@@ -4998,7 +5190,8 @@ export default function App() {
 
   const handleSendItemsToMps = async (
     items: SavedItem[],
-    targetModule: MpsTargetModule = 'ask'
+    targetModule: MpsTargetModule = 'ask',
+    context?: { sourceBoardId?: string; sourceItemId?: string; sourceTitle?: string }
   ) => {
     if (bulkDownload) {
       showToast('กำลังเตรียมไฟล์อยู่ กรุณารอสักครู่...');
@@ -5008,6 +5201,10 @@ export default function App() {
       showToast('ยังไม่มีรายการให้ส่งไป My-Personal-Space');
       return;
     }
+    const targetBoardId = context?.sourceBoardId || selectedBoardId || '__loose__';
+    const targetItemId = context?.sourceItemId || (items.length === 1 ? items[0].id : undefined);
+    const targetTitle = context?.sourceTitle || (items.length === 1 ? items[0].title : `${items.length} รายการ`);
+
     // Pure single link without hosted binary file -> send URL directly to Downloader
     if (
       items.length === 1 &&
@@ -5026,8 +5223,15 @@ export default function App() {
           targetModule: 'downloader',
           files: [],
         });
-        window.open(targetUrl, 'mps_app');
-        showToast(`ส่งลิงก์ "${items[0].title}" ไป My-Personal-Space แล้ว`);
+        setStudioPopup({
+          url: targetUrl,
+          sourceBoardId: targetBoardId,
+          sourceItemId: targetItemId,
+          sourceTitle: targetTitle,
+          savedCount: 0,
+          saving: false,
+        });
+        showToast(`เปิด Studio OS พร้อมส่งลิงก์ "${items[0].title}" แล้ว`);
       } catch {
         showToast('ไม่สามารถส่งลิงก์ไป My-Personal-Space ได้');
       }
@@ -5054,11 +5258,18 @@ export default function App() {
         targetModule,
         files,
       });
-      window.open(targetUrl, 'mps_app');
+      setStudioPopup({
+        url: targetUrl,
+        sourceBoardId: targetBoardId,
+        sourceItemId: targetItemId,
+        sourceTitle: targetTitle,
+        savedCount: 0,
+        saving: false,
+      });
       showToast(
         failed > 0
-          ? `ส่ง ${files.length} ไฟล์ไป My-Personal-Space แล้ว (ข้าม ${failed})`
-          : `ส่ง ${files.length} ไฟล์ไป My-Personal-Space แล้ว`
+          ? `เปิด Studio OS พร้อมส่ง ${files.length} ไฟล์แล้ว (ข้าม ${failed})`
+          : `เปิด Studio OS พร้อมส่ง ${files.length} ไฟล์แล้ว`
       );
     } catch {
       showToast('เกิดข้อผิดพลาดขณะส่งไฟล์ไป My-Personal-Space');
@@ -5274,7 +5485,7 @@ export default function App() {
   const renderBoardCard = (board: Board, index: number = 0) => {
     const progress = getBoardProgress(board);
     const imageItems = board.items.filter((it) => it.thumbnail).map((it) => it.thumbnail!);
-    const previewCover = board.coverImage || imageItems[0];
+    const previewCover = board.items.length > 0 ? (board.coverImage || imageItems[0]) : undefined;
     const isDraggingThis = draggingBoardId === board.id;
     const isLooseDropTarget = Boolean(
       draggingLooseItem && dragOverBoardId === board.id && !board.isTrashed && !board.isArchived
@@ -6104,17 +6315,23 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Quick Switch to My-Personal-Space (Studio OS) */}
-            <a
-              href={getMpsAppUrl()}
-              target="mps_app"
-              rel="noopener"
-              title="เปิด My-Personal-Space (Studio OS)"
+            {/* Quick Open My-Personal-Space (Studio OS) in Popup */}
+            <button
+              type="button"
+              onClick={() =>
+                setStudioPopup({
+                  url: getMpsAppUrl(),
+                  sourceBoardId: selectedBoardId || '__loose__',
+                  savedCount: 0,
+                  saving: false,
+                })
+              }
+              title="เปิด My-Personal-Space (Studio OS) แบบป๊อปอัป"
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-[12px] font-semibold border border-cyan-400/30 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 transition-all"
             >
-              <Send className="w-3.5 h-3.5" />
+              <ExternalLink className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Studio OS</span>
-            </a>
+            </button>
 
             {/* Primary Google Sign-In / Sync Status Pill */}
             <button
@@ -7320,7 +7537,11 @@ export default function App() {
                         onClick={() => {
                           const chosen = currentLooseList.filter((it) => selectedLooseItemIds.includes(it.id));
                           if (chosen.length > 0) {
-                            void handleSendItemsToMps(chosen, 'ask');
+                            void handleSendItemsToMps(chosen, 'ask', {
+                              sourceBoardId: currentLooseBoardId,
+                              sourceItemId: chosen.length === 1 ? chosen[0].id : undefined,
+                              sourceTitle: chosen.length === 1 ? chosen[0].title : `${chosen.length} รายการ`,
+                            });
                           }
                         }}
                         className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-[12px] font-medium text-cyan-300 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
@@ -7555,7 +7776,13 @@ export default function App() {
                                 aria-label="ส่งไป My-Personal-Space"
                                 title="ส่งไป My-Personal-Space (Studio OS)"
                                 disabled={Boolean(bulkDownload)}
-                                onClick={() => void handleSendItemsToMps([item], 'ask')}
+                                onClick={() =>
+                                  void handleSendItemsToMps([item], 'ask', {
+                                    sourceBoardId: currentLooseBoardId,
+                                    sourceItemId: item.id,
+                                    sourceTitle: item.title,
+                                  })
+                                }
                                 className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
                               >
                                 <Send className="w-3 h-3 shrink-0" /> ส่งต่อ
@@ -8058,7 +8285,13 @@ export default function App() {
                           <button
                             type="button"
                             disabled={selectedObjects.length === 0 || Boolean(bulkDownload)}
-                            onClick={() => void handleSendItemsToMps(selectedObjects, 'ask')}
+                            onClick={() =>
+                              void handleSendItemsToMps(selectedObjects, 'ask', {
+                                sourceBoardId: selectedBoard.id,
+                                sourceItemId: selectedObjects.length === 1 ? selectedObjects[0].id : undefined,
+                                sourceTitle: selectedObjects.length === 1 ? selectedObjects[0].title : selectedBoard.title,
+                              })
+                            }
                             className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-cyan-300 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
                           >
                             <Send className="w-3.5 h-3.5" />
@@ -8331,7 +8564,13 @@ export default function App() {
                                 aria-label="ส่งไป My-Personal-Space"
                                 title="ส่งไป My-Personal-Space (Studio OS)"
                                 disabled={Boolean(bulkDownload)}
-                                onClick={() => void handleSendItemsToMps([item], 'ask')}
+                                onClick={() =>
+                                  void handleSendItemsToMps([item], 'ask', {
+                                    sourceBoardId: selectedBoard.id,
+                                    sourceItemId: item.id,
+                                    sourceTitle: item.title,
+                                  })
+                                }
                                 className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
                               >
                                 <Send className="w-3 h-3 shrink-0" /> ส่งต่อ
@@ -9991,6 +10230,70 @@ export default function App() {
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {studioPopup && (
+        <div
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-md p-2 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="My-Personal-Space (Studio OS)"
+        >
+          <div className="relative w-full max-w-[1440px] h-[92vh] rounded-2xl border border-white/15 bg-zinc-950 shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-white/10 bg-zinc-900/95 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 shrink-0">
+                  Studio OS
+                </span>
+                <span className="text-[12.5px] text-zinc-200 truncate">
+                  {studioPopup.sourceItemId && studioPopup.sourceTitle
+                    ? `บันทึกกลับเข้าอัลบั้ม: ${studioPopup.sourceTitle}`
+                    : studioPopup.sourceTitle
+                      ? `กำลังทำงานกับ: ${studioPopup.sourceTitle}`
+                      : 'My-Personal-Space — ส่งไฟล์กลับเก็บใน Pinora ได้ต่อเนื่อง'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {studioPopup.saving ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-amber-500/15 border border-amber-400/30 text-amber-300">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    กำลังบันทึกเข้า Pinora...
+                  </span>
+                ) : studioPopup.savedCount > 0 ? (
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    บันทึกแล้ว {studioPopup.savedCount} ไฟล์
+                  </span>
+                ) : null}
+                <a
+                  href={studioPopup.url}
+                  target="mps_app"
+                  rel="noopener"
+                  title="เปิดในแท็บเต็ม"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">เปิดแท็บเต็ม</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setStudioPopup(null)}
+                  title="ปิดหน้าต่าง Studio OS"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-300 hover:text-white bg-white/[0.06] hover:bg-rose-500/20 hover:text-rose-200 border border-white/10 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                  <span className="hidden sm:inline">ปิด</span>
+                </button>
+              </div>
+            </div>
+            <iframe
+              src={studioPopup.url}
+              title="My-Personal-Space Studio OS"
+              className="w-full flex-1 border-0 bg-zinc-950"
+              allow="clipboard-read; clipboard-write"
+            />
           </div>
         </div>
       )}

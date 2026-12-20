@@ -3,6 +3,11 @@ import {
   deleteDriveFile,
   fetchDriveFileBlob,
   getDriveToken,
+  getOrCreateChildFolder,
+  getOrCreatePinoraFolder,
+  getOrCreatePinoraSubfolder,
+  getOrCreatePinoraVaultFolder,
+  moveDriveItemToParent,
   refreshDriveTokenFromServer,
   uploadFileToGoogleDrive,
 } from './googleDriveService';
@@ -617,9 +622,41 @@ export async function archiveItemMediaToDrive(
   const referer = item.mediaReferer || item.url;
   const nextSlides = [...slides];
   let resolvedFolderId = driveFolder?.folderId;
+  let itemSubfolderId = item.driveFolderId;
   let uploadedCount = 0;
   let failedCount = 0;
   const baseTitle = sanitizeArchiveBaseName(item.title);
+
+  // Multi-media albums (>1 file) get their own dedicated subfolder inside the board folder so Drive stays tidy
+  if (slides.length > 1) {
+    const resolveItemSubfolder = async (token: string) => {
+      const parentId = driveFolder?.folderName
+        ? await getOrCreatePinoraSubfolder(
+            token,
+            userId,
+            driveFolder.folderName,
+            resolvedFolderId,
+            Boolean(driveFolder.isPrivate)
+          )
+        : driveFolder?.isPrivate
+        ? await getOrCreatePinoraVaultFolder(token, userId)
+        : await getOrCreatePinoraFolder(token, userId);
+      if (!resolvedFolderId && driveFolder?.folderName) {
+        resolvedFolderId = parentId;
+      }
+      return getOrCreateChildFolder(token, parentId, item.title || baseTitle, itemSubfolderId);
+    };
+    try {
+      itemSubfolderId = await resolveItemSubfolder(driveToken);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+        const renewed = await refreshDriveTokenFromServer(userId);
+        if (!renewed) throw err;
+        driveToken = renewed;
+        itemSubfolderId = await resolveItemSubfolder(driveToken);
+      }
+    }
+  }
 
   for (let p = 0; p < pendingIndices.length; p++) {
     const { s, idx } = pendingIndices[p];
@@ -673,7 +710,8 @@ export async function archiveItemMediaToDrive(
         },
         driveFolder?.folderName,
         resolvedFolderId,
-        driveFolder?.isPrivate
+        driveFolder?.isPrivate,
+        itemSubfolderId
       );
 
     try {
@@ -719,6 +757,7 @@ export async function archiveItemMediaToDrive(
   const updatedItem: SavedItem = {
     ...item,
     mediaItems: nextSlides,
+    driveFolderId: itemSubfolderId || item.driveFolderId,
     fileSizeMB: totalArchivedMB > 0 ? +totalArchivedMB.toFixed(2) : item.fileSizeMB,
   };
 
@@ -785,19 +824,169 @@ export async function removeMediaAssets(item: SavedItem, userId?: string | null)
       }
     }
   }
-  if (driveIdsToDelete.length > 0) {
+  for (const fileId of driveIdsToDelete) {
+    await deleteLocalBlob(`drive_${fileId}`);
+  }
+  if (item.driveFolderId || driveIdsToDelete.length > 0) {
     let driveToken: string | null =
       getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
-    for (const fileId of driveIdsToDelete) {
-      await deleteLocalBlob(`drive_${fileId}`);
-      if (driveToken) {
-        driveToken = await deleteDriveResourceWithRetry(fileId, userId, driveToken);
+    if (item.driveFolderId && driveToken) {
+      driveToken = await deleteDriveResourceWithRetry(item.driveFolderId, userId, driveToken);
+    } else if (driveToken) {
+      for (const fileId of driveIdsToDelete) {
+        if (driveToken) {
+          driveToken = await deleteDriveResourceWithRetry(fileId, userId, driveToken);
+        }
       }
     }
   }
   if (item.storagePath && supabase) {
     await supabase.storage.from(MEDIA_BUCKET).remove([item.storagePath]);
   }
+}
+
+export async function appendStudioFilesToItem(
+  item: SavedItem,
+  files: File[],
+  userId?: string | null,
+  driveFolder?: { folderName?: string; folderId?: string; isPrivate?: boolean }
+): Promise<{ updatedItem: SavedItem; boardDriveFolderId?: string }> {
+  if (files.length === 0) return { updatedItem: item, boardDriveFolderId: driveFolder?.folderId };
+
+  let resolvedBoardFolderId = driveFolder?.folderId;
+  let itemSubfolderId = item.driveFolderId;
+  let driveToken: string | null = userId
+    ? getDriveToken(userId) || (await refreshDriveTokenFromServer(userId))
+    : null;
+
+  if (driveToken && userId) {
+    try {
+      const parentId = driveFolder?.folderName
+        ? await getOrCreatePinoraSubfolder(
+            driveToken,
+            userId,
+            driveFolder.folderName,
+            resolvedBoardFolderId,
+            Boolean(driveFolder.isPrivate)
+          )
+        : driveFolder?.isPrivate
+        ? await getOrCreatePinoraVaultFolder(driveToken, userId)
+        : await getOrCreatePinoraFolder(driveToken, userId);
+      if (!resolvedBoardFolderId && driveFolder?.folderName) {
+        resolvedBoardFolderId = parentId;
+      }
+      const hadSubfolder = Boolean(itemSubfolderId);
+      itemSubfolderId = await getOrCreateChildFolder(
+        driveToken,
+        parentId,
+        item.title || 'Studio OS',
+        itemSubfolderId
+      );
+      if (!hadSubfolder && itemSubfolderId) {
+        const existingIds = getAllItemDriveFileIds(item);
+        for (const fid of existingIds) {
+          await moveDriveItemToParent(fid, itemSubfolderId, driveToken);
+        }
+      }
+    } catch {
+      driveToken = null;
+    }
+  }
+
+  const existingSlides: ExtractedMediaItem[] = (
+    item.mediaItems && item.mediaItems.length > 0
+      ? [...item.mediaItems]
+      : [
+          {
+            url: item.url || '',
+            kind:
+              item.type === 'video'
+                ? 'video'
+                : item.type === 'image'
+                ? 'image'
+                : item.mimeType?.startsWith('audio/')
+                ? 'audio'
+                : 'file',
+            thumb: item.thumbnail,
+            title: item.fileName || item.title,
+            driveFileId: item.driveFileId,
+            localMediaId: item.localMediaId,
+            fileName: item.fileName || item.title,
+            fileSizeMB: item.fileSizeMB,
+            mimeType: item.mimeType,
+          },
+        ]
+  );
+
+  const addedSlides: ExtractedMediaItem[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    const kindInfo = classifyFile(file);
+    const localId = `${item.id}_studio_${Date.now()}_${i}`;
+    await saveLocalBlob(localId, file);
+
+    let thumb: string | undefined;
+    if (kindInfo === 'image') {
+      thumb = (await generateImageThumbnail(file)) || undefined;
+    } else if (kindInfo === 'video') {
+      const poster = await generateVideoPoster(file);
+      thumb = poster.thumbnail || undefined;
+    }
+
+    let driveFileId: string | undefined;
+    if (driveToken && userId && itemSubfolderId) {
+      try {
+        const uploaded = await uploadFileToGoogleDrive(
+          file,
+          driveToken,
+          userId,
+          undefined,
+          driveFolder?.folderName,
+          resolvedBoardFolderId,
+          driveFolder?.isPrivate,
+          itemSubfolderId
+        );
+        driveFileId = uploaded.fileId;
+      } catch {
+        // Keep local copy even if Drive upload fails
+      }
+    }
+
+    const sizeMB = +(file.size / (1024 * 1024)).toFixed(2);
+    const extMatch = file.name.match(/\.([a-z0-9]{1,6})$/i);
+    addedSlides.push({
+      url: '',
+      kind:
+        kindInfo === 'video'
+          ? 'video'
+          : kindInfo === 'image'
+          ? 'image'
+          : file.type.startsWith('audio/')
+          ? 'audio'
+          : 'file',
+      ext: extMatch?.[1]?.toLowerCase(),
+      thumb,
+      title: file.name,
+      driveFileId,
+      localMediaId: localId,
+      fileName: file.name,
+      fileSizeMB: sizeMB,
+      mimeType: file.type || 'application/octet-stream',
+    });
+  }
+
+  const nextSlides = [...existingSlides, ...addedSlides];
+  const totalMB = nextSlides.reduce((sum, s) => sum + (s.fileSizeMB || 0), 0);
+
+  const updatedItem: SavedItem = {
+    ...item,
+    mediaItems: nextSlides,
+    driveFolderId: itemSubfolderId || item.driveFolderId,
+    thumbnail: item.thumbnail || addedSlides.find((s) => s.thumb)?.thumb,
+    fileSizeMB: totalMB > 0 ? +totalMB.toFixed(2) : item.fileSizeMB,
+  };
+
+  return { updatedItem, boardDriveFolderId: resolvedBoardFolderId };
 }
 
 export interface SupabaseMediaFileSummary {

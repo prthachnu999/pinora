@@ -111,7 +111,7 @@ export async function refreshDriveTokenFromServer(userId?: string | null): Promi
   return inFlightRefresh;
 }
 
-async function getOrCreatePinoraFolder(accessToken: string, userId: string): Promise<string> {
+export async function getOrCreatePinoraFolder(accessToken: string, userId: string): Promise<string> {
   // Check cached folder ID for this user
   try {
     const raw = window.localStorage.getItem(FOLDER_STORAGE_KEY);
@@ -266,6 +266,98 @@ export async function getOrCreatePinoraSubfolder(
   const created = (await createRes.json()) as { id: string };
   subfolderCache.set(cacheKey, created.id);
   return created.id;
+}
+
+export async function getOrCreateChildFolder(
+  accessToken: string,
+  parentFolderId: string,
+  folderName: string,
+  existingFolderId?: string
+): Promise<string> {
+  if (existingFolderId) return existingFolderId;
+  const cleanName = sanitizeDriveFolderName(folderName);
+  const cacheKey = `child:${parentFolderId}:${cleanName}`;
+  const cached = subfolderCache.get(cacheKey);
+  if (cached) return cached;
+
+  const escapedName = cleanName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const q = encodeURIComponent(
+    `name = '${escapedName}' and '${parentFolderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+  );
+  const searchRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (searchRes.status === 401 || searchRes.status === 403) {
+    clearDriveToken();
+    throw new Error('DRIVE_AUTH_EXPIRED');
+  }
+  if (searchRes.ok) {
+    const data = (await searchRes.json()) as { files?: { id: string }[] };
+    if (data.files && data.files.length > 0) {
+      const id = data.files[0].id;
+      subfolderCache.set(cacheKey, id);
+      return id;
+    }
+  }
+
+  const createRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: cleanName,
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: [parentFolderId],
+    }),
+  });
+  if (!createRes.ok) {
+    if (createRes.status === 401 || createRes.status === 403) {
+      clearDriveToken();
+      throw new Error('DRIVE_AUTH_EXPIRED');
+    }
+    return parentFolderId;
+  }
+  const created = (await createRes.json()) as { id: string };
+  subfolderCache.set(cacheKey, created.id);
+  return created.id;
+}
+
+export async function moveDriveItemToParent(
+  itemId: string,
+  targetParentId: string,
+  accessToken: string
+): Promise<boolean> {
+  if (!itemId || !targetParentId || itemId === targetParentId) return false;
+  try {
+    const metaRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(itemId)}?fields=parents`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (!metaRes.ok) return false;
+    const meta = (await metaRes.json()) as { parents?: string[] };
+    const prevParents = (meta.parents || []).filter((p) => p !== targetParentId);
+    if (meta.parents?.includes(targetParentId) && prevParents.length === 0) {
+      return true;
+    }
+    const params = new URLSearchParams({ addParents: targetParentId });
+    if (prevParents.length > 0) {
+      params.set('removeParents', prevParents.join(','));
+    }
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(itemId)}?${params.toString()}`,
+      {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+    if (res.ok) subfolderCache.clear();
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function moveDriveFolderScope(
@@ -423,9 +515,12 @@ export async function uploadFileToGoogleDrive(
   onProgress?: (pct: number, loadedMB: number, totalMB: number) => void,
   subfolderName?: string,
   existingFolderId?: string,
-  isPrivate = false
+  isPrivate = false,
+  explicitParentFolderId?: string
 ): Promise<{ fileId: string; folderId: string }> {
-  const folderId = subfolderName
+  const folderId = explicitParentFolderId
+    ? explicitParentFolderId
+    : subfolderName
     ? await getOrCreatePinoraSubfolder(accessToken, userId, subfolderName, existingFolderId, isPrivate)
     : isPrivate
     ? await getOrCreatePinoraVaultFolder(accessToken, userId)
