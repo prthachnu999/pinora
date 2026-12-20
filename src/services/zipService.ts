@@ -1,5 +1,5 @@
 import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
-import { resolvePlayableMediaUrl } from './mediaService';
+import { resolvePlayableMediaUrl, resolveSlideMediaBlob } from './mediaService';
 import { buildMediaProxyUrl, shouldProxyMediaUrl } from './linkPreviewService';
 
 // Standard IEEE 802.3 CRC-32 lookup table (for valid ZIP archives)
@@ -217,14 +217,31 @@ async function resolveItemToBlobs(
     const referer = item.mediaReferer || item.url;
     for (let i = 0; i < item.mediaItems.length; i++) {
       const m = item.mediaItems[i];
-      const fetched = await fetchExtractedMediaBlob(m, referer);
-      if (!fetched) continue;
-      const ext = inferMediaItemExtension(m, fetched.mimeType);
+      let blob: Blob | null = null;
+      let mimeType: string | undefined = m.mimeType;
+
+      // 1. Prefer archived Drive / local IndexedDB copy first (instant, never expires)
+      if (m.driveFileId || m.localMediaId) {
+        blob = await resolveSlideMediaBlob(m, userId);
+        if (blob) mimeType = blob.type || mimeType;
+      }
+
+      // 2. Fallback to external proxy/direct URL
+      if (!blob) {
+        const fetched = await fetchExtractedMediaBlob(m, referer);
+        if (fetched) {
+          blob = fetched.blob;
+          mimeType = fetched.mimeType || mimeType;
+        }
+      }
+
+      if (!blob) continue;
+      const ext = inferMediaItemExtension(m, mimeType);
       const baseName =
         item.mediaItems.length > 1
           ? `${item.title.slice(0, 56)}_${String(i + 1).padStart(2, '0')}`
           : item.title.slice(0, 64);
-      results.push({ blob: fetched.blob, baseName, ext });
+      results.push({ blob, baseName, ext });
     }
     if (results.length > 0) return results;
   }

@@ -20,9 +20,15 @@ import {
   Music,
   Layers,
   RefreshCw,
+  CloudUpload,
+  CheckCircle2,
 } from 'lucide-react';
 import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
-import { extractYouTubeId, resolvePlayableMediaUrl } from '../services/mediaService';
+import {
+  extractYouTubeId,
+  resolvePlayableMediaUrl,
+  resolveSlideMediaUrl,
+} from '../services/mediaService';
 import {
   buildMediaProxyUrl,
   detectPlatformFromUrl,
@@ -36,6 +42,9 @@ interface MediaViewerModalProps {
   item: SavedItem | null;
   userId?: string | null;
   previewFile?: File | null;
+  driveConnected?: boolean;
+  archivingProgress?: { current: number; total: number; pct: number } | null;
+  onArchiveToDrive?: (item: SavedItem) => Promise<SavedItem | null>;
   onClose: () => void;
   onCopy: (text: string) => void;
   onEdit?: (item: SavedItem) => void;
@@ -54,6 +63,9 @@ export function MediaViewerModal({
   item,
   userId,
   previewFile,
+  driveConnected,
+  archivingProgress,
+  onArchiveToDrive,
   onClose,
   onCopy,
   onEdit,
@@ -83,6 +95,8 @@ export function MediaViewerModal({
   const [slideImgUseProxy, setSlideImgUseProxy] = useState(false);
   const [slideImgError, setSlideImgError] = useState(false);
   const [slideVideoError, setSlideVideoError] = useState(false);
+  const [slideResolvedUrl, setSlideResolvedUrl] = useState<string | null>(null);
+  const [slideLoadingDrive, setSlideLoadingDrive] = useState(false);
   const [liveMediaItems, setLiveMediaItems] = useState<ExtractedMediaItem[] | null>(null);
   const [extractingLive, setExtractingLive] = useState(false);
   const [extractNotice, setExtractNotice] = useState<string | null>(null);
@@ -177,6 +191,43 @@ export function MediaViewerModal({
     setSlideImgError(false);
     setSlideVideoError(false);
   }, [safeSlideIndex, itemId]);
+
+  // Resolve archived Drive / IndexedDB blob for the active slide so it never expires
+  useEffect(() => {
+    if (!activeSlide || (!activeSlide.driveFileId && !activeSlide.localMediaId)) {
+      setSlideResolvedUrl(null);
+      setSlideLoadingDrive(false);
+      return;
+    }
+    let cancelled = false;
+    let revokeFn: (() => void) | undefined;
+    const controller = new AbortController();
+    setSlideLoadingDrive(true);
+    setSlideResolvedUrl(null);
+
+    resolveSlideMediaUrl(activeSlide, userId, { signal: controller.signal })
+      .then(({ url, revoke }) => {
+        if (cancelled) {
+          revoke?.();
+          return;
+        }
+        revokeFn = revoke;
+        setSlideResolvedUrl(url);
+        setSlideLoadingDrive(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSlideResolvedUrl(null);
+          setSlideLoadingDrive(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      revokeFn?.();
+    };
+  }, [activeSlide?.driveFileId, activeSlide?.localMediaId, safeSlideIndex, itemId, userId]);
 
   useEffect(() => {
     if (!item) {
@@ -413,15 +464,19 @@ export function MediaViewerModal({
 
   const refererUrl = item.mediaReferer || item.url;
   const activeSlideProxySrc = activeSlide
-    ? shouldProxyMediaUrl(activeSlide.url)
-      ? buildMediaProxyUrl(activeSlide.url, { referer: refererUrl })
-      : activeSlide.url
+    ? slideResolvedUrl ||
+      (shouldProxyMediaUrl(activeSlide.url)
+        ? buildMediaProxyUrl(activeSlide.url, { referer: refererUrl })
+        : activeSlide.url)
     : null;
   const activeSlideImageSrc = activeSlide
-    ? slideImgUseProxy && shouldProxyMediaUrl(activeSlide.url)
-      ? buildMediaProxyUrl(activeSlide.url, { referer: refererUrl })
-      : activeSlide.url
+    ? slideResolvedUrl ||
+      (slideImgUseProxy && shouldProxyMediaUrl(activeSlide.url)
+        ? buildMediaProxyUrl(activeSlide.url, { referer: refererUrl })
+        : activeSlide.url)
     : null;
+  const allSlidesArchivedToDrive =
+    activeMediaItems.length > 0 && activeMediaItems.every((m) => Boolean(m.driveFileId));
 
   const handleExtractLiveMedia = async () => {
     if (!item.url || extractingLive) return;
@@ -461,8 +516,12 @@ export function MediaViewerModal({
       const ext =
         activeSlide.ext ||
         (activeSlide.kind === 'video' ? 'mp4' : activeSlide.kind === 'audio' ? 'mp3' : 'jpg');
-      const dlName = `${item.title.slice(0, 48)}${activeMediaItems.length > 1 ? `_${safeSlideIndex + 1}` : ''}.${ext}`;
-      const href = shouldProxyMediaUrl(activeSlide.url)
+      const dlName =
+        activeSlide.fileName ||
+        `${item.title.slice(0, 48)}${activeMediaItems.length > 1 ? `_${safeSlideIndex + 1}` : ''}.${ext}`;
+      const href = slideResolvedUrl
+        ? slideResolvedUrl
+        : shouldProxyMediaUrl(activeSlide.url)
         ? buildMediaProxyUrl(activeSlide.url, {
             referer: refererUrl,
             download: true,
@@ -663,6 +722,54 @@ export function MediaViewerModal({
               <Copy className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">คัดลอก</span>
             </button>
+          )}
+
+          {activeMediaItems.length > 0 && !previewFile && (
+            allSlidesArchivedToDrive ? (
+              <span
+                title="เก็บสำเนาสื่อลง Google Drive ถาวรแล้ว"
+                className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[12px] font-medium inline-flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">ใน Drive แล้ว</span>
+              </span>
+            ) : onArchiveToDrive ? (
+              <button
+                type="button"
+                disabled={Boolean(archivingProgress)}
+                title={
+                  driveConnected
+                    ? `เก็บสำเนาสื่อจริง (${activeMediaItems.length} ไฟล์) ลง Google Drive`
+                    : 'เชื่อมต่อ Google Drive ก่อนเพื่อเก็บสำเนาไฟล์ถาวร'
+                }
+                aria-label="เก็บลง Drive"
+                onClick={async () => {
+                  const targetItem: SavedItem =
+                    liveMediaItems && liveMediaItems.length > 0
+                      ? { ...item, mediaItems: liveMediaItems }
+                      : item;
+                  const updated = await onArchiveToDrive(targetItem);
+                  if (updated?.mediaItems) {
+                    setLiveMediaItems(updated.mediaItems);
+                  }
+                }}
+                className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
+              >
+                {archivingProgress ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span className="hidden sm:inline tabular-nums">
+                      {archivingProgress.current}/{archivingProgress.total} ({archivingProgress.pct}%)
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">เก็บลง Drive</span>
+                  </>
+                )}
+              </button>
+            ) : null
           )}
 
           {canDownloadCurrent && (
@@ -911,7 +1018,12 @@ export function MediaViewerModal({
             className="relative z-10 flex flex-col items-center justify-center w-full max-w-5xl gap-3"
             onClick={(e) => e.stopPropagation()}
           >
-            {activeSlide.kind === 'image' && activeSlideImageSrc && !slideImgError ? (
+            {slideLoadingDrive ? (
+              <div className="flex flex-col items-center gap-2.5 text-zinc-300 py-14">
+                <Loader2 className="w-7 h-7 animate-spin text-white" />
+                <p className="text-[13px]">กำลังโหลดสไลด์จาก Google Drive...</p>
+              </div>
+            ) : activeSlide.kind === 'image' && activeSlideImageSrc && !slideImgError ? (
               <img
                 src={activeSlideImageSrc}
                 alt={activeSlide.title || item.title}

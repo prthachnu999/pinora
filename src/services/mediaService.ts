@@ -6,7 +6,8 @@ import {
   refreshDriveTokenFromServer,
   uploadFileToGoogleDrive,
 } from './googleDriveService';
-import type { ItemType, SavedItem } from '../types/pinora';
+import { buildMediaProxyUrl, shouldProxyMediaUrl } from './linkPreviewService';
+import type { ExtractedMediaItem, ItemType, SavedItem } from '../types/pinora';
 
 const IDB_NAME = 'pinora_media_store_v1';
 const IDB_STORE = 'blobs';
@@ -440,15 +441,298 @@ export async function resolvePlayableMediaUrl(
   return { url: null };
 }
 
+export function getAllItemDriveFileIds(item: SavedItem): string[] {
+  const ids = new Set<string>();
+  if (item.driveFileId) ids.add(item.driveFileId);
+  if (item.mediaItems && item.mediaItems.length > 0) {
+    for (const m of item.mediaItems) {
+      if (m.driveFileId) ids.add(m.driveFileId);
+    }
+  }
+  return Array.from(ids);
+}
+
+export function isItemArchivedToDrive(item: SavedItem): boolean {
+  if (item.mediaItems && item.mediaItems.length > 0) {
+    return item.mediaItems.every((m) => Boolean(m.driveFileId));
+  }
+  return Boolean(item.driveFileId);
+}
+
+export async function resolveSlideMediaBlob(
+  slide: ExtractedMediaItem,
+  userId?: string | null,
+  options?: { signal?: AbortSignal }
+): Promise<Blob | null> {
+  const driveCacheKey = slide.driveFileId ? `drive_${slide.driveFileId}` : undefined;
+  const primaryCacheKey = slide.localMediaId || driveCacheKey;
+
+  if (primaryCacheKey) {
+    const local = await getLocalBlob(primaryCacheKey);
+    if (local) return local;
+  }
+  if (driveCacheKey && driveCacheKey !== primaryCacheKey) {
+    const cachedDrive = await getLocalBlob(driveCacheKey);
+    if (cachedDrive) return cachedDrive;
+  }
+
+  if (!slide.driveFileId) return null;
+
+  let driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+  if (!driveToken || options?.signal?.aborted) return null;
+
+  const expectedBytes = slide.fileSizeMB ? Math.round(slide.fileSizeMB * 1024 * 1024) : undefined;
+  let blob: Blob | null = null;
+  try {
+    blob = await fetchDriveFileBlob(slide.driveFileId, driveToken, undefined, options?.signal, expectedBytes);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED' && !options?.signal?.aborted) {
+      const renewed = await refreshDriveTokenFromServer(userId);
+      if (renewed) {
+        driveToken = renewed;
+        try {
+          blob = await fetchDriveFileBlob(slide.driveFileId, driveToken, undefined, options?.signal, expectedBytes);
+        } catch {
+          blob = null;
+        }
+      }
+    }
+  }
+
+  if (blob && !options?.signal?.aborted) {
+    if (primaryCacheKey) {
+      void saveLocalBlob(primaryCacheKey, blob);
+    }
+    return blob;
+  }
+  return null;
+}
+
+export async function resolveSlideMediaUrl(
+  slide: ExtractedMediaItem,
+  userId?: string | null,
+  options?: { signal?: AbortSignal }
+): Promise<{ url: string | null; revoke?: () => void }> {
+  const blob = await resolveSlideMediaBlob(slide, userId, options);
+  if (!blob) return { url: null };
+  const objectUrl = URL.createObjectURL(blob);
+  return { url: objectUrl, revoke: () => URL.revokeObjectURL(objectUrl) };
+}
+
+function sanitizeArchiveBaseName(raw: string): string {
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 64) || 'pinora_media';
+}
+
+function inferSlideArchiveMeta(
+  slide: ExtractedMediaItem,
+  blobType?: string
+): { ext: string; mime: string } {
+  const typeLower = (blobType || '').toLowerCase();
+  if (typeLower.includes('png')) return { ext: 'png', mime: 'image/png' };
+  if (typeLower.includes('webp')) return { ext: 'webp', mime: 'image/webp' };
+  if (typeLower.includes('gif')) return { ext: 'gif', mime: 'image/gif' };
+  if (typeLower.includes('jpeg') || typeLower.includes('jpg')) return { ext: 'jpg', mime: 'image/jpeg' };
+  if (typeLower.includes('webm')) {
+    return { ext: 'webm', mime: slide.kind === 'audio' ? 'audio/webm' : 'video/webm' };
+  }
+  if (typeLower.includes('mp4')) {
+    return { ext: slide.kind === 'audio' ? 'm4a' : 'mp4', mime: slide.kind === 'audio' ? 'audio/mp4' : 'video/mp4' };
+  }
+  if (typeLower.includes('mpeg') || typeLower.includes('mp3')) return { ext: 'mp3', mime: 'audio/mpeg' };
+  if (typeLower.includes('pdf')) return { ext: 'pdf', mime: 'application/pdf' };
+
+  const ext = (slide.ext || '').replace(/^\./, '').toLowerCase();
+  if (ext === 'png') return { ext: 'png', mime: 'image/png' };
+  if (ext === 'webp') return { ext: 'webp', mime: 'image/webp' };
+  if (ext === 'gif') return { ext: 'gif', mime: 'image/gif' };
+  if (ext === 'jpg' || ext === 'jpeg') return { ext: 'jpg', mime: 'image/jpeg' };
+  if (ext === 'mp4') return { ext: 'mp4', mime: 'video/mp4' };
+  if (ext === 'mp3') return { ext: 'mp3', mime: 'audio/mpeg' };
+  if (slide.kind === 'video') return { ext: 'mp4', mime: 'video/mp4' };
+  if (slide.kind === 'audio') return { ext: 'mp3', mime: 'audio/mpeg' };
+  if (slide.kind === 'image') return { ext: 'jpg', mime: 'image/jpeg' };
+  return { ext: 'bin', mime: 'application/octet-stream' };
+}
+
+async function downloadSlideBlobForArchive(
+  slide: ExtractedMediaItem,
+  referer?: string
+): Promise<Blob | null> {
+  const proxyUrl = buildMediaProxyUrl(slide.url, { referer });
+  const primaryUrl = shouldProxyMediaUrl(slide.url) ? proxyUrl : slide.url;
+  const candidates = primaryUrl === proxyUrl ? [proxyUrl] : [primaryUrl, proxyUrl];
+
+  for (const url of candidates) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const blob = await res.blob();
+      if (blob.size > 0) return blob;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+export async function archiveItemMediaToDrive(
+  item: SavedItem,
+  userId: string,
+  driveFolder?: { folderName?: string; folderId?: string; isPrivate?: boolean },
+  onProgress?: (info: { current: number; total: number; fileName: string; pct: number }) => void
+): Promise<{
+  updatedItem: SavedItem;
+  uploadedCount: number;
+  failedCount: number;
+  driveFolderId?: string;
+}> {
+  const slides = item.mediaItems ?? [];
+  if (slides.length === 0) {
+    return { updatedItem: item, uploadedCount: 0, failedCount: 0 };
+  }
+
+  let driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+  if (!driveToken) {
+    throw new Error('DRIVE_NOT_CONNECTED');
+  }
+
+  const pendingIndices = slides
+    .map((s, idx) => ({ s, idx }))
+    .filter(({ s }) => Boolean(s.url) && !s.driveFileId);
+
+  if (pendingIndices.length === 0) {
+    return { updatedItem: item, uploadedCount: 0, failedCount: 0, driveFolderId: driveFolder?.folderId };
+  }
+
+  const referer = item.mediaReferer || item.url;
+  const nextSlides = [...slides];
+  let resolvedFolderId = driveFolder?.folderId;
+  let uploadedCount = 0;
+  let failedCount = 0;
+  const baseTitle = sanitizeArchiveBaseName(item.title);
+
+  for (let p = 0; p < pendingIndices.length; p++) {
+    const { s, idx } = pendingIndices[p];
+    const suffix = slides.length > 1 ? `_${String(idx + 1).padStart(2, '0')}` : '';
+    const tempName = `${baseTitle}${suffix}`;
+    onProgress?.({
+      current: p + 1,
+      total: pendingIndices.length,
+      fileName: tempName,
+      pct: Math.round((p / pendingIndices.length) * 100),
+    });
+
+    const blob = await downloadSlideBlobForArchive(s, referer);
+    if (!blob) {
+      failedCount += 1;
+      continue;
+    }
+
+    const { ext, mime } = inferSlideArchiveMeta(s, blob.type);
+    const fileName = `${baseTitle}${suffix}.${ext}`;
+    const file = new File([blob], fileName, { type: mime });
+    const slideLocalId = `${item.id}_slide_${idx}`;
+    await saveLocalBlob(slideLocalId, file);
+
+    const tryUpload = async (token: string) =>
+      uploadFileToGoogleDrive(
+        file,
+        token,
+        userId,
+        (filePct) => {
+          const overallPct = Math.min(
+            99,
+            Math.round(((p + filePct / 100) / pendingIndices.length) * 100)
+          );
+          onProgress?.({
+            current: p + 1,
+            total: pendingIndices.length,
+            fileName,
+            pct: overallPct,
+          });
+        },
+        driveFolder?.folderName,
+        resolvedFolderId,
+        driveFolder?.isPrivate
+      );
+
+    try {
+      let uploaded: { fileId: string; folderId?: string };
+      try {
+        uploaded = await tryUpload(driveToken);
+      } catch (err) {
+        if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+          const renewed = await refreshDriveTokenFromServer(userId);
+          if (!renewed) throw err;
+          driveToken = renewed;
+          uploaded = await tryUpload(driveToken);
+        } else {
+          throw err;
+        }
+      }
+      if (uploaded.folderId && !resolvedFolderId) {
+        resolvedFolderId = uploaded.folderId;
+      }
+      const sizeMB = +(file.size / (1024 * 1024)).toFixed(2);
+      nextSlides[idx] = {
+        ...s,
+        driveFileId: uploaded.fileId,
+        localMediaId: slideLocalId,
+        fileName,
+        fileSizeMB: sizeMB,
+        mimeType: mime,
+      };
+      uploadedCount += 1;
+    } catch {
+      failedCount += 1;
+    }
+  }
+
+  const totalArchivedMB = nextSlides.reduce((sum, s) => sum + (s.fileSizeMB || 0), 0);
+  const updatedItem: SavedItem = {
+    ...item,
+    mediaItems: nextSlides,
+    fileSizeMB: totalArchivedMB > 0 ? +totalArchivedMB.toFixed(2) : item.fileSizeMB,
+  };
+
+  onProgress?.({
+    current: pendingIndices.length,
+    total: pendingIndices.length,
+    fileName: baseTitle,
+    pct: 100,
+  });
+
+  return {
+    updatedItem,
+    uploadedCount,
+    failedCount,
+    driveFolderId: resolvedFolderId,
+  };
+}
+
 export async function removeMediaAssets(item: SavedItem, userId?: string | null): Promise<void> {
   if (item.localMediaId) {
     await deleteLocalBlob(item.localMediaId);
   }
-  if (item.driveFileId) {
-    await deleteLocalBlob(`drive_${item.driveFileId}`);
-    const driveToken = getDriveToken(userId);
-    if (driveToken) {
-      await deleteDriveFile(item.driveFileId, driveToken);
+  const driveIdsToDelete = getAllItemDriveFileIds(item);
+  if (item.mediaItems && item.mediaItems.length > 0) {
+    for (const m of item.mediaItems) {
+      if (m.localMediaId) {
+        await deleteLocalBlob(m.localMediaId);
+      }
+    }
+  }
+  if (driveIdsToDelete.length > 0) {
+    const driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+    for (const fileId of driveIdsToDelete) {
+      await deleteLocalBlob(`drive_${fileId}`);
+      if (driveToken) {
+        await deleteDriveFile(fileId, driveToken);
+      }
     }
   }
   if (item.storagePath && supabase) {

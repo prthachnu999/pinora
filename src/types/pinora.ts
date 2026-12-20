@@ -15,6 +15,11 @@ export interface ExtractedMediaItem {
   ext?: string;
   thumb?: string;
   title?: string;
+  driveFileId?: string;
+  localMediaId?: string;
+  fileName?: string;
+  fileSizeMB?: number;
+  mimeType?: string;
 }
 
 export interface SavedItem {

@@ -69,12 +69,15 @@ import {
   pushCloudState,
 } from './services/storageService';
 import {
+  archiveItemMediaToDrive,
   classifyFile,
   clearAllLocalBlobs,
   generateImageThumbnail,
   generateVideoPoster,
+  getAllItemDriveFileIds,
   getLocalBlob,
   getYouTubeThumbnail,
+  isItemArchivedToDrive,
   removeMediaAssets,
   uploadMediaFile,
 } from './services/mediaService';
@@ -538,6 +541,12 @@ export default function App() {
   const [linkPreviewLoading, setLinkPreviewLoading] = useState(false);
   const [linkPreviewImgError, setLinkPreviewImgError] = useState(false);
   const [saveMultiMediaMode, setSaveMultiMediaMode] = useState<'bundle' | 'split'>('bundle');
+  const [saveArchiveLinkToDrive, setSaveArchiveLinkToDrive] = useState(false);
+  const [archivingItemProgress, setArchivingItemProgress] = useState<{
+    current: number;
+    total: number;
+    pct: number;
+  } | null>(null);
   const linkPreviewReqIdRef = useRef(0);
   const userEditedTitleRef = useRef(false);
   const userEditedDescriptionRef = useRef(false);
@@ -1284,10 +1293,11 @@ export default function App() {
     const accumItemSize = (it: SavedItem) => {
       const sz = it.fileSizeMB || 0.05;
       usedMB += sz;
-      if (it.driveFileId || it.storagePath) {
+      const hasDrive = getAllItemDriveFileIds(it).length > 0;
+      if (hasDrive || it.storagePath) {
         cloudUsedMB += sz;
       }
-      if (it.driveFileId) {
+      if (hasDrive) {
         driveUsedMB += sz;
       }
     };
@@ -1359,7 +1369,7 @@ export default function App() {
         totalMB += sz;
         byType[item.type].count += 1;
         byType[item.type].mb += sz;
-        if (item.driveFileId) {
+        if (getAllItemDriveFileIds(item).length > 0) {
           gdriveMB += sz;
         } else if (item.storagePath) {
           supabaseMB += sz;
@@ -1451,15 +1461,19 @@ export default function App() {
               await setDriveFolderColor(folderId, board.color, token);
             }
             for (const item of board.items) {
-              if (!item.driveFileId || cancelled) continue;
-              await moveDriveFileToSubfolder(
-                item.driveFileId,
-                token,
-                uidForDrive,
-                board.title,
-                folderId,
-                isPrivateBoard
-              );
+              const itemDriveIds = getAllItemDriveFileIds(item);
+              if (itemDriveIds.length === 0 || cancelled) continue;
+              for (const fid of itemDriveIds) {
+                if (cancelled) break;
+                await moveDriveFileToSubfolder(
+                  fid,
+                  token,
+                  uidForDrive,
+                  board.title,
+                  folderId,
+                  isPrivateBoard
+                );
+              }
             }
           }
         } catch (err) {
@@ -1476,29 +1490,37 @@ export default function App() {
 
       // Step 2: Keep Home (loose) items in "Pinora Media" root and Private (loose) items in "Pinora Media/.vault"
       for (const item of snapshot.looseItems ?? []) {
-        if (!item.driveFileId || cancelled) continue;
-        await moveDriveFileToSubfolder(item.driveFileId, token, uidForDrive, undefined, undefined, false);
+        const itemDriveIds = getAllItemDriveFileIds(item);
+        if (itemDriveIds.length === 0 || cancelled) continue;
+        for (const fid of itemDriveIds) {
+          if (cancelled) break;
+          await moveDriveFileToSubfolder(fid, token, uidForDrive, undefined, undefined, false);
+        }
       }
       for (const item of snapshot.privateLooseItems ?? []) {
-        if (!item.driveFileId || cancelled) continue;
-        await moveDriveFileToSubfolder(item.driveFileId, token, uidForDrive, undefined, undefined, true);
+        const itemDriveIds = getAllItemDriveFileIds(item);
+        if (itemDriveIds.length === 0 || cancelled) continue;
+        for (const fid of itemDriveIds) {
+          if (cancelled) break;
+          await moveDriveFileToSubfolder(fid, token, uidForDrive, undefined, undefined, true);
+        }
       }
 
       // Step 3: Auto-discover any untracked files in "Pinora Media" & subfolders
       const existingDriveIds = new Set<string>();
       for (const b of snapshot.boards) {
         for (const it of b.items) {
-          if (it.driveFileId) existingDriveIds.add(it.driveFileId);
+          for (const fid of getAllItemDriveFileIds(it)) existingDriveIds.add(fid);
         }
       }
       for (const it of snapshot.looseItems ?? []) {
-        if (it.driveFileId) existingDriveIds.add(it.driveFileId);
+        for (const fid of getAllItemDriveFileIds(it)) existingDriveIds.add(fid);
       }
       for (const it of snapshot.privateLooseItems ?? []) {
-        if (it.driveFileId) existingDriveIds.add(it.driveFileId);
+        for (const fid of getAllItemDriveFileIds(it)) existingDriveIds.add(fid);
       }
       for (const t of snapshot.trashedItems ?? []) {
-        if (t.item.driveFileId) existingDriveIds.add(t.item.driveFileId);
+        for (const fid of getAllItemDriveFileIds(t.item)) existingDriveIds.add(fid);
       }
 
       let driveFiles = [] as Awaited<ReturnType<typeof listPinoraDriveFiles>>;
@@ -2341,15 +2363,15 @@ export default function App() {
           : state.boards.find((b) => b.id === targetBoardId);
       const targetFolderName = destBoard ? destBoard.title : undefined;
       const targetIsPrivate = targetBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(destBoard?.isPrivate);
-      const driveItems = itemsToMove.filter((it) => it.driveFileId);
-      if (driveItems.length > 0) {
+      const driveIdsToMove = itemsToMove.flatMap((it) => getAllItemDriveFileIds(it));
+      if (driveIdsToMove.length > 0) {
         void (async () => {
           const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
           if (!token) return;
           let resolvedId = destBoard?.driveFolderId;
-          for (const it of driveItems) {
+          for (const fid of driveIdsToMove) {
             const movedId = await moveDriveFileToSubfolder(
-              it.driveFileId!,
+              fid,
               token,
               uidForDrive,
               targetFolderName,
@@ -2527,7 +2549,7 @@ export default function App() {
       const uidForDrive = authUser.id;
       const driveGroups: Array<{ destBoard?: Board; isPrivate: boolean; items: SavedItem[] }> = [];
       for (const [destId, movedGroup] of destMap.entries()) {
-        const driveItems = movedGroup.filter((it) => it.driveFileId);
+        const driveItems = movedGroup.filter((it) => getAllItemDriveFileIds(it).length > 0);
         if (driveItems.length === 0) continue;
         const destBoard =
           destId === LOOSE_BOARD_ID || destId === PRIVATE_LOOSE_BOARD_ID
@@ -2545,15 +2567,17 @@ export default function App() {
             const targetFolderName = group.destBoard ? group.destBoard.title : undefined;
             let resolvedId = group.destBoard?.driveFolderId;
             for (const it of group.items) {
-              const movedId = await moveDriveFileToSubfolder(
-                it.driveFileId!,
-                token,
-                uidForDrive,
-                targetFolderName,
-                resolvedId,
-                group.isPrivate
-              );
-              if (movedId && !resolvedId) resolvedId = movedId;
+              for (const fid of getAllItemDriveFileIds(it)) {
+                const movedId = await moveDriveFileToSubfolder(
+                  fid,
+                  token,
+                  uidForDrive,
+                  targetFolderName,
+                  resolvedId,
+                  group.isPrivate
+                );
+                if (movedId && !resolvedId) resolvedId = movedId;
+              }
             }
             if (resolvedId && group.destBoard && !group.destBoard.driveFolderId) {
               newFolderUpdates.set(group.destBoard.id, resolvedId);
@@ -2766,13 +2790,13 @@ export default function App() {
       const itemSet = new Set(pendingItems.itemIds);
       if (pendingItems.sourceBoardId === LOOSE_BOARD_ID) {
         for (const it of looseItems) {
-          if (itemSet.has(it.id) && it.driveFileId) pendingDriveIdsToVault.push(it.driveFileId);
+          if (itemSet.has(it.id)) pendingDriveIdsToVault.push(...getAllItemDriveFileIds(it));
         }
       } else {
         const srcBoard = state.boards.find((b) => b.id === pendingItems.sourceBoardId);
         if (srcBoard) {
           for (const it of srcBoard.items) {
-            if (itemSet.has(it.id) && it.driveFileId) pendingDriveIdsToVault.push(it.driveFileId);
+            if (itemSet.has(it.id)) pendingDriveIdsToVault.push(...getAllItemDriveFileIds(it));
           }
         }
       }
@@ -3148,7 +3172,8 @@ export default function App() {
       return { ...prev, looseItems: nextLoose, privateLooseItems: nextPrivateLoose, boards: nextBoards };
     });
 
-    if (fromBoardId !== toBoardId && item.driveFileId && authUser?.id) {
+    const itemDriveIdsToMove = getAllItemDriveFileIds(item);
+    if (fromBoardId !== toBoardId && itemDriveIdsToMove.length > 0 && authUser?.id) {
       const uidForDrive = authUser.id;
       const destBoard =
         toBoardId === LOOSE_BOARD_ID || toBoardId === PRIVATE_LOOSE_BOARD_ID
@@ -3156,23 +3181,26 @@ export default function App() {
           : state.boards.find((b) => b.id === toBoardId);
       const targetFolderName = destBoard ? destBoard.title : undefined;
       const targetIsPrivate = toBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(destBoard?.isPrivate);
-      const driveFileIdToMove = item.driveFileId;
       void (async () => {
         const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
         if (!token) return;
-        const movedFolderId = await moveDriveFileToSubfolder(
-          driveFileIdToMove,
-          token,
-          uidForDrive,
-          targetFolderName,
-          destBoard?.driveFolderId,
-          targetIsPrivate
-        );
-        if (movedFolderId && destBoard && !destBoard.driveFolderId) {
+        let resolvedFolderId = destBoard?.driveFolderId;
+        for (const fid of itemDriveIdsToMove) {
+          const movedFolderId = await moveDriveFileToSubfolder(
+            fid,
+            token,
+            uidForDrive,
+            targetFolderName,
+            resolvedFolderId,
+            targetIsPrivate
+          );
+          if (movedFolderId && !resolvedFolderId) resolvedFolderId = movedFolderId;
+        }
+        if (resolvedFolderId && destBoard && !destBoard.driveFolderId) {
           updateState((prev) => ({
             ...prev,
             boards: prev.boards.map((b) =>
-              b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: movedFolderId } : b
+              b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedFolderId } : b
             ),
           }));
         }
@@ -3675,21 +3703,192 @@ export default function App() {
       ];
     }
 
-    appendItemsToBoard(itemsToSave, saveTargetBoardId, inlineNewBoardName);
+    let resolvedDriveFolderId: string | undefined;
+    let archivedFilesCount = 0;
+    let archivedFailedCount = 0;
+
+    if (
+      saveArchiveLinkToDrive &&
+      driveConnected &&
+      authUser?.id &&
+      itemsToSave.some((it) => it.mediaItems && it.mediaItems.length > 0)
+    ) {
+      const targetBoardObj =
+        saveTargetBoardId !== LOOSE_BOARD_ID &&
+        saveTargetBoardId !== PRIVATE_LOOSE_BOARD_ID &&
+        saveTargetBoardId !== '__new__' &&
+        saveTargetBoardId !== '__auto__'
+          ? state.boards.find((b) => b.id === saveTargetBoardId)
+          : undefined;
+      const targetFolderName =
+        saveTargetBoardId === LOOSE_BOARD_ID || saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID
+          ? undefined
+          : targetBoardObj
+          ? targetBoardObj.title
+          : saveTargetBoardId === '__new__' && inlineNewBoardName.trim()
+          ? inlineNewBoardName.trim()
+          : 'กล่องเก็บด่วน';
+      const targetIsPrivate =
+        saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID ||
+        Boolean(targetBoardObj?.isPrivate) ||
+        (saveTargetBoardId === '__new__' && nav === 'private' && privateUnlocked);
+      resolvedDriveFolderId = targetBoardObj?.driveFolderId;
+
+      const updatedItems: SavedItem[] = [];
+      for (let i = 0; i < itemsToSave.length; i++) {
+        const currentItem = itemsToSave[i];
+        if (!currentItem.mediaItems || currentItem.mediaItems.length === 0) {
+          updatedItems.push(currentItem);
+          continue;
+        }
+        try {
+          const archived = await archiveItemMediaToDrive(
+            currentItem,
+            authUser.id,
+            {
+              folderName: targetFolderName,
+              folderId: resolvedDriveFolderId,
+              isPrivate: targetIsPrivate,
+            },
+            (info) => {
+              setUploadProgress({
+                active: true,
+                current: info.current,
+                total: info.total,
+                percent: info.pct,
+                label: `กำลังเก็บสำเนาสื่อลง Google Drive (${info.current}/${info.total}): ${info.fileName}`,
+              });
+            }
+          );
+          if (archived.driveFolderId && !resolvedDriveFolderId) {
+            resolvedDriveFolderId = archived.driveFolderId;
+          }
+          archivedFilesCount += archived.uploadedCount;
+          archivedFailedCount += archived.failedCount;
+          updatedItems.push(archived.updatedItem);
+        } catch {
+          archivedFailedCount += currentItem.mediaItems.length;
+          updatedItems.push(currentItem);
+        }
+      }
+      itemsToSave = updatedItems;
+      setUploadProgress(null);
+      if (archivedFilesCount > 0) {
+        void refreshDriveStatus(authUser.id);
+      }
+    }
+
+    appendItemsToBoard(
+      itemsToSave,
+      saveTargetBoardId,
+      inlineNewBoardName,
+      saveTargetBoardId === LOOSE_BOARD_ID || saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? undefined
+        : resolvedDriveFolderId
+    );
     setInlineNewBoardName('');
     setSaveTagsInput('');
     setSaveDescription('');
     setLinkPreview(null);
     setSaveMultiMediaMode('bundle');
+    setSaveArchiveLinkToDrive(false);
     userEditedTitleRef.current = false;
     userEditedDescriptionRef.current = false;
     lastPreviewUrlRef.current = '';
     setUniversalSaveOpen(false);
     showToast(
-      itemsToSave.length > 1
+      archivedFilesCount > 0
+        ? archivedFailedCount > 0
+          ? `บันทึกและเก็บ ${archivedFilesCount} สื่อลง Google Drive แล้ว (ข้าม ${archivedFailedCount} ไฟล์)`
+          : `บันทึกและเก็บสำเนา ${archivedFilesCount} สื่อลง Google Drive เรียบร้อย!`
+        : itemsToSave.length > 1
         ? `บันทึกแยก ${itemsToSave.length} รายการจาก "${title}" เรียบร้อย!`
         : `บันทึก "${title}" เรียบร้อย!`
     );
+  };
+
+  const handleArchiveItemToDrive = async (item: SavedItem): Promise<SavedItem | null> => {
+    if (archivingItemProgress) return null;
+    if (!authUser?.id) {
+      showToast('กรุณาเข้าสู่ระบบก่อนเก็บไฟล์ลง Google Drive');
+      return null;
+    }
+    if (!driveConnected) {
+      showToast('กรุณาเชื่อมต่อ Google Drive ในหน้าตั้งค่าก่อนเก็บสำเนาสื่อถาวร');
+      return null;
+    }
+    if (!item.mediaItems || item.mediaItems.length === 0) {
+      showToast('รายการนี้ยังไม่มีไฟล์สื่อที่ดึงออกมา');
+      return null;
+    }
+    if (isItemArchivedToDrive(item)) {
+      showToast('รายการนี้เก็บสำเนาใน Google Drive ครบแล้ว');
+      return item;
+    }
+
+    const ownerBoard = state.boards.find((b) => b.items.some((x) => x.id === item.id));
+    const isPrivateLoose = privateLooseItems.some((x) => x.id === item.id);
+    const isPrivate = isPrivateLoose || Boolean(ownerBoard?.isPrivate);
+
+    setArchivingItemProgress({ current: 1, total: item.mediaItems.length, pct: 0 });
+    try {
+      const result = await archiveItemMediaToDrive(
+        item,
+        authUser.id,
+        {
+          folderName: ownerBoard?.title,
+          folderId: ownerBoard?.driveFolderId,
+          isPrivate,
+        },
+        (info) => {
+          setArchivingItemProgress({ current: info.current, total: info.total, pct: info.pct });
+        }
+      );
+
+      if (result.uploadedCount === 0) {
+        showToast('ไม่สามารถดาวน์โหลดไฟล์สื่อจากต้นทางได้ (ลิงก์อาจหมดอายุ ลองกดดึงสื่อใหม่)');
+        return null;
+      }
+
+      const updated = result.updatedItem;
+      setViewerItem((prev) => (prev?.id === updated.id ? updated : prev));
+      setViewerList((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      updateState((prev) => ({
+        ...prev,
+        boards: prev.boards.map((b) => {
+          const hasItem = b.items.some((x) => x.id === updated.id);
+          if (!hasItem) return b;
+          return {
+            ...b,
+            driveFolderId: b.driveFolderId || result.driveFolderId,
+            items: b.items.map((x) => (x.id === updated.id ? updated : x)),
+          };
+        }),
+        looseItems: (prev.looseItems ?? []).map((x) => (x.id === updated.id ? updated : x)),
+        privateLooseItems: (prev.privateLooseItems ?? []).map((x) =>
+          x.id === updated.id ? updated : x
+        ),
+      }));
+
+      void refreshDriveStatus(authUser.id);
+      showToast(
+        result.failedCount > 0
+          ? `เก็บ ${result.uploadedCount} สื่อลง Google Drive แล้ว (ข้าม ${result.failedCount} ไฟล์)`
+          : `เก็บสำเนา ${result.uploadedCount} สื่อลง Google Drive เรียบร้อย!`
+      );
+      return updated;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'DRIVE_NOT_CONNECTED' || msg === 'DRIVE_AUTH_EXPIRED') {
+        setDriveConnected(false);
+        showToast('สิทธิ์ Google Drive หมดอายุ กรุณากดเชื่อมต่อใหม่');
+      } else {
+        showToast('เก็บไฟล์ลง Google Drive ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง');
+      }
+      return null;
+    } finally {
+      setArchivingItemProgress(null);
+    }
   };
 
   const handleDownloadItems = async (items: SavedItem[], bundleName: string) => {
@@ -6493,7 +6692,7 @@ export default function App() {
                                 {{ link: 'ลิงก์', image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์', note: 'โน้ต' }[item.type]}
                               </span>
                               <span className="text-[11px] text-zinc-500">
-                                {item.driveFileId
+                                {getAllItemDriveFileIds(item).length > 0
                                   ? 'Google Drive'
                                   : item.storagePath
                                   ? 'คลาวด์'
@@ -6526,21 +6725,21 @@ export default function App() {
                           </div>
 
                           <div
-                            className="flex items-center justify-end gap-1.5 pt-2 border-t border-white/[0.08]"
+                            className="flex flex-wrap items-center justify-end gap-1 pt-2 border-t border-white/[0.08]"
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
                               type="button"
                               onClick={() => openItemViewer(item, boardVisibleItems)}
-                              className="px-2.5 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1"
+                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               {item.type === 'video' ? (
                                 <>
-                                  <Play className="w-3 h-3" /> เล่น
+                                  <Play className="w-3 h-3 shrink-0" /> เล่น
                                 </>
                               ) : (
                                 <>
-                                  <Maximize2 className="w-3 h-3" /> เปิดดู
+                                  <Maximize2 className="w-3 h-3 shrink-0" /> เปิดดู
                                 </>
                               )}
                             </button>
@@ -6550,25 +6749,25 @@ export default function App() {
                               title="ดาวน์โหลดไฟล์นี้"
                               disabled={Boolean(bulkDownload)}
                               onClick={() => handleDownloadItems([item], item.title)}
-                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 disabled:opacity-40"
+                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
                             >
-                              <Download className="w-3 h-3" /> โหลด
+                              <Download className="w-3 h-3 shrink-0" /> โหลด
                             </button>
                             <button
                               type="button"
                               aria-label="แก้ไขหรือย้ายบอร์ด"
                               onClick={() => openEditItem(selectedBoard.id, item)}
-                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1"
+                              className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
-                              <Pencil className="w-3 h-3" /> แก้ไข
+                              <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
                             </button>
                             {(item.url || item.content) && (
                               <button
                                 type="button"
                                 onClick={() => handleCopyText(item.url || item.content || item.title)}
-                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1"
+                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                               >
-                                <Copy className="w-3 h-3" /> คัดลอก
+                                <Copy className="w-3 h-3 shrink-0" /> คัดลอก
                               </button>
                             )}
                             {item.url && /^https?:\/\//i.test(item.url) && (
@@ -6576,9 +6775,9 @@ export default function App() {
                                 href={item.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1"
+                                className="px-2 py-1 rounded-lg text-[11.5px] text-zinc-100 bg-white/[0.08] hover:bg-white/15 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                               >
-                                <ExternalLink className="w-3 h-3" /> ลิงก์
+                                <ExternalLink className="w-3 h-3 shrink-0" /> ลิงก์
                               </a>
                             )}
                             <button
@@ -6593,7 +6792,7 @@ export default function App() {
                                   onConfirm: () => deleteItemFromBoard(selectedBoard.id, item.id),
                                 })
                               }
-                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -7233,6 +7432,31 @@ export default function App() {
                                   แยกเก็บเป็น {linkPreview.mediaItems.length} รายการ
                                 </button>
                               </div>
+                            </div>
+                          )}
+
+                          {linkPreview.mediaItems && linkPreview.mediaItems.length > 0 && (
+                            <div className="pt-1.5 border-t border-white/10">
+                              {driveConnected ? (
+                                <label className="flex items-start gap-2.5 cursor-pointer select-none py-0.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={saveArchiveLinkToDrive}
+                                    onChange={(e) => setSaveArchiveLinkToDrive(e.target.checked)}
+                                    className="mt-0.5 w-4 h-4 rounded border-white/25 bg-zinc-900 accent-sky-400 cursor-pointer shrink-0"
+                                  />
+                                  <span className="text-[11.5px] leading-snug text-zinc-200">
+                                    เก็บสำเนาสื่อจริงลง Google Drive ({linkPreview.mediaItems.length} ไฟล์)
+                                    <span className="block text-[10.5px] text-zinc-400">
+                                      กันลิงก์หมดอายุหรือโพสต์ถูกลบ เปิดดูและโหลดได้ถาวร
+                                    </span>
+                                  </span>
+                                </label>
+                              ) : (
+                                <p className="text-[11px] text-zinc-400">
+                                  บันทึกเป็นลิงก์ (เชื่อมต่อ Google Drive ในหน้าตั้งค่าหากต้องการเก็บสำเนาไฟล์จริงถาวร)
+                                </p>
+                              )}
                             </div>
                           )}
 
@@ -7970,7 +8194,7 @@ export default function App() {
                         >
                           <p className="text-[12.5px] font-medium text-zinc-100 truncate">{item.title}</p>
                           <p className="text-[11px] text-zinc-500 truncate">
-                            {board.title} • {item.driveFileId ? 'Google Drive' : item.storagePath ? 'คลาวด์' : 'ในเครื่อง'}
+                            {board.title} • {getAllItemDriveFileIds(item).length > 0 ? 'Google Drive' : item.storagePath ? 'คลาวด์' : 'ในเครื่อง'}
                           </p>
                         </button>
                         <span className="text-[12px] font-semibold text-zinc-200 tabular-nums shrink-0">
@@ -8015,6 +8239,9 @@ export default function App() {
             item={viewerItem}
             userId={authUser?.id}
             previewFile={viewerPreviewFile}
+            driveConnected={driveConnected}
+            archivingProgress={archivingItemProgress}
+            onArchiveToDrive={handleArchiveItemToDrive}
             onClose={closeItemViewer}
             onCopy={handleCopyText}
             onEdit={(it) => {
