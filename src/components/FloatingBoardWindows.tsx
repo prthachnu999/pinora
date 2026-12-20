@@ -3,6 +3,7 @@ import {
   FileText,
   Film,
   FolderOpen,
+  GripHorizontal,
   Home,
   Image as ImageIcon,
   Layers,
@@ -20,17 +21,38 @@ import {
 import { SmartThumb } from './SmartThumb';
 import type { Board, SavedItem } from '../types/pinora';
 
+export type FloatingSlotIndex = 0 | 1 | 2;
+
 export interface FloatingWindowState {
   boardId: string;
-  x: number;
-  y: number;
+  slotCol: FloatingSlotIndex;
+  slotRow: FloatingSlotIndex;
   width: number;
   height: number;
   zOrder: number;
   viewMode: 'grid' | 'list';
 }
 
+export interface ZoneRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 type ResizeDir = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+const SLOT_LABELS: Record<string, string> = {
+  '0:0': 'มุมซ้ายบน',
+  '1:0': 'กลางบน',
+  '2:0': 'มุมขวาบน',
+  '0:1': 'ซ้ายกลาง',
+  '1:1': 'ตรงกลาง',
+  '2:1': 'ขวากลาง',
+  '0:2': 'มุมซ้ายล่าง',
+  '1:2': 'กลางล่าง',
+  '2:2': 'มุมขวาล่าง',
+};
 
 export interface FloatingBoardWindowsProps {
   windows: FloatingWindowState[];
@@ -40,12 +62,17 @@ export interface FloatingBoardWindowsProps {
   looseItems: SavedItem[];
   privateLooseItems: SavedItem[];
   privateUnlocked: boolean;
-  /** True when user drags a board card to the screen edge to reveal floating "+" drop anchors */
+  /** Bounds of the "บอร์ดทั้งหมด" zone (the red box area) */
+  zoneRect: ZoneRect | null;
+  /** True when user drags a board card to the edge to reveal "+" slots */
   showPlusOverlay: boolean;
   draggingBoardId: string | null;
-  /** External item being dragged from Home loose items */
   externalDraggingItem: { itemId: string; sourceBoardId: string } | null;
-  onDropBoardOnPlusSlot: (boardId: string, colIdx: number, rowIdx: number) => void;
+  onDropBoardOnPlusSlot: (
+    boardId: string,
+    slotCol: FloatingSlotIndex,
+    slotRow: FloatingSlotIndex
+  ) => void;
   onUpdateWindow: (boardId: string, patch: Partial<FloatingWindowState>) => void;
   onFocusWindow: (boardId: string) => void;
   onCloseWindow: (boardId: string) => void;
@@ -56,8 +83,9 @@ export interface FloatingBoardWindowsProps {
   onAddItem: (boardId: string) => void;
 }
 
-const MIN_W = 290;
-const MIN_H = 230;
+const MIN_W = 280;
+const MIN_H = 220;
+const PAD = 10;
 
 export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   windows,
@@ -67,6 +95,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   looseItems,
   privateLooseItems,
   privateUnlocked,
+  zoneRect,
   showPlusOverlay,
   draggingBoardId,
   externalDraggingItem,
@@ -87,84 +116,152 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   } | null>(null);
   const [dropHoverBoardId, setDropHoverBoardId] = useState<string | null>(null);
 
-  const [interaction, setInteraction] = useState<
-    | {
-        mode: 'move';
-        boardId: string;
-        startX: number;
-        startY: number;
-        origX: number;
-        origY: number;
-        origW: number;
-        origH: number;
-      }
-    | {
-        mode: 'resize';
-        boardId: string;
-        dir: ResizeDir;
-        startX: number;
-        startY: number;
-        origX: number;
-        origY: number;
-        origW: number;
-        origH: number;
-      }
-    | null
-  >(null);
+  // Repositioning an already-open floating window between the 9 locked "+" slots
+  const [repositioning, setRepositioning] = useState<{
+    boardId: string;
+    startX: number;
+    startY: number;
+    active: boolean;
+    pointerX: number;
+    pointerY: number;
+    targetCol: FloatingSlotIndex | null;
+    targetRow: FloatingSlotIndex | null;
+  } | null>(null);
+
+  // 8-direction resizing while staying anchored to the locked slot
+  const [resizing, setResizing] = useState<{
+    boardId: string;
+    dir: ResizeDir;
+    slotCol: FloatingSlotIndex;
+    slotRow: FloatingSlotIndex;
+    startX: number;
+    startY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
+
+  // Compute clamped zone bounds inside viewport (strictly inside the "บอร์ดทั้งหมด" red box)
+  const effectiveZone: ZoneRect = (() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    if (!zoneRect || zoneRect.width < 200) {
+      return { left: 16, top: 84, width: Math.max(300, vw - 32), height: Math.max(300, vh - 100) };
+    }
+    const clampedTop = Math.max(68, Math.min(zoneRect.top, vh - 260));
+    const clampedBottom = Math.min(vh - 12, Math.max(clampedTop + 260, zoneRect.top + zoneRect.height));
+    const clampedLeft = Math.max(8, zoneRect.left);
+    const clampedRight = Math.min(vw - 8, zoneRect.left + zoneRect.width);
+    return {
+      left: clampedLeft,
+      top: clampedTop,
+      width: Math.max(300, clampedRight - clampedLeft),
+      height: Math.max(260, clampedBottom - clampedTop),
+    };
+  })();
 
   useEffect(() => {
     if (!showPlusOverlay) setHoverPlusKey(null);
   }, [showPlusOverlay]);
 
+  // Handle pointer dragging of a floating window title bar -> snap ONLY to the 9 predefined "+" slots
   useEffect(() => {
-    if (!interaction) return;
+    if (!repositioning) return;
     const onPointerMove = (e: PointerEvent) => {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const dx = e.clientX - interaction.startX;
-      const dy = e.clientY - interaction.startY;
+      const dist = Math.hypot(e.clientX - repositioning.startX, e.clientY - repositioning.startY);
+      const active = repositioning.active || dist > 6;
+      if (!active) return;
 
-      if (interaction.mode === 'move') {
-        const nextX = Math.min(Math.max(-interaction.origW + 100, interaction.origX + dx), vw - 100);
-        const nextY = Math.min(Math.max(8, interaction.origY + dy), vh - 56);
-        onUpdateWindow(interaction.boardId, { x: nextX, y: nextY });
-        return;
-      }
-
-      // 8-direction resize
-      let { origX: x, origY: y, origW: w, origH: h } = interaction;
-      const dir = interaction.dir;
-
-      if (dir.includes('e')) {
-        w = Math.min(vw - x - 8, Math.max(MIN_W, interaction.origW + dx));
-      }
-      if (dir.includes('s')) {
-        h = Math.min(vh - y - 8, Math.max(MIN_H, interaction.origH + dy));
-      }
-      if (dir.includes('w')) {
-        const maxLeftShift = interaction.origW - MIN_W;
-        const clampedDx = Math.min(maxLeftShift, Math.max(-interaction.origX + 8, dx));
-        x = interaction.origX + clampedDx;
-        w = interaction.origW - clampedDx;
-      }
-      if (dir.includes('n')) {
-        const maxTopShift = interaction.origH - MIN_H;
-        const clampedDy = Math.min(maxTopShift, Math.max(-interaction.origY + 8, dy));
-        y = interaction.origY + clampedDy;
-        h = interaction.origH - clampedDy;
+      // Determine which of the 3x3 slots inside effectiveZone the pointer is over
+      let targetCol: FloatingSlotIndex | null = null;
+      let targetRow: FloatingSlotIndex | null = null;
+      if (
+        e.clientX >= effectiveZone.left &&
+        e.clientX <= effectiveZone.left + effectiveZone.width &&
+        e.clientY >= effectiveZone.top &&
+        e.clientY <= effectiveZone.top + effectiveZone.height
+      ) {
+        const relX = (e.clientX - effectiveZone.left) / effectiveZone.width;
+        const relY = (e.clientY - effectiveZone.top) / effectiveZone.height;
+        targetCol = (relX < 1 / 3 ? 0 : relX < 2 / 3 ? 1 : 2) as FloatingSlotIndex;
+        targetRow = (relY < 1 / 3 ? 0 : relY < 2 / 3 ? 1 : 2) as FloatingSlotIndex;
       }
 
-      onUpdateWindow(interaction.boardId, { x, y, width: w, height: h });
+      setRepositioning((prev) =>
+        prev
+          ? {
+              ...prev,
+              active: true,
+              pointerX: e.clientX,
+              pointerY: e.clientY,
+              targetCol,
+              targetRow,
+            }
+          : null
+      );
     };
 
-    const onPointerUp = () => setInteraction(null);
+    const onPointerUp = () => {
+      if (
+        repositioning.active &&
+        repositioning.targetCol !== null &&
+        repositioning.targetRow !== null
+      ) {
+        onUpdateWindow(repositioning.boardId, {
+          slotCol: repositioning.targetCol,
+          slotRow: repositioning.targetRow,
+        });
+      }
+      setRepositioning(null);
+    };
+
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [interaction, onUpdateWindow]);
+  }, [repositioning, effectiveZone, onUpdateWindow]);
+
+  // Handle 8-direction resizing while staying anchored to the locked slot
+  useEffect(() => {
+    if (!resizing) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const dx = e.clientX - resizing.startX;
+      const dy = e.clientY - resizing.startY;
+      const maxW = Math.max(MIN_W, effectiveZone.width - PAD * 2);
+      const maxH = Math.max(MIN_H, effectiveZone.height - PAD * 2);
+
+      let nextW = resizing.origW;
+      let nextH = resizing.origH;
+      const colFactor = resizing.slotCol === 1 ? 2 : 1;
+      const rowFactor = resizing.slotRow === 1 ? 2 : 1;
+
+      if (resizing.dir.includes('e')) {
+        nextW = Math.min(maxW, Math.max(MIN_W, resizing.origW + dx * colFactor));
+      } else if (resizing.dir.includes('w')) {
+        nextW = Math.min(maxW, Math.max(MIN_W, resizing.origW - dx * colFactor));
+      }
+
+      if (resizing.dir.includes('s')) {
+        nextH = Math.min(maxH, Math.max(MIN_H, resizing.origH + dy * rowFactor));
+      } else if (resizing.dir.includes('n')) {
+        nextH = Math.min(maxH, Math.max(MIN_H, resizing.origH - dy * rowFactor));
+      }
+
+      onUpdateWindow(resizing.boardId, {
+        width: Math.round(nextW),
+        height: Math.round(nextH),
+      });
+    };
+
+    const onPointerUp = () => setResizing(null);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+    };
+  }, [resizing, effectiveZone, onUpdateWindow]);
 
   const getBoardMeta = (boardId: string) => {
     if (boardId === looseBoardId) {
@@ -197,38 +294,27 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     };
   };
 
-  const activeItemDrag = internalDrag || externalDraggingItem;
+  const getAnchoredPosition = (win: FloatingWindowState) => {
+    const maxW = Math.max(MIN_W, effectiveZone.width - PAD * 2);
+    const maxH = Math.max(MIN_H, effectiveZone.height - PAD * 2);
+    const w = Math.min(maxW, Math.max(MIN_W, win.width));
+    const h = Math.min(maxH, Math.max(MIN_H, win.height));
 
-  const snapWindow = (win: FloatingWindowState, preset: 'left' | 'right' | 'full') => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const pad = 16;
-    const topPad = 68;
-    const availW = vw - pad * 2;
-    const availH = vh - topPad - pad;
-    if (preset === 'left') {
-      onUpdateWindow(win.boardId, {
-        x: pad,
-        y: topPad,
-        width: Math.max(MIN_W, Math.floor(availW / 2) - 6),
-        height: Math.max(MIN_H, availH),
-      });
-    } else if (preset === 'right') {
-      const w = Math.max(MIN_W, Math.floor(availW / 2) - 6);
-      onUpdateWindow(win.boardId, {
-        x: vw - pad - w,
-        y: topPad,
-        width: w,
-        height: Math.max(MIN_H, availH),
-      });
-    } else {
-      onUpdateWindow(win.boardId, {
-        x: pad,
-        y: topPad,
-        width: Math.max(MIN_W, availW),
-        height: Math.max(MIN_H, availH),
-      });
-    }
+    const x =
+      win.slotCol === 0
+        ? effectiveZone.left + PAD
+        : win.slotCol === 2
+        ? effectiveZone.left + effectiveZone.width - w - PAD
+        : effectiveZone.left + Math.round((effectiveZone.width - w) / 2);
+
+    const y =
+      win.slotRow === 0
+        ? effectiveZone.top + PAD
+        : win.slotRow === 2
+        ? effectiveZone.top + effectiveZone.height - h - PAD
+        : effectiveZone.top + Math.round((effectiveZone.height - h) / 2);
+
+    return { x, y, w, h };
   };
 
   const startResize = (
@@ -239,37 +325,53 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     e.stopPropagation();
     e.preventDefault();
     onFocusWindow(win.boardId);
-    setInteraction({
-      mode: 'resize',
+    const { w, h } = getAnchoredPosition(win);
+    setResizing({
       boardId: win.boardId,
       dir,
+      slotCol: win.slotCol,
+      slotRow: win.slotRow,
       startX: e.clientX,
       startY: e.clientY,
-      origX: win.x,
-      origY: win.y,
-      origW: win.width,
-      origH: win.height,
+      origW: w,
+      origH: h,
     });
   };
 
-  if (windows.length === 0 && !showPlusOverlay) return null;
+  const activeItemDrag = internalDrag || externalDraggingItem;
+  const showingSlots =
+    (showPlusOverlay && Boolean(draggingBoardId)) || Boolean(repositioning?.active);
+
+  if (windows.length === 0 && !showingSlots) return null;
 
   return (
     <>
-      {/* Floating "+" Snap Overlay (appears ONLY when dragging a board to the edge — never shifts page behind!) */}
-      {showPlusOverlay && draggingBoardId && (
+      {/* Locked 3×3 "+" Snap Overlay — STRICTLY inside the "บอร์ดทั้งหมด" zone! */}
+      {showingSlots && (
         <div
-          className="fixed inset-x-4 sm:inset-x-10 top-[max(4.5rem,env(safe-area-inset-top))] bottom-6 z-[45] pointer-events-none grid grid-cols-3 grid-rows-3 gap-4 place-items-center"
+          style={{
+            left: `${effectiveZone.left}px`,
+            top: `${effectiveZone.top}px`,
+            width: `${effectiveZone.width}px`,
+            height: `${effectiveZone.height}px`,
+          }}
+          className="fixed z-[46] pointer-events-none grid grid-cols-3 grid-rows-3 gap-3 p-3 place-items-center rounded-2xl border border-white/15 bg-black/25 backdrop-blur-[2px]"
           aria-label="ตำแหน่งวางกล่องลอย"
         >
-          {[0, 1, 2].map((rowIdx) =>
-            [0, 1, 2].map((colIdx) => {
+          {([0, 1, 2] as FloatingSlotIndex[]).map((rowIdx) =>
+            ([0, 1, 2] as FloatingSlotIndex[]).map((colIdx) => {
               const key = `${colIdx}:${rowIdx}`;
-              const isHover = hoverPlusKey === key;
+              const isHover =
+                hoverPlusKey === key ||
+                (repositioning?.active &&
+                  repositioning.targetCol === colIdx &&
+                  repositioning.targetRow === rowIdx);
+              const label = SLOT_LABELS[key] || 'วางที่นี่';
               return (
                 <div
                   key={key}
                   onDragOver={(e) => {
+                    if (!draggingBoardId) return;
                     e.preventDefault();
                     e.stopPropagation();
                     e.dataTransfer.dropEffect = 'move';
@@ -279,29 +381,32 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                     if (hoverPlusKey === key) setHoverPlusKey(null);
                   }}
                   onDrop={(e) => {
+                    if (!draggingBoardId) return;
                     e.preventDefault();
                     e.stopPropagation();
                     setHoverPlusKey(null);
                     onDropBoardOnPlusSlot(draggingBoardId, colIdx, rowIdx);
                   }}
-                  className={`pointer-events-auto flex flex-col items-center justify-center rounded-3xl transition-all duration-150 ${
+                  className={`pointer-events-auto flex flex-col items-center justify-center rounded-2xl transition-all duration-150 ${
                     isHover
-                      ? 'w-44 h-36 bg-emerald-500/20 border-2 border-emerald-400 shadow-[0_0_36px_rgba(16,185,129,0.35)] scale-105 backdrop-blur-md'
-                      : 'w-20 h-20 bg-[#121318]/80 border-2 border-dashed border-white/30 hover:border-white/60 shadow-2xl backdrop-blur-md'
+                      ? 'w-36 h-28 bg-emerald-500/25 border-2 border-emerald-400 shadow-[0_0_32px_rgba(16,185,129,0.35)] scale-105 backdrop-blur-md'
+                      : 'w-20 h-20 bg-[#121318]/85 border-2 border-dashed border-white/35 hover:border-white/65 shadow-xl backdrop-blur-md'
                   }`}
                 >
                   <Plus
                     className={`transition-transform ${
                       isHover
-                        ? 'w-10 h-10 text-emerald-300 stroke-[2.5]'
-                        : 'w-9 h-9 text-zinc-200 stroke-[2.5]'
+                        ? 'w-9 h-9 text-emerald-300 stroke-[2.5]'
+                        : 'w-8 h-8 text-zinc-200 stroke-[2.5]'
                     }`}
                   />
-                  {isHover && (
-                    <span className="mt-1.5 text-[11.5px] font-bold text-emerald-200">
-                      ปล่อยเพื่อเปิดกล่องลอย
-                    </span>
-                  )}
+                  <span
+                    className={`mt-1 text-[10.5px] font-semibold ${
+                      isHover ? 'text-emerald-200' : 'text-zinc-400'
+                    }`}
+                  >
+                    {label}
+                  </span>
                 </div>
               );
             })
@@ -309,25 +414,29 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
         </div>
       )}
 
-      {/* Floating Windows Layer (pointer-events-none so the page behind scrolls freely!) */}
+      {/* Slot-Locked Floating Windows Layer (pointer-events-none so the page behind scrolls freely!) */}
       <div className="fixed inset-0 z-40 pointer-events-none overflow-hidden">
         {windows.map((win) => {
           const meta = getBoardMeta(win.boardId);
           if (!meta) return null;
+          const { x, y, w, h } = getAnchoredPosition(win);
           const isDropHover =
             Boolean(activeItemDrag) &&
             activeItemDrag!.sourceBoardId !== win.boardId &&
             dropHoverBoardId === win.boardId;
-          const isInteracting = interaction?.boardId === win.boardId;
+          const isResizingThis = resizing?.boardId === win.boardId;
+          const isRepositioningThis =
+            repositioning?.active && repositioning.boardId === win.boardId;
+          const slotLabel = SLOT_LABELS[`${win.slotCol}:${win.slotRow}`] || '';
 
           return (
             <div
               key={win.boardId}
               style={{
-                left: `${win.x}px`,
-                top: `${win.y}px`,
-                width: `${win.width}px`,
-                height: `${win.height}px`,
+                left: `${x}px`,
+                top: `${y}px`,
+                width: `${w}px`,
+                height: `${h}px`,
                 zIndex: 40 + win.zOrder,
                 borderColor:
                   meta.color && !isDropHover ? `${meta.color}66` : undefined,
@@ -356,51 +465,45 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                   onMoveItem(sourceBoardId, itemId, win.boardId);
                 }
               }}
-              className={`pointer-events-auto fixed rounded-2xl bg-[#121318]/95 backdrop-blur-xl border shadow-[0_24px_60px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden ${
-                isDropHover
+              className={`pointer-events-auto fixed rounded-2xl bg-[#121318]/95 backdrop-blur-xl border shadow-[0_24px_60px_rgba(0,0,0,0.65)] flex flex-col overflow-hidden transition-opacity ${
+                isRepositioningThis
+                  ? 'opacity-40 border-emerald-400/60 select-none'
+                  : isDropHover
                   ? 'border-emerald-400 ring-2 ring-emerald-400/50'
-                  : isInteracting
-                  ? 'border-white/35 select-none'
+                  : isResizingThis
+                  ? 'border-white/40 select-none'
                   : 'border-white/15'
               }`}
             >
-              {/* 8-Direction Resize Handles (All 4 Edges + All 4 Corners) */}
-              {/* Top Edge */}
+              {/* 8-Direction Resize Handles (All 4 Edges + All 4 Corners — free size, locked slot!) */}
               <div
                 onPointerDown={(e) => startResize(e, win, 'n')}
                 className="absolute top-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 touch-none"
               />
-              {/* Bottom Edge */}
               <div
                 onPointerDown={(e) => startResize(e, win, 's')}
                 className="absolute bottom-0 left-3 right-3 h-2 cursor-ns-resize z-30 touch-none"
               />
-              {/* Left Edge */}
               <div
                 onPointerDown={(e) => startResize(e, win, 'w')}
                 className="absolute top-3 bottom-3 left-0 w-2 cursor-ew-resize z-30 touch-none"
               />
-              {/* Right Edge */}
               <div
                 onPointerDown={(e) => startResize(e, win, 'e')}
                 className="absolute top-3 bottom-3 right-0 w-2 cursor-ew-resize z-30 touch-none"
               />
-              {/* Top-Left Corner */}
               <div
                 onPointerDown={(e) => startResize(e, win, 'nw')}
                 className="absolute top-0 left-0 w-3.5 h-3.5 cursor-nwse-resize z-30 touch-none"
               />
-              {/* Top-Right Corner */}
               <div
                 onPointerDown={(e) => startResize(e, win, 'ne')}
                 className="absolute top-0 right-0 w-3.5 h-3.5 cursor-nesw-resize z-30 touch-none"
               />
-              {/* Bottom-Left Corner */}
               <div
                 onPointerDown={(e) => startResize(e, win, 'sw')}
                 className="absolute bottom-0 left-0 w-3.5 h-3.5 cursor-nesw-resize z-30 touch-none"
               />
-              {/* Bottom-Right Corner (with subtle visual grip) */}
               <div
                 onPointerDown={(e) => startResize(e, win, 'se')}
                 title="ลากขอบหรือมุมใดก็ได้เพื่อปรับขนาด"
@@ -428,28 +531,29 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                 </div>
               )}
 
-              {/* Draggable Window Title Bar */}
+              {/* Title Bar — Drag to move to another locked "+" slot! */}
               <div
                 onPointerDown={(e) => {
                   const target = e.target as HTMLElement | null;
                   if (target?.closest('button')) return;
                   e.preventDefault();
                   onFocusWindow(win.boardId);
-                  setInteraction({
-                    mode: 'move',
+                  setRepositioning({
                     boardId: win.boardId,
                     startX: e.clientX,
                     startY: e.clientY,
-                    origX: win.x,
-                    origY: win.y,
-                    origW: win.width,
-                    origH: win.height,
+                    active: false,
+                    pointerX: e.clientX,
+                    pointerY: e.clientY,
+                    targetCol: win.slotCol,
+                    targetRow: win.slotRow,
                   });
                 }}
-                onDoubleClick={() => snapWindow(win, 'full')}
-                className="px-3 py-2 border-b border-white/10 bg-[#16181F] flex items-center justify-between gap-2 cursor-move select-none shrink-0 touch-none"
+                title="ลากแถบหัวเพื่อย้ายไปยังจุด + ตำแหน่งอื่น"
+                className="px-3 py-2 border-b border-white/10 bg-[#16181F] flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none shrink-0 touch-none"
               >
                 <div className="flex items-center gap-2 min-w-0">
+                  <GripHorizontal className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                   {meta.isPrivate ? (
                     <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                   ) : meta.isLoose ? (
@@ -468,6 +572,11 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                   <span className="text-[11px] text-zinc-400 tabular-nums shrink-0">
                     ({meta.items.length})
                   </span>
+                  {slotLabel && (
+                    <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded-md bg-white/[0.06] text-[10px] text-zinc-400 shrink-0">
+                      {slotLabel}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
@@ -489,26 +598,6 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => snapWindow(win, 'left')}
-                    title="ชิดซ้ายครึ่งจอ"
-                    className="hidden sm:inline-flex p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
-                  >
-                    <span className="w-3.5 h-3 rounded-[2px] border border-current flex p-[1px]">
-                      <span className="w-1/2 bg-current rounded-[1px]" />
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => snapWindow(win, 'right')}
-                    title="ชิดขวาครึ่งจอ"
-                    className="hidden sm:inline-flex p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
-                  >
-                    <span className="w-3.5 h-3 rounded-[2px] border border-current flex justify-end p-[1px]">
-                      <span className="w-1/2 bg-current rounded-[1px]" />
-                    </span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => onAddItem(win.boardId)}
                     title={`เพิ่มรายการลงใน "${meta.title}"`}
                     className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 transition-colors"
@@ -527,7 +616,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                 </div>
               </div>
 
-              {/* Window Body (Scrollable Items) */}
+              {/* Window Body */}
               <div className="flex-1 min-h-0 overflow-y-auto p-2.5">
                 {meta.items.length === 0 ? (
                   <div className="h-full min-h-[120px] rounded-xl border border-dashed border-white/10 flex flex-col items-center justify-center text-center p-4 text-zinc-500 gap-1">
@@ -539,7 +628,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                     className="grid gap-2"
                     style={{
                       gridTemplateColumns: `repeat(${
-                        win.width >= 680 ? 3 : win.width >= 380 ? 2 : 1
+                        w >= 680 ? 3 : w >= 380 ? 2 : 1
                       }, minmax(0, 1fr))`,
                     }}
                   >

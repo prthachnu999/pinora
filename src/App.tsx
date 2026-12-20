@@ -110,7 +110,12 @@ import {
 import { downloadItemsBundle } from './services/zipService';
 import { MediaViewerModal } from './components/MediaViewerModal';
 import { BoardWorkspaceModal, type WorkspaceLayoutMode } from './components/BoardWorkspaceModal';
-import { FloatingBoardWindows, type FloatingWindowState } from './components/FloatingBoardWindows';
+import {
+  FloatingBoardWindows,
+  type FloatingSlotIndex,
+  type FloatingWindowState,
+  type ZoneRect,
+} from './components/FloatingBoardWindows';
 import { CustomSelect, type CustomSelectOption } from './components/CustomSelect';
 import { SmartThumb } from './components/SmartThumb';
 import type {
@@ -532,11 +537,22 @@ export default function App() {
   const [draggingItemId, setDraggingItemId] = useState<string | null>(null);
   const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
   const boardGridRef = useRef<HTMLElement | null>(null);
+  const boardZoneRef = useRef<HTMLDivElement | null>(null);
+  const [boardZoneRect, setBoardZoneRect] = useState<ZoneRect | null>(null);
   const [showFloatingPlusOverlay, setShowFloatingPlusOverlay] = useState(false);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
   const floatingSavedBoundsRef = useRef<
-    Record<string, { x: number; y: number; width: number; height: number; viewMode: 'grid' | 'list' }>
+    Record<
+      string,
+      {
+        slotCol: FloatingSlotIndex;
+        slotRow: FloatingSlotIndex;
+        width: number;
+        height: number;
+        viewMode: 'grid' | 'list';
+      }
+    >
   >({});
   const floatingHydratedKeyRef = useRef<string>('');
   const [authLoading, setAuthLoading] = useState(false);
@@ -2625,7 +2641,53 @@ export default function App() {
 
   const floatingStorageKey = `pinora_floating_windows_${authUser?.id || 'guest'}`;
 
-  // Restore locked floating window positions & sizes per account
+  const clampFloatingSlot = (val: unknown, fallback: FloatingSlotIndex): FloatingSlotIndex => {
+    const n = Number(val);
+    if (n === 0 || n === 1 || n === 2) return n;
+    return fallback;
+  };
+
+  // Measure the "บอร์ดทั้งหมด" zone bounds so '+' slots & locked floating windows stay strictly inside it
+  useEffect(() => {
+    const measureZone = () => {
+      const el = boardZoneRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 160) return;
+      const vh = window.innerHeight;
+      const height = Math.max(rect.height, vh - rect.top - 12);
+      setBoardZoneRect((prev) => {
+        const next: ZoneRect = {
+          left: Math.round(rect.left),
+          top: Math.round(rect.top),
+          width: Math.round(rect.width),
+          height: Math.round(height),
+        };
+        if (
+          prev &&
+          Math.abs(prev.left - next.left) < 2 &&
+          Math.abs(prev.top - next.top) < 2 &&
+          Math.abs(prev.width - next.width) < 2 &&
+          Math.abs(prev.height - next.height) < 2
+        ) {
+          return prev;
+        }
+        return next;
+      });
+    };
+
+    measureZone();
+    const raf = window.requestAnimationFrame(measureZone);
+    window.addEventListener('resize', measureZone);
+    window.addEventListener('scroll', measureZone, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', measureZone);
+      window.removeEventListener('scroll', measureZone, true);
+    };
+  }, [nav, selectedBoardId, showFloatingPlusOverlay, draggingBoardId, floatingWindows.length]);
+
+  // Restore locked floating window slots & sizes per account
   useEffect(() => {
     floatingHydratedKeyRef.current = '';
     try {
@@ -2637,24 +2699,55 @@ export default function App() {
         return;
       }
       const parsed = JSON.parse(raw) as {
-        openWindows?: FloatingWindowState[];
+        openWindows?: Array<
+          Partial<FloatingWindowState> & { boardId: string; x?: number; y?: number }
+        >;
         savedBounds?: Record<
           string,
-          { x: number; y: number; width: number; height: number; viewMode: 'grid' | 'list' }
+          {
+            slotCol?: FloatingSlotIndex;
+            slotRow?: FloatingSlotIndex;
+            x?: number;
+            y?: number;
+            width?: number;
+            height?: number;
+            viewMode?: 'grid' | 'list';
+          }
         >;
       };
-      floatingSavedBoundsRef.current = parsed.savedBounds || {};
       const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
       const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-      const restored = (parsed.openWindows || []).map((w, idx) => {
-        const width = Math.min(vw - 16, Math.max(290, Number(w.width) || 440));
-        const height = Math.min(vh - 24, Math.max(230, Number(w.height) || 400));
-        const x = Math.min(Math.max(8, Number(w.x) || 40), Math.max(8, vw - width - 8));
-        const y = Math.min(Math.max(8, Number(w.y) || 72), Math.max(8, vh - 56));
+      const migratedBounds: Record<
+        string,
+        {
+          slotCol: FloatingSlotIndex;
+          slotRow: FloatingSlotIndex;
+          width: number;
+          height: number;
+          viewMode: 'grid' | 'list';
+        }
+      > = {};
+      for (const [bId, b] of Object.entries(parsed.savedBounds || {})) {
+        const fallbackCol = (b.x !== undefined ? (b.x < vw / 3 ? 0 : b.x < (vw * 2) / 3 ? 1 : 2) : 0) as FloatingSlotIndex;
+        const fallbackRow = (b.y !== undefined ? (b.y < vh / 3 ? 0 : b.y < (vh * 2) / 3 ? 1 : 2) : 0) as FloatingSlotIndex;
+        migratedBounds[bId] = {
+          slotCol: clampFloatingSlot(b.slotCol, fallbackCol),
+          slotRow: clampFloatingSlot(b.slotRow, fallbackRow),
+          width: Math.min(vw - 16, Math.max(280, Number(b.width) || 400)),
+          height: Math.min(vh - 24, Math.max(220, Number(b.height) || 340)),
+          viewMode: b.viewMode === 'list' ? 'list' : 'grid',
+        };
+      }
+      floatingSavedBoundsRef.current = migratedBounds;
+      const restored: FloatingWindowState[] = (parsed.openWindows || []).map((w, idx) => {
+        const width = Math.min(vw - 16, Math.max(280, Number(w.width) || 400));
+        const height = Math.min(vh - 24, Math.max(220, Number(w.height) || 340));
+        const legacyCol = (w.x !== undefined ? (w.x < vw / 3 ? 0 : w.x < (vw * 2) / 3 ? 1 : 2) : (idx % 3)) as FloatingSlotIndex;
+        const legacyRow = (w.y !== undefined ? (w.y < vh / 3 ? 0 : w.y < (vh * 2) / 3 ? 1 : 2) : (Math.floor(idx / 3) % 3)) as FloatingSlotIndex;
         return {
           boardId: w.boardId,
-          x,
-          y,
+          slotCol: clampFloatingSlot(w.slotCol, legacyCol),
+          slotRow: clampFloatingSlot(w.slotRow, legacyRow),
           width,
           height,
           zOrder: Number(w.zOrder) || idx + 1,
@@ -2671,14 +2764,14 @@ export default function App() {
     floatingHydratedKeyRef.current = floatingStorageKey;
   }, [floatingStorageKey]);
 
-  // Auto-save & lock floating window positions & sizes whenever moved, resized, opened, or closed
+  // Auto-save locked floating window slots & custom sizes whenever moved between slots, resized, opened, or closed
   useEffect(() => {
     if (floatingHydratedKeyRef.current !== floatingStorageKey) return;
     const nextSaved = { ...floatingSavedBoundsRef.current };
     for (const w of floatingWindows) {
       nextSaved[w.boardId] = {
-        x: Math.round(w.x),
-        y: Math.round(w.y),
+        slotCol: w.slotCol,
+        slotRow: w.slotRow,
         width: Math.round(w.width),
         height: Math.round(w.height),
         viewMode: w.viewMode,
@@ -2698,49 +2791,65 @@ export default function App() {
     }
   }, [floatingWindows, floatingStorageKey]);
 
-  const openBoardAsFloatingWindow = (boardId: string, colIdx?: number, rowIdx?: number) => {
+  const openBoardAsFloatingWindow = (
+    boardId: string,
+    colIdx?: FloatingSlotIndex,
+    rowIdx?: FloatingSlotIndex
+  ) => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const zoneW = boardZoneRect?.width || vw - 32;
+    const zoneH = boardZoneRect?.height || vh - 120;
     const saved = floatingSavedBoundsRef.current[boardId];
     const defaultW = saved
-      ? Math.min(vw - 16, Math.max(290, saved.width))
-      : Math.min(480, Math.max(300, Math.floor(vw * 0.36)));
+      ? Math.min(Math.max(280, zoneW - 20), Math.max(280, saved.width))
+      : Math.min(440, Math.max(300, Math.floor(zoneW * 0.34)));
     const defaultH = saved
-      ? Math.min(vh - 24, Math.max(230, saved.height))
-      : Math.min(440, Math.max(280, Math.floor(vh * 0.48)));
-    const pad = 20;
-    const topPad = 72;
-    const availW = Math.max(0, vw - pad * 2 - defaultW);
-    const availH = Math.max(0, vh - topPad - pad - defaultH);
+      ? Math.min(Math.max(220, zoneH - 20), Math.max(220, saved.height))
+      : Math.min(380, Math.max(260, Math.floor(zoneH * 0.44)));
 
     const nextZ = ++floatingZCounterRef.current;
     setFloatingWindows((prev) => {
       const existing = prev.find((w) => w.boardId === boardId);
-      const x =
-        colIdx !== undefined
-          ? Math.round(pad + (availW * colIdx) / 2)
-          : saved
-          ? Math.min(Math.max(8, saved.x), Math.max(8, vw - defaultW - 8))
-          : Math.min(vw - defaultW - pad, 80 + (prev.length % 5) * 36);
-      const y =
-        rowIdx !== undefined
-          ? Math.round(topPad + (availH * rowIdx) / 2)
-          : saved
-          ? Math.min(Math.max(8, saved.y), Math.max(8, vh - 56))
-          : Math.min(vh - defaultH - pad, topPad + (prev.length % 5) * 32);
       if (existing) {
         return prev.map((w) =>
           w.boardId === boardId
-            ? { ...w, x: colIdx !== undefined ? x : w.x, y: rowIdx !== undefined ? y : w.y, zOrder: nextZ }
+            ? {
+                ...w,
+                slotCol: colIdx !== undefined ? colIdx : w.slotCol,
+                slotRow: rowIdx !== undefined ? rowIdx : w.slotRow,
+                zOrder: nextZ,
+              }
             : w
         );
+      }
+      let targetCol: FloatingSlotIndex = colIdx ?? saved?.slotCol ?? 0;
+      let targetRow: FloatingSlotIndex = rowIdx ?? saved?.slotRow ?? 0;
+      if (colIdx === undefined && rowIdx === undefined && !saved) {
+        const used = new Set(prev.map((w) => `${w.slotCol}:${w.slotRow}`));
+        const slotOrder: Array<[FloatingSlotIndex, FloatingSlotIndex]> = [
+          [0, 0],
+          [2, 0],
+          [1, 0],
+          [0, 2],
+          [2, 2],
+          [1, 1],
+          [0, 1],
+          [2, 1],
+          [1, 2],
+        ];
+        const free = slotOrder.find(([c, r]) => !used.has(`${c}:${r}`));
+        if (free) {
+          targetCol = free[0];
+          targetRow = free[1];
+        }
       }
       return [
         ...prev,
         {
           boardId,
-          x,
-          y,
+          slotCol: targetCol,
+          slotRow: targetRow,
           width: defaultW,
           height: defaultH,
           zOrder: nextZ,
@@ -6557,7 +6666,7 @@ export default function App() {
               )}
             </section>
           ) : (
-            <div className="space-y-3">
+            <div ref={boardZoneRef} className="space-y-3">
               {nav !== 'trash' && nav !== 'archive' && visibleBoards.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -8151,7 +8260,7 @@ export default function App() {
         onUnlockPrivateInPlace={openPrivateUnlockInPlace}
       />
 
-      {/* FLOATING BOARD WINDOWS + EDGE-SNAP '+' OVERLAY */}
+      {/* FLOATING BOARD WINDOWS + LOCKED 3x3 '+' SLOTS INSIDE BOARDS ZONE */}
       <FloatingBoardWindows
         windows={floatingWindows}
         boards={selectableBoards}
@@ -8160,6 +8269,7 @@ export default function App() {
         looseItems={looseItems}
         privateLooseItems={privateLooseItems}
         privateUnlocked={privateUnlocked}
+        zoneRect={boardZoneRect}
         showPlusOverlay={showFloatingPlusOverlay}
         draggingBoardId={draggingBoardId}
         externalDraggingItem={draggingLooseItem}
