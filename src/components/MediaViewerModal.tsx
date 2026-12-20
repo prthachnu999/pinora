@@ -1057,7 +1057,7 @@ export function MediaViewerModal({
                   autoPlay
                   playsInline
                   preload="auto"
-                  crossOrigin="anonymous"
+                  crossOrigin={slideResolvedUrl ? 'anonymous' : undefined}
                   poster={
                     activeSlide.thumb
                       ? shouldProxyMediaUrl(activeSlide.thumb)
