@@ -4457,7 +4457,22 @@ export default function App() {
       phase: 'downloading',
     });
     try {
-      const result = await archiveItemMediaToDrive(
+      const reportManualProgress = (info: {
+        current: number;
+        total: number;
+        fileName: string;
+        pct: number;
+        phase: 'downloading' | 'uploading';
+      }) => {
+        setArchivingItemProgress({
+          current: info.current,
+          total: info.total,
+          pct: info.pct,
+          phase: info.phase,
+        });
+      };
+
+      let result = await archiveItemMediaToDrive(
         item,
         authUser.id,
         {
@@ -4465,15 +4480,34 @@ export default function App() {
           folderId: ownerBoard?.driveFolderId,
           isPrivate,
         },
-        (info) => {
-          setArchivingItemProgress({
-            current: info.current,
-            total: info.total,
-            pct: info.pct,
-            phase: info.phase,
-          });
-        }
+        reportManualProgress
       );
+
+      // If old social CDN URLs expired, refresh once from original link and retry automatically
+      if (result.uploadedCount === 0 && result.failedCount > 0 && item.url) {
+        try {
+          const freshPreview = await fetchLinkPreview(item.url, { forceRefresh: true });
+          if (freshPreview.mediaItems && freshPreview.mediaItems.length > 0) {
+            const refreshedItem: SavedItem = {
+              ...item,
+              mediaItems: freshPreview.mediaItems,
+              mediaReferer: freshPreview.finalUrl || item.url,
+            };
+            result = await archiveItemMediaToDrive(
+              refreshedItem,
+              authUser.id,
+              {
+                folderName: ownerBoard?.title,
+                folderId: ownerBoard?.driveFolderId,
+                isPrivate,
+              },
+              reportManualProgress
+            );
+          }
+        } catch {
+          // Keep initial result
+        }
+      }
 
       if (result.uploadedCount === 0) {
         showToast('ไม่สามารถดาวน์โหลดไฟล์สื่อจากต้นทางได้ (ลิงก์อาจหมดอายุ ลองกดดึงสื่อใหม่)');
