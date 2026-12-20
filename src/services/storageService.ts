@@ -27,7 +27,9 @@ export function hasPinoraContent(state: PinoraState): boolean {
     state.boards.length > 0 ||
     (state.looseItems?.length ?? 0) > 0 ||
     (state.privateLooseItems?.length ?? 0) > 0 ||
-    (state.trashedItems?.length ?? 0) > 0
+    (state.trashedItems?.length ?? 0) > 0 ||
+    Boolean(state.privatePasscodeHash) ||
+    Boolean(state.privateVaultCrypto)
   );
 }
 
@@ -51,6 +53,14 @@ function normalizePinoraState(raw: Partial<PinoraState>): PinoraState {
     maxStorageMB: raw.maxStorageMB && raw.maxStorageMB >= 1024 ? raw.maxStorageMB : 1024,
     driveCapMB: typeof raw.driveCapMB === 'number' ? raw.driveCapMB : undefined,
     privatePasscodeHash: typeof raw.privatePasscodeHash === 'string' ? raw.privatePasscodeHash : undefined,
+    privateVaultCrypto:
+      raw.privateVaultCrypto &&
+      typeof raw.privateVaultCrypto === 'object' &&
+      raw.privateVaultCrypto.version === 1 &&
+      typeof raw.privateVaultCrypto.wrappedKeyB64 === 'string' &&
+      typeof raw.privateVaultCrypto.recoveryWrappedKeyB64 === 'string'
+        ? raw.privateVaultCrypto
+        : undefined,
     privateAutoLockMinutes:
       typeof raw.privateAutoLockMinutes === 'number' ? raw.privateAutoLockMinutes : 5,
     notifications: Array.isArray(raw.notifications) ? raw.notifications : [],
