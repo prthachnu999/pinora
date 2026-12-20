@@ -544,7 +544,9 @@ export default function App() {
     boardId: string;
     startX: number;
     startY: number;
+    immediate?: boolean;
   } | null>(null);
+  const boardDragJustFinishedRef = useRef<number>(0);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
   const floatingSavedBoundsRef = useRef<
@@ -5175,13 +5177,18 @@ export default function App() {
         key={board.id}
         data-select-zone="boards"
         data-select-id={board.id}
-        draggable={!boardSelectMode && !board.isTrashed && !board.isArchived}
-        onDragStart={(e) => {
-          if (boardSelectMode) return;
-          setDraggingBoardId(board.id);
-          setShowFloatingPlusOverlay(false);
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('text/pinora-board', board.id);
+        onPointerDown={(e) => {
+          if (boardSelectMode || board.isTrashed || board.isArchived) return;
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          if (e.pointerType === 'touch') return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, input, a, [data-board-grip="true"]')) return;
+          setPointerBoardDrag({
+            boardId: board.id,
+            startX: e.clientX,
+            startY: e.clientY,
+            immediate: false,
+          });
         }}
         onDragOver={(e) => {
           if (draggingLooseItem && !board.isTrashed && !board.isArchived) {
@@ -5190,10 +5197,6 @@ export default function App() {
             setDragOverBoardId(board.id);
             return;
           }
-          if (boardSelectMode || !draggingBoardId || draggingBoardId === board.id) return;
-          e.preventDefault();
-          e.dataTransfer.dropEffect = 'move';
-          setDragOverBoardId(board.id);
         }}
         onDragLeave={(e) => {
           if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
@@ -5209,23 +5212,10 @@ export default function App() {
             handleBulkMoveBoardItems(payload.sourceBoardId, [payload.itemId], board.id);
             return;
           }
-          if (boardSelectMode || !draggingBoardId) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (draggingBoardId !== board.id) {
-            reorderBoards(draggingBoardId, board.id);
-          }
-          setDraggingBoardId(null);
-          setDragOverBoardId(null);
-          setShowFloatingPlusOverlay(false);
-        }}
-        onDragEnd={() => {
-          setDraggingBoardId(null);
-          setDragOverBoardId(null);
-          setShowFloatingPlusOverlay(false);
         }}
         onClick={(e) => {
           if (Date.now() - marqueeJustFinishedRef.current < 150) return;
+          if (Date.now() - boardDragJustFinishedRef.current < 250) return;
           if (handleBoardCardMultiSelect(board.id, e)) return;
           setSelectedBoardId(board.id);
           setDetailFilter('all');
@@ -5277,6 +5267,7 @@ export default function App() {
               !board.isTrashed &&
               !board.isArchived && (
                 <span
+                  data-board-grip="true"
                   title="กดค้างลากเพื่อวางบนจุด + (รองรับลูกกลิ้งเมาส์และนิ้ว)"
                   onPointerDown={(e) => {
                     e.stopPropagation();
@@ -5285,6 +5276,7 @@ export default function App() {
                       boardId: board.id,
                       startX: e.clientX,
                       startY: e.clientY,
+                      immediate: true,
                     });
                   }}
                   className="inline-flex text-zinc-500 group-hover:text-zinc-200 cursor-grab active:cursor-grabbing -ml-1 p-0.5 rounded hover:bg-white/10 transition-colors shrink-0 touch-none"
@@ -6955,7 +6947,10 @@ export default function App() {
               showPlusOverlay={showFloatingPlusOverlay}
               draggingBoardId={draggingBoardId}
               pointerBoardDrag={pointerBoardDrag}
-              onEndPointerBoardDrag={() => setPointerBoardDrag(null)}
+              onEndPointerBoardDrag={(didDrag) => {
+                if (didDrag) boardDragJustFinishedRef.current = Date.now();
+                setPointerBoardDrag(null);
+              }}
               externalDraggingItem={draggingLooseItem}
               onDropBoardOnPlusSlot={(boardId, colIdx, rowIdx) => {
                 setDraggingBoardId(null);

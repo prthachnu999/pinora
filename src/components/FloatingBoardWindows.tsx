@@ -58,9 +58,9 @@ export interface FloatingBoardWindowsProps {
   /** True when user drags a board card to the edge to reveal "+" slots */
   showPlusOverlay: boolean;
   draggingBoardId: string | null;
-  /** Pointer/touch drag started from a board card grip handle (allows mouse wheel + touch scroll!) */
-  pointerBoardDrag?: { boardId: string; startX: number; startY: number } | null;
-  onEndPointerBoardDrag?: () => void;
+  /** Pointer/touch drag started from a board card (allows native mouse wheel + touch scroll!) */
+  pointerBoardDrag?: { boardId: string; startX: number; startY: number; immediate?: boolean } | null;
+  onEndPointerBoardDrag?: (didDrag: boolean) => void;
   externalDraggingItem: { itemId: string; sourceBoardId: string } | null;
   onDropBoardOnPlusSlot: (
     boardId: string,
@@ -153,6 +153,8 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     startX: number;
     startY: number;
     active: boolean;
+    pointerX: number;
+    pointerY: number;
     targetCol: FloatingSlotIndex | null;
     targetRow: FloatingSlotIndex | null;
   } | null>(null);
@@ -199,21 +201,23 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     if (!showPlusOverlay) setHoverPlusKey(null);
   }, [showPlusOverlay]);
 
-  // Sync external pointer/touch board-card drag into repositioning so wheel + touch + edge scroll work identically!
+  // Sync external pointer/touch board-card drag into repositioning so native mouse wheel + touch + edge scroll work 100%!
   useEffect(() => {
     if (!pointerBoardDrag) return;
     setRepositioning({
       boardId: pointerBoardDrag.boardId,
       startX: pointerBoardDrag.startX,
       startY: pointerBoardDrag.startY,
-      active: true,
+      active: Boolean(pointerBoardDrag.immediate),
+      pointerX: pointerBoardDrag.startX,
+      pointerY: pointerBoardDrag.startY,
       targetCol: null,
       targetRow: null,
     });
     dragPointerPosRef.current = { x: pointerBoardDrag.startX, y: pointerBoardDrag.startY };
   }, [pointerBoardDrag]);
 
-  // Find the REAL scroll container (App's <div className="flex-1 overflow-y-auto">) instead of window!
+  // Find the scroll container (supports both window and inner overflow-y-auto containers)
   const getScrollContainer = (el: HTMLElement | null): HTMLElement | null => {
     let cur = el?.parentElement || null;
     while (cur) {
@@ -239,37 +243,25 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     onRepositioningChange?.(Boolean(repositioning?.active));
   }, [repositioning?.active, onRepositioningChange]);
 
-  // Auto-scroll + Mouse Wheel + Touch support on the ACTUAL scroll container
+  // Smooth edge auto-scroll (works alongside native mouse wheel & touch scroll!)
   useEffect(() => {
     if (!showingSlots) {
       dragPointerPosRef.current = null;
       return;
     }
-    const onWindowDragOver = (e: DragEvent) => {
-      if (e.clientX > 0 || e.clientY > 0) {
-        dragPointerPosRef.current = { x: e.clientX, y: e.clientY };
-      }
-    };
     const onWindowTouchMove = (e: TouchEvent) => {
       const t = e.touches[0];
       if (t) {
         dragPointerPosRef.current = { x: t.clientX, y: t.clientY };
       }
     };
-    const onWindowWheel = (e: WheelEvent) => {
-      if (Math.abs(e.deltaY) > 0) {
-        scrollPageByY(e.deltaY);
-      }
-    };
-    window.addEventListener('dragover', onWindowDragOver);
     window.addEventListener('touchmove', onWindowTouchMove, { passive: true });
-    window.addEventListener('wheel', onWindowWheel, { passive: true });
     let rafId = 0;
     const step = () => {
       const pos = dragPointerPosRef.current;
       if (pos !== null) {
         const vh = window.innerHeight;
-        const edgeZone = 125;
+        const edgeZone = 115;
         if (pos.y > vh - edgeZone) {
           const ratio = Math.min(1, (pos.y - (vh - edgeZone)) / edgeZone);
           scrollPageByY(Math.round(7 + ratio * 18));
@@ -282,9 +274,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     };
     rafId = window.requestAnimationFrame(step);
     return () => {
-      window.removeEventListener('dragover', onWindowDragOver);
       window.removeEventListener('touchmove', onWindowTouchMove);
-      window.removeEventListener('wheel', onWindowWheel);
       window.cancelAnimationFrame(rafId);
       dragPointerPosRef.current = null;
     };
@@ -334,7 +324,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
 
     const onPointerMove = (e: PointerEvent) => {
       const dist = Math.hypot(e.clientX - repositioning.startX, e.clientY - repositioning.startY);
-      const active = repositioning.active || dist > 6;
+      const active = repositioning.active || dist > 8;
       if (!active) return;
       dragPointerPosRef.current = { x: e.clientX, y: e.clientY };
       const { targetCol, targetRow } = computeSlotAt(e.clientX, e.clientY);
@@ -343,6 +333,8 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
           ? {
               ...prev,
               active: true,
+              pointerX: e.clientX,
+              pointerY: e.clientY,
               targetCol,
               targetRow,
             }
@@ -362,8 +354,9 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     };
 
     const onPointerUp = () => {
+      const wasActive = repositioning.active;
       if (
-        repositioning.active &&
+        wasActive &&
         repositioning.targetCol !== null &&
         repositioning.targetRow !== null
       ) {
@@ -382,7 +375,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
         }
       }
       setRepositioning(null);
-      onEndPointerBoardDrag?.();
+      onEndPointerBoardDrag?.(wasActive);
     };
 
     const scroller = getScrollContainer(layerRef.current);
@@ -847,6 +840,8 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                   startX: e.clientX,
                   startY: e.clientY,
                   active: false,
+                  pointerX: e.clientX,
+                  pointerY: e.clientY,
                   targetCol: win.slotCol,
                   targetRow: win.slotRow,
                 });
