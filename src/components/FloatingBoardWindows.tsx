@@ -70,6 +70,9 @@ export interface FloatingBoardWindowsProps {
   onCloseWindow: (boardId: string) => void;
   onMoveItem: (sourceBoardId: string, itemId: string, targetBoardId: string) => void;
   onClearExternalDrag: () => void;
+  onStartFloatingItemDrag?: (payload: { itemId: string; sourceBoardId: string }) => void;
+  onEndFloatingItemDrag?: () => void;
+  onRepositioningChange?: (active: boolean) => void;
   onOpenViewer: (item: SavedItem, list: SavedItem[]) => void;
   onOpenEdit: (boardId: string, item: SavedItem) => void;
   onAddItem: (boardId: string) => void;
@@ -81,7 +84,7 @@ const MAX_H = 560;
 const PAD = 8;
 const COL_GAP = 12;
 const HEADER_OFFSET = 44;
-const DEFAULT_ROW_H = 320;
+const DEFAULT_ROW_H = 260;
 const ROW_GAP = 16;
 
 export const computeFloatingRowMetrics = (windows: FloatingWindowState[]) => {
@@ -122,11 +125,15 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   onCloseWindow,
   onMoveItem,
   onClearExternalDrag,
+  onStartFloatingItemDrag,
+  onEndFloatingItemDrag,
+  onRepositioningChange,
   onOpenViewer,
   onOpenEdit,
   onAddItem,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
+  const dragPointerYRef = useRef<number | null>(null);
   const [zoneWidth, setZoneWidth] = useState<number>(1100);
   const [hoverPlusKey, setHoverPlusKey] = useState<string | null>(null);
   const [internalDrag, setInternalDrag] = useState<{
@@ -187,6 +194,44 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     if (!showPlusOverlay) setHoverPlusKey(null);
   }, [showPlusOverlay]);
 
+  useEffect(() => {
+    onRepositioningChange?.(Boolean(repositioning?.active));
+  }, [repositioning?.active, onRepositioningChange]);
+
+  // Auto-scroll page smoothly up/down when dragging a board card or floating window near viewport edges
+  useEffect(() => {
+    if (!showingSlots) {
+      dragPointerYRef.current = null;
+      return;
+    }
+    const onWindowDragOver = (e: DragEvent) => {
+      if (e.clientY > 0) dragPointerYRef.current = e.clientY;
+    };
+    window.addEventListener('dragover', onWindowDragOver);
+    let rafId = 0;
+    const step = () => {
+      const py = dragPointerYRef.current;
+      if (py !== null) {
+        const vh = window.innerHeight;
+        const edgeZone = 115;
+        if (py > vh - edgeZone) {
+          const ratio = Math.min(1, (py - (vh - edgeZone)) / edgeZone);
+          window.scrollBy(0, Math.round(6 + ratio * 16));
+        } else if (py < edgeZone) {
+          const ratio = Math.min(1, (edgeZone - py) / edgeZone);
+          window.scrollBy(0, -Math.round(6 + ratio * 16));
+        }
+      }
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => {
+      window.removeEventListener('dragover', onWindowDragOver);
+      window.cancelAnimationFrame(rafId);
+      dragPointerYRef.current = null;
+    };
+  }, [showingSlots]);
+
   // Slots occupied by OTHER boards cannot show "+" and cannot be dropped onto
   const movingBoardId = repositioning?.active ? repositioning.boardId : draggingBoardId;
   const occupiedSlotKeys = new Set<string>();
@@ -203,6 +248,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
       const dist = Math.hypot(e.clientX - repositioning.startX, e.clientY - repositioning.startY);
       const active = repositioning.active || dist > 6;
       if (!active) return;
+      dragPointerYRef.current = e.clientY;
 
       let targetCol: FloatingSlotIndex | null = null;
       let targetRow: FloatingSlotIndex | null = null;
@@ -802,13 +848,20 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                       key={item.id}
                       draggable
                       onDragStart={(e) => {
-                        setInternalDrag({ itemId: item.id, sourceBoardId: win.boardId });
+                        const payload = { itemId: item.id, sourceBoardId: win.boardId };
+                        setInternalDrag(payload);
+                        onStartFloatingItemDrag?.(payload);
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/pinora-floating-item', item.id);
+                        e.dataTransfer.setData(
+                          'application/x-pinora-floating-item',
+                          JSON.stringify(payload)
+                        );
                       }}
                       onDragEnd={() => {
                         setInternalDrag(null);
                         setDropHoverBoardId(null);
+                        onEndFloatingItemDrag?.();
                       }}
                       className="group rounded-lg bg-[#14161D] border border-white/10 hover:border-white/25 overflow-hidden flex flex-col cursor-grab active:cursor-grabbing transition-all"
                     >
@@ -886,13 +939,20 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                       key={item.id}
                       draggable
                       onDragStart={(e) => {
-                        setInternalDrag({ itemId: item.id, sourceBoardId: win.boardId });
+                        const payload = { itemId: item.id, sourceBoardId: win.boardId };
+                        setInternalDrag(payload);
+                        onStartFloatingItemDrag?.(payload);
                         e.dataTransfer.effectAllowed = 'move';
                         e.dataTransfer.setData('text/pinora-floating-item', item.id);
+                        e.dataTransfer.setData(
+                          'application/x-pinora-floating-item',
+                          JSON.stringify(payload)
+                        );
                       }}
                       onDragEnd={() => {
                         setInternalDrag(null);
                         setDropHoverBoardId(null);
+                        onEndFloatingItemDrag?.();
                       }}
                       className="rounded-lg bg-[#14161D] border border-white/10 hover:border-white/25 p-1.5 flex items-center gap-1.5 cursor-grab active:cursor-grabbing transition-all"
                     >

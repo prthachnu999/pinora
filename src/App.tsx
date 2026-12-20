@@ -539,6 +539,7 @@ export default function App() {
   const boardGridRef = useRef<HTMLElement | null>(null);
   const boardZoneRef = useRef<HTMLDivElement | null>(null);
   const [showFloatingPlusOverlay, setShowFloatingPlusOverlay] = useState(false);
+  const [isRepositioningFloating, setIsRepositioningFloating] = useState(false);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
   const floatingSavedBoundsRef = useRef<
@@ -2648,7 +2649,7 @@ export default function App() {
 
   const floatingMetrics = computeFloatingRowMetrics(floatingWindows);
   const floatingZoneMinHeight =
-    showFloatingPlusOverlay && Boolean(draggingBoardId)
+    (showFloatingPlusOverlay && Boolean(draggingBoardId)) || isRepositioningFloating
       ? floatingMetrics.fullGridHeight
       : floatingMetrics.openBottom;
 
@@ -6281,7 +6282,48 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 pb-10 space-y-6">
+        <main
+          onDragOver={(e) => {
+            if (!draggingLooseItem) return;
+            const targetLooseId =
+              nav === 'private' && privateUnlocked ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID;
+            if (draggingLooseItem.sourceBoardId === targetLooseId) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+          }}
+          onDrop={(e) => {
+            if (!draggingLooseItem) return;
+            const targetLooseId =
+              nav === 'private' && privateUnlocked ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID;
+            if (draggingLooseItem.sourceBoardId === targetLooseId) return;
+            e.preventDefault();
+            const payload = draggingLooseItem;
+            setDraggingLooseItem(null);
+            setDragOverBoardId(null);
+            const srcBoard = state.boards.find((b) => b.id === payload.sourceBoardId);
+            const srcPrivate =
+              payload.sourceBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(srcBoard?.isPrivate);
+            const dstPrivate = targetLooseId === PRIVATE_LOOSE_BOARD_ID;
+            if (srcPrivate !== dstPrivate) {
+              setConfirmDelete({
+                title: dstPrivate
+                  ? 'ย้ายรายการเข้าพื้นที่ส่วนตัว (นอกบอร์ด)?'
+                  : 'นำรายการออกจากพื้นที่ส่วนตัวมาไว้หน้าหลัก (นอกบอร์ด)?',
+                description: dstPrivate
+                  ? 'รายการนี้จะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู'
+                  : 'รายการนี้จะกลับมาแสดงที่หน้าหลัก (นอกบอร์ด) ตามปกติ',
+                confirmLabel: dstPrivate ? 'ย้ายเข้าส่วนตัว' : 'นำออกจากส่วนตัว',
+                variant: 'primary',
+                icon: dstPrivate ? 'lock' : 'unlock',
+                onConfirm: () =>
+                  handleBulkMoveBoardItems(payload.sourceBoardId, [payload.itemId], targetLooseId),
+              });
+            } else {
+              handleBulkMoveBoardItems(payload.sourceBoardId, [payload.itemId], targetLooseId);
+            }
+          }}
+          className="flex-1 px-4 sm:px-6 lg:px-8 pb-10 space-y-6"
+        >
           {nav === 'home' && quickFilter === 'all' && !searchQuery.trim() && (
             <section
               data-keep-dark="true"
@@ -6938,6 +6980,12 @@ export default function App() {
                 setDraggingLooseItem(null);
                 setDragOverBoardId(null);
               }}
+              onStartFloatingItemDrag={(payload) => setDraggingLooseItem(payload)}
+              onEndFloatingItemDrag={() => {
+                setDraggingLooseItem(null);
+                setDragOverBoardId(null);
+              }}
+              onRepositioningChange={setIsRepositioningFloating}
               onOpenViewer={(item, list) => openItemViewer(item, list)}
               onOpenEdit={(boardId, item) => openEditItem(boardId, item)}
               onAddItem={(boardId) => openUniversalSave(boardId)}
