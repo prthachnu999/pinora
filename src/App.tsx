@@ -535,6 +535,10 @@ export default function App() {
   const [showFloatingPlusOverlay, setShowFloatingPlusOverlay] = useState(false);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
+  const floatingSavedBoundsRef = useRef<
+    Record<string, { x: number; y: number; width: number; height: number; viewMode: 'grid' | 'list' }>
+  >({});
+  const floatingHydratedKeyRef = useRef<string>('');
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -2619,11 +2623,91 @@ export default function App() {
     showToast('สลับลำดับบอร์ดแล้ว');
   };
 
+  const floatingStorageKey = `pinora_floating_windows_${authUser?.id || 'guest'}`;
+
+  // Restore locked floating window positions & sizes per account
+  useEffect(() => {
+    floatingHydratedKeyRef.current = '';
+    try {
+      const raw = localStorage.getItem(floatingStorageKey);
+      if (!raw) {
+        floatingSavedBoundsRef.current = {};
+        setFloatingWindows([]);
+        floatingHydratedKeyRef.current = floatingStorageKey;
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        openWindows?: FloatingWindowState[];
+        savedBounds?: Record<
+          string,
+          { x: number; y: number; width: number; height: number; viewMode: 'grid' | 'list' }
+        >;
+      };
+      floatingSavedBoundsRef.current = parsed.savedBounds || {};
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const restored = (parsed.openWindows || []).map((w, idx) => {
+        const width = Math.min(vw - 16, Math.max(290, Number(w.width) || 440));
+        const height = Math.min(vh - 24, Math.max(230, Number(w.height) || 400));
+        const x = Math.min(Math.max(8, Number(w.x) || 40), Math.max(8, vw - width - 8));
+        const y = Math.min(Math.max(8, Number(w.y) || 72), Math.max(8, vh - 56));
+        return {
+          boardId: w.boardId,
+          x,
+          y,
+          width,
+          height,
+          zOrder: Number(w.zOrder) || idx + 1,
+          viewMode: w.viewMode === 'list' ? ('list' as const) : ('grid' as const),
+        };
+      });
+      const maxZ = restored.reduce((m, w) => Math.max(m, w.zOrder), 1);
+      floatingZCounterRef.current = maxZ;
+      setFloatingWindows(restored);
+    } catch {
+      floatingSavedBoundsRef.current = {};
+      setFloatingWindows([]);
+    }
+    floatingHydratedKeyRef.current = floatingStorageKey;
+  }, [floatingStorageKey]);
+
+  // Auto-save & lock floating window positions & sizes whenever moved, resized, opened, or closed
+  useEffect(() => {
+    if (floatingHydratedKeyRef.current !== floatingStorageKey) return;
+    const nextSaved = { ...floatingSavedBoundsRef.current };
+    for (const w of floatingWindows) {
+      nextSaved[w.boardId] = {
+        x: Math.round(w.x),
+        y: Math.round(w.y),
+        width: Math.round(w.width),
+        height: Math.round(w.height),
+        viewMode: w.viewMode,
+      };
+    }
+    floatingSavedBoundsRef.current = nextSaved;
+    try {
+      localStorage.setItem(
+        floatingStorageKey,
+        JSON.stringify({
+          openWindows: floatingWindows,
+          savedBounds: nextSaved,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [floatingWindows, floatingStorageKey]);
+
   const openBoardAsFloatingWindow = (boardId: string, colIdx?: number, rowIdx?: number) => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const defaultW = Math.min(480, Math.max(300, Math.floor(vw * 0.36)));
-    const defaultH = Math.min(440, Math.max(280, Math.floor(vh * 0.48)));
+    const saved = floatingSavedBoundsRef.current[boardId];
+    const defaultW = saved
+      ? Math.min(vw - 16, Math.max(290, saved.width))
+      : Math.min(480, Math.max(300, Math.floor(vw * 0.36)));
+    const defaultH = saved
+      ? Math.min(vh - 24, Math.max(230, saved.height))
+      : Math.min(440, Math.max(280, Math.floor(vh * 0.48)));
     const pad = 20;
     const topPad = 72;
     const availW = Math.max(0, vw - pad * 2 - defaultW);
@@ -2635,10 +2719,14 @@ export default function App() {
       const x =
         colIdx !== undefined
           ? Math.round(pad + (availW * colIdx) / 2)
+          : saved
+          ? Math.min(Math.max(8, saved.x), Math.max(8, vw - defaultW - 8))
           : Math.min(vw - defaultW - pad, 80 + (prev.length % 5) * 36);
       const y =
         rowIdx !== undefined
           ? Math.round(topPad + (availH * rowIdx) / 2)
+          : saved
+          ? Math.min(Math.max(8, saved.y), Math.max(8, vh - 56))
           : Math.min(vh - defaultH - pad, topPad + (prev.length % 5) * 32);
       if (existing) {
         return prev.map((w) =>
@@ -2656,7 +2744,7 @@ export default function App() {
           width: defaultW,
           height: defaultH,
           zOrder: nextZ,
-          viewMode: 'grid',
+          viewMode: saved?.viewMode || 'grid',
         },
       ];
     });
