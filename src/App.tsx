@@ -540,6 +540,11 @@ export default function App() {
   const boardZoneRef = useRef<HTMLDivElement | null>(null);
   const [showFloatingPlusOverlay, setShowFloatingPlusOverlay] = useState(false);
   const [isRepositioningFloating, setIsRepositioningFloating] = useState(false);
+  const [pointerBoardDrag, setPointerBoardDrag] = useState<{
+    boardId: string;
+    startX: number;
+    startY: number;
+  } | null>(null);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
   const floatingSavedBoundsRef = useRef<
@@ -2649,7 +2654,9 @@ export default function App() {
 
   const floatingMetrics = computeFloatingRowMetrics(floatingWindows);
   const floatingZoneMinHeight =
-    (showFloatingPlusOverlay && Boolean(draggingBoardId)) || isRepositioningFloating
+    (showFloatingPlusOverlay && Boolean(draggingBoardId)) ||
+    isRepositioningFloating ||
+    Boolean(pointerBoardDrag)
       ? floatingMetrics.fullGridHeight
       : floatingMetrics.openBottom;
 
@@ -5270,8 +5277,17 @@ export default function App() {
               !board.isTrashed &&
               !board.isArchived && (
                 <span
-                  title="ลากเพื่อสลับลำดับบอร์ด"
-                  className="hidden sm:inline-flex text-zinc-600 group-hover:text-zinc-300 cursor-grab active:cursor-grabbing -ml-1 transition-colors shrink-0"
+                  title="กดค้างลากเพื่อวางบนจุด + (รองรับลูกกลิ้งเมาส์และนิ้ว)"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setPointerBoardDrag({
+                      boardId: board.id,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                    });
+                  }}
+                  className="inline-flex text-zinc-500 group-hover:text-zinc-200 cursor-grab active:cursor-grabbing -ml-1 p-0.5 rounded hover:bg-white/10 transition-colors shrink-0 touch-none"
                 >
                   <GripVertical className="w-4 h-4" />
                 </span>
@@ -6938,6 +6954,8 @@ export default function App() {
               privateUnlocked={privateUnlocked}
               showPlusOverlay={showFloatingPlusOverlay}
               draggingBoardId={draggingBoardId}
+              pointerBoardDrag={pointerBoardDrag}
+              onEndPointerBoardDrag={() => setPointerBoardDrag(null)}
               externalDraggingItem={draggingLooseItem}
               onDropBoardOnPlusSlot={(boardId, colIdx, rowIdx) => {
                 setDraggingBoardId(null);

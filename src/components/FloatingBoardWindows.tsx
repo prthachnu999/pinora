@@ -58,6 +58,9 @@ export interface FloatingBoardWindowsProps {
   /** True when user drags a board card to the edge to reveal "+" slots */
   showPlusOverlay: boolean;
   draggingBoardId: string | null;
+  /** Pointer/touch drag started from a board card grip handle (allows mouse wheel + touch scroll!) */
+  pointerBoardDrag?: { boardId: string; startX: number; startY: number } | null;
+  onEndPointerBoardDrag?: () => void;
   externalDraggingItem: { itemId: string; sourceBoardId: string } | null;
   onDropBoardOnPlusSlot: (
     boardId: string,
@@ -117,6 +120,8 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   privateUnlocked,
   showPlusOverlay,
   draggingBoardId,
+  pointerBoardDrag,
+  onEndPointerBoardDrag,
   externalDraggingItem,
   onDropBoardOnPlusSlot,
   onUpdateWindow,
@@ -194,11 +199,47 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     if (!showPlusOverlay) setHoverPlusKey(null);
   }, [showPlusOverlay]);
 
+  // Sync external pointer/touch board-card drag into repositioning so wheel + touch + edge scroll work identically!
+  useEffect(() => {
+    if (!pointerBoardDrag) return;
+    setRepositioning({
+      boardId: pointerBoardDrag.boardId,
+      startX: pointerBoardDrag.startX,
+      startY: pointerBoardDrag.startY,
+      active: true,
+      targetCol: null,
+      targetRow: null,
+    });
+    dragPointerPosRef.current = { x: pointerBoardDrag.startX, y: pointerBoardDrag.startY };
+  }, [pointerBoardDrag]);
+
+  // Find the REAL scroll container (App's <div className="flex-1 overflow-y-auto">) instead of window!
+  const getScrollContainer = (el: HTMLElement | null): HTMLElement | null => {
+    let cur = el?.parentElement || null;
+    while (cur) {
+      const oy = window.getComputedStyle(cur).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && cur.scrollHeight > cur.clientHeight + 2) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
+  const scrollPageByY = (deltaY: number) => {
+    const scroller = getScrollContainer(layerRef.current);
+    if (scroller) {
+      scroller.scrollBy(0, deltaY);
+    } else {
+      window.scrollBy(0, deltaY);
+    }
+  };
+
   useEffect(() => {
     onRepositioningChange?.(Boolean(repositioning?.active));
   }, [repositioning?.active, onRepositioningChange]);
 
-  // Auto-scroll + Mouse Wheel + Touch support when dragging a board card or repositioning a floating window
+  // Auto-scroll + Mouse Wheel + Touch support on the ACTUAL scroll container
   useEffect(() => {
     if (!showingSlots) {
       dragPointerPosRef.current = null;
@@ -217,7 +258,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     };
     const onWindowWheel = (e: WheelEvent) => {
       if (Math.abs(e.deltaY) > 0) {
-        window.scrollBy(0, e.deltaY);
+        scrollPageByY(e.deltaY);
       }
     };
     window.addEventListener('dragover', onWindowDragOver);
@@ -228,13 +269,13 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
       const pos = dragPointerPosRef.current;
       if (pos !== null) {
         const vh = window.innerHeight;
-        const edgeZone = 115;
+        const edgeZone = 125;
         if (pos.y > vh - edgeZone) {
           const ratio = Math.min(1, (pos.y - (vh - edgeZone)) / edgeZone);
-          window.scrollBy(0, Math.round(6 + ratio * 16));
+          scrollPageByY(Math.round(7 + ratio * 18));
         } else if (pos.y < edgeZone) {
           const ratio = Math.min(1, (edgeZone - pos.y) / edgeZone);
-          window.scrollBy(0, -Math.round(6 + ratio * 16));
+          scrollPageByY(-Math.round(7 + ratio * 18));
         }
       }
       rafId = window.requestAnimationFrame(step);
@@ -258,7 +299,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     }
   }
 
-  // Handle pointer/touch dragging of a floating window title bar -> snap ONLY to empty "+" slots (supports mouse wheel & touch scroll!)
+  // Handle pointer/touch dragging of a floating window title bar OR board-card grip -> snap ONLY to empty "+" slots
   useEffect(() => {
     if (!repositioning) return;
     const computeSlotAt = (clientX: number, clientY: number) => {
@@ -326,25 +367,38 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
         repositioning.targetCol !== null &&
         repositioning.targetRow !== null
       ) {
-        onUpdateWindow(repositioning.boardId, {
-          slotCol: repositioning.targetCol,
-          slotRow: repositioning.targetRow,
-        });
+        const exists = windows.some((w) => w.boardId === repositioning.boardId);
+        if (exists) {
+          onUpdateWindow(repositioning.boardId, {
+            slotCol: repositioning.targetCol,
+            slotRow: repositioning.targetRow,
+          });
+        } else {
+          onDropBoardOnPlusSlot(
+            repositioning.boardId,
+            repositioning.targetCol,
+            repositioning.targetRow
+          );
+        }
       }
       setRepositioning(null);
+      onEndPointerBoardDrag?.();
     };
 
+    const scroller = getScrollContainer(layerRef.current);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('scroll', onScrollUpdate, { passive: true });
+    scroller?.addEventListener('scroll', onScrollUpdate, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('scroll', onScrollUpdate);
+      scroller?.removeEventListener('scroll', onScrollUpdate);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
     };
-  }, [repositioning, fullGridHeight, rowTops, onUpdateWindow, windows]);
+  }, [repositioning, fullGridHeight, rowTops, onUpdateWindow, onDropBoardOnPlusSlot, onEndPointerBoardDrag, windows]);
 
   // Compute non-overlapping 3-column tracks for a given row so windows NEVER overlap each other or other locked slots
   const getRowLayout = (rowIdx: FloatingSlotIndex) => {
