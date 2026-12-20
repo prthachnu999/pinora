@@ -872,55 +872,73 @@ export function MediaViewerModal({
             </button>
           )}
 
-          {activeMediaItems.length > 0 && !previewFile && (
-            allSlidesArchivedToDrive ? (
-              <span
-                title="เก็บสำเนาสื่อลง Google Drive ถาวรแล้ว"
-                className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[12px] font-medium inline-flex items-center gap-1.5"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">ใน Drive แล้ว</span>
-              </span>
-            ) : onArchiveToDrive ? (
-              <button
-                type="button"
-                disabled={Boolean(archivingProgress)}
-                title={
-                  driveConnected
-                    ? `เก็บสำเนาสื่อจริง (${activeMediaItems.length} ไฟล์) ลง Google Drive`
-                    : 'เชื่อมต่อ Google Drive ก่อนเพื่อเก็บสำเนาไฟล์ถาวร'
-                }
-                aria-label="เก็บลง Drive"
-                onClick={async () => {
-                  const targetItem: SavedItem =
-                    liveMediaItems && liveMediaItems.length > 0
-                      ? { ...item, mediaItems: liveMediaItems }
-                      : item;
-                  const updated = await onArchiveToDrive(targetItem);
-                  if (updated?.mediaItems) {
-                    setLiveMediaItems(updated.mediaItems);
+          {!previewFile && (() => {
+            const currentDriveFileId =
+              activeSlide?.driveFileId ||
+              item.driveFileId ||
+              activeMediaItems.find((m) => m.driveFileId)?.driveFileId;
+
+            if (activeMediaItems.length > 0 && !allSlidesArchivedToDrive) {
+              if (!onArchiveToDrive) return null;
+              return (
+                <button
+                  type="button"
+                  disabled={Boolean(archivingProgress)}
+                  title={
+                    driveConnected
+                      ? `เก็บสำเนาสื่อจริง (${activeMediaItems.length} ไฟล์) ลง Google Drive`
+                      : 'เชื่อมต่อ Google Drive ก่อนเพื่อเก็บสำเนาไฟล์ถาวร'
                   }
-                }}
-                className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
-              >
-                {archivingProgress ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span className="hidden sm:inline tabular-nums">
-                      {archivingProgress.phase === 'downloading'
-                        ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
-                        : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <CloudUpload className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">เก็บลง Drive</span>
-                  </>
-                )}
-              </button>
-            ) : null
-          )}
+                  aria-label="เก็บลง Drive"
+                  onClick={async () => {
+                    const targetItem: SavedItem =
+                      liveMediaItems && liveMediaItems.length > 0
+                        ? { ...item, mediaItems: liveMediaItems }
+                        : item;
+                    const updated = await onArchiveToDrive(targetItem);
+                    if (updated?.mediaItems) {
+                      setLiveMediaItems(updated.mediaItems);
+                    }
+                  }}
+                  className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
+                >
+                  {archivingProgress ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span className="hidden sm:inline tabular-nums">
+                        {archivingProgress.phase === 'downloading'
+                          ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
+                          : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <CloudUpload className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">เก็บลง Drive</span>
+                    </>
+                  )}
+                </button>
+              );
+            }
+
+            if (currentDriveFileId) {
+              return (
+                <a
+                  href={`https://drive.google.com/file/d/${currentDriveFileId}/view`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="เก็บลง Google Drive แล้ว — คลิกเพื่อเปิดไฟล์ใน Google Drive"
+                  aria-label="เปิดใน Google Drive"
+                  className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-300 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline">เปิดใน Drive</span>
+                </a>
+              );
+            }
+
+            return null;
+          })()}
 
           {canDownloadCurrent && (
             <button
