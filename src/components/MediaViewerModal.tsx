@@ -98,6 +98,7 @@ export function MediaViewerModal({
   const ambientCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const wheelTimerRef = useRef<number | null>(null);
+  const touchSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const autoExtractedIdsRef = useRef<Set<string>>(new Set());
 
   const toggleAmbient = () => {
@@ -558,9 +559,9 @@ export function MediaViewerModal({
       className="fixed inset-0 z-[70] flex flex-col bg-black/95 backdrop-blur-xl select-none"
     >
       {/* Top Toolbar */}
-      <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 border-b border-white/10 bg-[#0C0D11]/95">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-xl bg-white/10 text-zinc-200 flex items-center justify-center shrink-0">
+      <div className="flex items-center justify-between gap-2 sm:gap-3 px-2.5 sm:px-6 py-2.5 sm:py-3.5 border-b border-white/10 bg-[#0C0D11]/95">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+          <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-white/10 text-zinc-200 flex items-center justify-center shrink-0">
             {activeMediaItems.length > 1 ? (
               <Layers className="w-4 h-4" />
             ) : item.type === 'image' ? (
@@ -576,8 +577,8 @@ export function MediaViewerModal({
             )}
           </div>
           <div className="min-w-0">
-            <h3 className="font-semibold text-[14px] text-white truncate">{item.title}</h3>
-            <p className="text-[11.5px] text-zinc-400 truncate">
+            <h3 className="font-semibold text-[13px] sm:text-[14px] text-white truncate">{item.title}</h3>
+            <p className="text-[11px] sm:text-[11.5px] text-zinc-400 truncate">
               {activeMediaItems.length > 1
                 ? `หน้า ${safeSlideIndex + 1} / ${activeMediaItems.length}${platformName ? ` • ${platformName}` : ''}`
                 : item.fileSizeMB && isHostedLocalOrCloudFile
@@ -591,9 +592,9 @@ export function MediaViewerModal({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           {canZoomCurrentView && (
-            <div className="flex items-center gap-1 bg-white/10 rounded-xl px-1.5 py-1 border border-white/10 mr-1">
+            <div className="hidden sm:flex items-center gap-1 bg-white/10 rounded-xl px-1.5 py-1 border border-white/10 mr-1">
               <button
                 type="button"
                 aria-label="ซูมออก"
@@ -629,7 +630,7 @@ export function MediaViewerModal({
               type="button"
               onClick={toggleAmbient}
               title={ambientEnabled ? 'ปิดแสงบรรยากาศรอบจอ (Ambient Light)' : 'เปิดแสงบรรยากาศรอบจอ (Ambient Light)'}
-              className={`px-3 py-1.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
+              className={`hidden sm:inline-flex px-3 py-1.5 rounded-xl text-[12px] font-medium items-center gap-1.5 border transition-colors ${
                 ambientEnabled
                   ? 'bg-amber-400/15 border-amber-300/35 text-amber-200 hover:bg-amber-400/25'
                   : 'bg-white/10 border-transparent text-zinc-400 hover:bg-white/15 hover:text-zinc-200'
@@ -643,8 +644,9 @@ export function MediaViewerModal({
           {onEdit && !previewFile && (
             <button
               type="button"
+              aria-label="แก้ไขหรือย้าย"
               onClick={() => onEdit(item)}
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
+              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <Pencil className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">แก้ไข / ย้าย</span>
@@ -654,8 +656,9 @@ export function MediaViewerModal({
           {(item.url || item.content) && (
             <button
               type="button"
+              aria-label="คัดลอก"
               onClick={() => onCopy(item.url || item.content || item.title)}
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
+              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <Copy className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">คัดลอก</span>
@@ -665,8 +668,9 @@ export function MediaViewerModal({
           {canDownloadCurrent && (
             <button
               type="button"
+              aria-label="ดาวน์โหลด"
               onClick={handleDownload}
-              className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5"
+              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">
@@ -680,7 +684,8 @@ export function MediaViewerModal({
               href={item.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
+              aria-label="เปิดต้นฉบับ"
+              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">เปิดต้นฉบับ</span>
@@ -691,7 +696,7 @@ export function MediaViewerModal({
             type="button"
             aria-label="ปิดหน้าต่างดูสื่อ"
             onClick={onClose}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white ml-1"
+            className="p-1.5 sm:p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white ml-0.5 sm:ml-1"
           >
             <X className="w-5 h-5" />
           </button>
@@ -701,7 +706,7 @@ export function MediaViewerModal({
       {/* Main Viewer Stage */}
       <div
         ref={stageRef}
-        className={`relative flex-1 flex flex-col items-center justify-center p-4 sm:p-6 ${
+        className={`relative flex-1 flex flex-col items-center justify-center p-3 sm:p-6 ${
           canZoomCurrentView
             ? `overflow-hidden touch-none ${
                 zoom > 1 ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-zoom-in'
@@ -717,6 +722,33 @@ export function MediaViewerModal({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onTouchStart={(e) => {
+          if (zoom > 1 || e.touches.length !== 1) {
+            touchSwipeRef.current = null;
+            return;
+          }
+          touchSwipeRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        }}
+        onTouchEnd={(e) => {
+          if (!touchSwipeRef.current || zoom > 1 || e.changedTouches.length !== 1) return;
+          const dx = e.changedTouches[0].clientX - touchSwipeRef.current.x;
+          const dy = e.changedTouches[0].clientY - touchSwipeRef.current.y;
+          touchSwipeRef.current = null;
+          if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+          if (dx < 0) {
+            if (activeMediaItems.length > 1 && safeSlideIndex < activeMediaItems.length - 1) {
+              setSlideIndex((i) => Math.min(activeMediaItems.length - 1, i + 1));
+            } else if (hasNext && onNext) {
+              onNext();
+            }
+          } else {
+            if (activeMediaItems.length > 1 && safeSlideIndex > 0) {
+              setSlideIndex((i) => Math.max(0, i - 1));
+            } else if (hasPrev && onPrev) {
+              onPrev();
+            }
+          }
+        }}
       >
         {/* Left/Right Navigation: navigates slides first if multi-slide, else navigates board items */}
         {(activeMediaItems.length > 1 ? safeSlideIndex > 0 || (hasPrev && onPrev) : hasPrev && onPrev) && (
@@ -732,9 +764,9 @@ export function MediaViewerModal({
               }
             }}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed left-3 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
+            className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
           >
-            <ChevronLeft className="w-6 h-6" />
+            <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
           </button>
         )}
 
@@ -757,9 +789,9 @@ export function MediaViewerModal({
               }
             }}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
+            className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
           >
-            <ChevronRight className="w-6 h-6" />
+            <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
           </button>
         )}
 
