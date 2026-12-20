@@ -1016,11 +1016,18 @@ export default function App() {
             }
           } else if (combined || meta.title?.trim()) {
             const detected = detectItemTypeFromInput(combined || meta.title || '');
+            const hasUrl = Boolean(extractFirstUrl(combined));
             setSaveTargetBoardId(LOOSE_BOARD_ID);
             setSaveType(detected);
-            setSaveTitle((meta.title || '').trim());
+            setSaveTitle(hasUrl ? '' : (meta.title || '').trim());
+            setSaveDescription('');
             setSaveUrlOrContent(combined);
             setSaveThumbnail(getYouTubeThumbnail(combined) || '');
+            setLinkPreview(null);
+            setSaveMultiMediaMode('bundle');
+            userEditedTitleRef.current = false;
+            userEditedDescriptionRef.current = false;
+            lastPreviewUrlRef.current = '';
             setUniversalSaveOpen(true);
           }
         } catch {
@@ -1036,11 +1043,18 @@ export default function App() {
     const combined = (sharedUrl || sharedText).trim();
     if (combined || sharedTitle.trim()) {
       const detected = detectItemTypeFromInput(combined || sharedTitle);
+      const hasUrl = Boolean(extractFirstUrl(combined));
       setSaveTargetBoardId(LOOSE_BOARD_ID);
       setSaveType(detected);
-      setSaveTitle(sharedTitle.trim());
+      setSaveTitle(hasUrl ? '' : sharedTitle.trim());
+      setSaveDescription('');
       setSaveUrlOrContent(combined);
       setSaveThumbnail(getYouTubeThumbnail(combined) || '');
+      setLinkPreview(null);
+      setSaveMultiMediaMode('bundle');
+      userEditedTitleRef.current = false;
+      userEditedDescriptionRef.current = false;
+      lastPreviewUrlRef.current = '';
       setUniversalSaveOpen(true);
       window.history.replaceState({}, document.title, window.location.pathname);
     }
@@ -3830,15 +3844,18 @@ export default function App() {
 
     if (textData && textData.trim()) {
       const detected = detectItemTypeFromInput(textData);
+      const hasUrl = Boolean(extractFirstUrl(textData));
       setSaveTargetBoardId(targetBoard);
       setSaveType(detected);
-      setSaveTitle(
-        detected === 'link' || detected === 'video'
-          ? textData.trim().replace(/^https?:\/\/(www\.)?/, '').slice(0, 38)
-          : textData.trim().slice(0, 36)
-      );
+      setSaveTitle(hasUrl ? '' : textData.trim().slice(0, 36));
+      setSaveDescription('');
       setSaveUrlOrContent(textData.trim());
       setSaveThumbnail(getYouTubeThumbnail(textData.trim()) || '');
+      setLinkPreview(null);
+      setSaveMultiMediaMode('bundle');
+      userEditedTitleRef.current = false;
+      userEditedDescriptionRef.current = false;
+      lastPreviewUrlRef.current = '';
       setUniversalSaveOpen(true);
     }
   };
@@ -5723,6 +5740,7 @@ export default function App() {
                       item.driveFileId ||
                         item.storagePath ||
                         item.localMediaId ||
+                        (item.mediaItems && item.mediaItems.length > 0) ||
                         (item.url && item.type !== 'link') ||
                         item.thumbnail
                     );

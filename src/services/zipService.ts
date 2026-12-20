@@ -1,5 +1,6 @@
-import type { SavedItem } from '../types/pinora';
+import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
 import { resolvePlayableMediaUrl } from './mediaService';
+import { buildMediaProxyUrl, shouldProxyMediaUrl } from './linkPreviewService';
 
 // Standard IEEE 802.3 CRC-32 lookup table (for valid ZIP archives)
 const CRC_TABLE = (() => {
@@ -42,11 +43,31 @@ function inferExtension(item: SavedItem, mimeType?: string): string {
   if (mime.includes('mp4')) return '.mp4';
   if (mime.includes('webm')) return '.webm';
   if (mime.includes('quicktime') || mime.includes('mov')) return '.mov';
+  if (mime.includes('mpeg') || mime.includes('mp3')) return '.mp3';
   if (mime.includes('pdf')) return '.pdf';
   if (mime.includes('plain') || item.type === 'note' || item.type === 'link') return '.txt';
   if (item.type === 'image') return '.png';
   if (item.type === 'video') return '.mp4';
   return '';
+}
+
+function inferMediaItemExtension(media: ExtractedMediaItem, mimeType?: string): string {
+  if (media.ext && /^[a-z0-9]{2,5}$/i.test(media.ext)) {
+    return `.${media.ext.toLowerCase()}`;
+  }
+  const mime = (mimeType || '').toLowerCase();
+  if (mime.includes('png')) return '.png';
+  if (mime.includes('webp')) return '.webp';
+  if (mime.includes('gif')) return '.gif';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg';
+  if (mime.includes('mp4')) return media.kind === 'audio' ? '.m4a' : '.mp4';
+  if (mime.includes('webm')) return '.webm';
+  if (mime.includes('mpeg')) return '.mp3';
+  if (mime.includes('pdf')) return '.pdf';
+  if (media.kind === 'video') return '.mp4';
+  if (media.kind === 'audio') return '.mp3';
+  if (media.kind === 'image') return '.jpg';
+  return '.bin';
 }
 
 function buildUniqueFileName(rawBase: string, ext: string, usedNames: Set<string>): string {
@@ -166,10 +187,48 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-async function resolveItemToBlob(
+async function fetchExtractedMediaBlob(
+  media: ExtractedMediaItem,
+  referer?: string
+): Promise<{ blob: Blob; mimeType?: string } | null> {
+  const fetchUrl = shouldProxyMediaUrl(media.url)
+    ? buildMediaProxyUrl(media.url, { referer })
+    : media.url;
+  try {
+    const res = await fetch(fetchUrl);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (blob.size === 0) return null;
+    return { blob, mimeType: blob.type };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveItemToBlobs(
   item: SavedItem,
   userId?: string | null
-): Promise<{ blob: Blob; mimeType?: string } | null> {
+): Promise<{ blob: Blob; baseName: string; ext: string }[]> {
+  const isHostedFile = Boolean(item.driveFileId || item.localMediaId || item.storagePath);
+
+  // Extracted multi-media or social post media (Facebook albums, IG carousels, TikTok HD MP4, X photos, etc.)
+  if (!isHostedFile && item.mediaItems && item.mediaItems.length > 0) {
+    const results: { blob: Blob; baseName: string; ext: string }[] = [];
+    const referer = item.mediaReferer || item.url;
+    for (let i = 0; i < item.mediaItems.length; i++) {
+      const m = item.mediaItems[i];
+      const fetched = await fetchExtractedMediaBlob(m, referer);
+      if (!fetched) continue;
+      const ext = inferMediaItemExtension(m, fetched.mimeType);
+      const baseName =
+        item.mediaItems.length > 1
+          ? `${item.title.slice(0, 56)}_${String(i + 1).padStart(2, '0')}`
+          : item.title.slice(0, 64);
+      results.push({ blob: fetched.blob, baseName, ext });
+    }
+    if (results.length > 0) return results;
+  }
+
   if (item.type === 'note') {
     const lines = [
       item.title,
@@ -178,30 +237,42 @@ async function resolveItemToBlob(
       item.content || item.subtitle || '',
       item.tags && item.tags.length > 0 ? `\nแท็ก: ${item.tags.map((t) => `#${t}`).join(' ')}` : '',
     ];
-    return {
-      blob: new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }),
-      mimeType: 'text/plain',
-    };
+    return [
+      {
+        blob: new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' }),
+        baseName: item.fileName || item.title,
+        ext: '.txt',
+      },
+    ];
   }
 
   if (item.type === 'link') {
-    const text = `${item.title}\n${item.url || item.subtitle || ''}\n`;
-    return {
-      blob: new Blob([text], { type: 'text/plain;charset=utf-8' }),
-      mimeType: 'text/plain',
-    };
+    const text = `${item.title}\n${item.url || ''}\n${item.subtitle ? `\n${item.subtitle}\n` : ''}`;
+    return [
+      {
+        blob: new Blob([text], { type: 'text/plain;charset=utf-8' }),
+        baseName: item.fileName || item.title,
+        ext: '.txt',
+      },
+    ];
   }
 
   const resolved = await resolvePlayableMediaUrl(item, userId);
-  if (!resolved.url) return null;
+  if (!resolved.url) return [];
 
   try {
     const res = await fetch(resolved.url);
-    if (!res.ok) return null;
+    if (!res.ok) return [];
     const blob = await res.blob();
-    return { blob, mimeType: blob.type || item.mimeType };
+    return [
+      {
+        blob,
+        baseName: item.fileName || item.title,
+        ext: inferExtension(item, blob.type || item.mimeType),
+      },
+    ];
   } catch {
-    return null;
+    return [];
   } finally {
     resolved.revoke?.();
   }
@@ -215,16 +286,28 @@ export async function downloadItemsBundle(
 ): Promise<{ downloaded: number; failed: number; asZip: boolean }> {
   if (items.length === 0) return { downloaded: 0, failed: 0, asZip: false };
 
-  // Single item: direct download without unnecessary .zip wrapper
+  // Single item: direct download if 1 file, or clean .zip if it's a multi-media album
   if (items.length === 1) {
     const item = items[0];
     onProgress?.(1, 1, item.title);
-    const result = await resolveItemToBlob(item, userId);
-    if (!result) return { downloaded: 0, failed: 1, asZip: false };
-    const ext = inferExtension(item, result.mimeType);
-    const fileName = buildUniqueFileName(item.fileName || item.title, ext, new Set());
-    triggerBrowserDownload(result.blob, fileName);
-    return { downloaded: 1, failed: 0, asZip: false };
+    const files = await resolveItemToBlobs(item, userId);
+    if (files.length === 0) return { downloaded: 0, failed: 1, asZip: false };
+    if (files.length === 1) {
+      const f = files[0];
+      const fileName = buildUniqueFileName(f.baseName, f.ext, new Set());
+      triggerBrowserDownload(f.blob, fileName);
+      return { downloaded: 1, failed: 0, asZip: false };
+    }
+    const usedNames = new Set<string>();
+    const entries: { name: string; bytes: Uint8Array }[] = [];
+    for (const f of files) {
+      const buffer = await f.blob.arrayBuffer();
+      const fileName = buildUniqueFileName(f.baseName, f.ext, usedNames);
+      entries.push({ name: fileName, bytes: new Uint8Array(buffer) });
+    }
+    const zipBlob = buildZipBlob(entries);
+    triggerBrowserDownload(zipBlob, `${sanitizeFileName(item.title)}.zip`);
+    return { downloaded: entries.length, failed: 0, asZip: true };
   }
 
   // Multiple items: pack into a clean UTF-8 .zip archive
@@ -235,15 +318,16 @@ export async function downloadItemsBundle(
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     onProgress?.(i + 1, items.length, item.title);
-    const result = await resolveItemToBlob(item, userId);
-    if (!result) {
+    const files = await resolveItemToBlobs(item, userId);
+    if (files.length === 0) {
       failed += 1;
       continue;
     }
-    const buffer = await result.blob.arrayBuffer();
-    const ext = inferExtension(item, result.mimeType);
-    const fileName = buildUniqueFileName(item.fileName || item.title, ext, usedNames);
-    entries.push({ name: fileName, bytes: new Uint8Array(buffer) });
+    for (const f of files) {
+      const buffer = await f.blob.arrayBuffer();
+      const fileName = buildUniqueFileName(f.baseName, f.ext, usedNames);
+      entries.push({ name: fileName, bytes: new Uint8Array(buffer) });
+    }
   }
 
   if (entries.length === 0) {
