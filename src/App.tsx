@@ -58,6 +58,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Send,
 } from 'lucide-react';
 import { supabase, isCloudConfigured } from './lib/supabase';
 import {
@@ -107,7 +108,14 @@ import {
   getPlatformDisplayName,
   type LinkPreviewResult,
 } from './services/linkPreviewService';
-import { downloadItemsBundle } from './services/zipService';
+import { downloadItemsBundle, extractFilesFromItems } from './services/zipService';
+import {
+  bridgePayloadsToFiles,
+  getMpsAppUrl,
+  sendCrossAppTransfer,
+  subscribeCrossAppBridge,
+  type MpsTargetModule,
+} from './services/crossAppBridge';
 import { MediaViewerModal } from './components/MediaViewerModal';
 import { BoardWorkspaceModal, type WorkspaceLayoutMode } from './components/BoardWorkspaceModal';
 import {
@@ -1146,6 +1154,38 @@ export default function App() {
       setUniversalSaveOpen(true);
       window.history.replaceState({}, document.title, window.location.pathname);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Receive direct files/links from My-Personal-Space (Studio OS) via Shared IndexedDB + BroadcastChannel
+  useEffect(() => {
+    return subscribeCrossAppBridge('pinora', (transfer) => {
+      const files = bridgePayloadsToFiles(transfer.files || []);
+      const combined = (transfer.url || transfer.text || '').trim();
+      if (files.length > 0) {
+        void processDroppedFilesOrText(files, combined || undefined);
+        if (transfer.title?.trim() && files.length === 1) {
+          setSaveTitle(transfer.title.trim());
+        }
+        showToast(`รับ ${files.length} ไฟล์จาก My-Personal-Space แล้ว`);
+      } else if (combined || transfer.title?.trim()) {
+        const detected = detectItemTypeFromInput(combined || transfer.title || '');
+        const hasUrl = Boolean(extractFirstUrl(combined));
+        setSaveTargetBoardId(LOOSE_BOARD_ID);
+        setSaveType(detected);
+        setSaveTitle(hasUrl ? '' : (transfer.title || '').trim());
+        setSaveDescription('');
+        setSaveUrlOrContent(combined);
+        setSaveThumbnail(getYouTubeThumbnail(combined) || '');
+        setLinkPreview(null);
+        setSaveMultiMediaMode('bundle');
+        userEditedTitleRef.current = false;
+        userEditedDescriptionRef.current = false;
+        lastPreviewUrlRef.current = '';
+        setUniversalSaveOpen(true);
+        showToast('รับข้อมูลจาก My-Personal-Space แล้ว');
+      }
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -4956,6 +4996,77 @@ export default function App() {
     }
   };
 
+  const handleSendItemsToMps = async (
+    items: SavedItem[],
+    targetModule: MpsTargetModule = 'ask'
+  ) => {
+    if (bulkDownload) {
+      showToast('กำลังเตรียมไฟล์อยู่ กรุณารอสักครู่...');
+      return;
+    }
+    if (items.length === 0) {
+      showToast('ยังไม่มีรายการให้ส่งไป My-Personal-Space');
+      return;
+    }
+    // Pure single link without hosted binary file -> send URL directly to Downloader
+    if (
+      items.length === 1 &&
+      items[0].type === 'link' &&
+      items[0].url &&
+      !items[0].driveFileId &&
+      !items[0].localMediaId &&
+      !(items[0].mediaItems && items[0].mediaItems.length > 0)
+    ) {
+      try {
+        const { targetUrl } = await sendCrossAppTransfer({
+          from: 'pinora',
+          to: 'mps',
+          title: items[0].title,
+          url: items[0].url,
+          targetModule: 'downloader',
+          files: [],
+        });
+        window.open(targetUrl, 'mps_app');
+        showToast(`ส่งลิงก์ "${items[0].title}" ไป My-Personal-Space แล้ว`);
+      } catch {
+        showToast('ไม่สามารถส่งลิงก์ไป My-Personal-Space ได้');
+      }
+      return;
+    }
+
+    setBulkDownload({ current: 0, total: items.length, label: `กำลังส่ง ${items[0].title}...` });
+    try {
+      const { files, failed } = await extractFilesFromItems(
+        items,
+        authUser?.id,
+        (current, total, label) => {
+          setBulkDownload({ current, total, label: `เตรียมส่ง: ${label}` });
+        }
+      );
+      if (files.length === 0) {
+        showToast('ไม่พบไฟล์จริงสำหรับส่ง (ลองเชื่อมต่อ Google Drive ใหม่แล้วลองอีกครั้ง)');
+        return;
+      }
+      const { targetUrl } = await sendCrossAppTransfer({
+        from: 'pinora',
+        to: 'mps',
+        title: items.length === 1 ? items[0].title : `${files.length} ไฟล์จาก Pinora`,
+        targetModule,
+        files,
+      });
+      window.open(targetUrl, 'mps_app');
+      showToast(
+        failed > 0
+          ? `ส่ง ${files.length} ไฟล์ไป My-Personal-Space แล้ว (ข้าม ${failed})`
+          : `ส่ง ${files.length} ไฟล์ไป My-Personal-Space แล้ว`
+      );
+    } catch {
+      showToast('เกิดข้อผิดพลาดขณะส่งไฟล์ไป My-Personal-Space');
+    } finally {
+      setBulkDownload(null);
+    }
+  };
+
   const handleDownloadBoard = (board: Board) => {
     setOpenMenuBoardId(null);
     if (board.items.length === 0) {
@@ -5993,6 +6104,18 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {/* Quick Switch to My-Personal-Space (Studio OS) */}
+            <a
+              href={getMpsAppUrl()}
+              target="mps_app"
+              rel="noopener"
+              title="เปิด My-Personal-Space (Studio OS)"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full text-[12px] font-semibold border border-cyan-400/30 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 transition-all"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Studio OS</span>
+            </a>
+
             {/* Primary Google Sign-In / Sync Status Pill */}
             <button
               type="button"
@@ -7193,6 +7316,19 @@ export default function App() {
                       </button>
                       <button
                         type="button"
+                        disabled={selectedLooseItemIds.length === 0 || Boolean(bulkDownload)}
+                        onClick={() => {
+                          const chosen = currentLooseList.filter((it) => selectedLooseItemIds.includes(it.id));
+                          if (chosen.length > 0) {
+                            void handleSendItemsToMps(chosen, 'ask');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-[12px] font-medium text-cyan-300 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      >
+                        <Send className="w-3.5 h-3.5" /> ส่งไป Studio OS
+                      </button>
+                      <button
+                        type="button"
                         disabled={selectedLooseItemIds.length === 0}
                         onClick={() =>
                           setConfirmDelete({
@@ -7414,6 +7550,16 @@ export default function App() {
                                   <Download className="w-3 h-3 shrink-0" /> โหลด
                                 </button>
                               )}
+                              <button
+                                type="button"
+                                aria-label="ส่งไป My-Personal-Space"
+                                title="ส่งไป My-Personal-Space (Studio OS)"
+                                disabled={Boolean(bulkDownload)}
+                                onClick={() => void handleSendItemsToMps([item], 'ask')}
+                                className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
+                              >
+                                <Send className="w-3 h-3 shrink-0" /> ส่งต่อ
+                              </button>
                               <button
                                 type="button"
                                 aria-label="แก้ไขหรือย้ายบอร์ด"
@@ -7911,6 +8057,15 @@ export default function App() {
                           </button>
                           <button
                             type="button"
+                            disabled={selectedObjects.length === 0 || Boolean(bulkDownload)}
+                            onClick={() => void handleSendItemsToMps(selectedObjects, 'ask')}
+                            className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-cyan-300 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            ส่งไป Studio OS
+                          </button>
+                          <button
+                            type="button"
                             disabled={selectedObjects.length === 0}
                             onClick={() =>
                               setConfirmDelete({
@@ -8170,6 +8325,16 @@ export default function App() {
                                 className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
                               >
                                 <Download className="w-3 h-3 shrink-0" /> โหลด
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="ส่งไป My-Personal-Space"
+                                title="ส่งไป My-Personal-Space (Studio OS)"
+                                disabled={Boolean(bulkDownload)}
+                                onClick={() => void handleSendItemsToMps([item], 'ask')}
+                                className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
+                              >
+                                <Send className="w-3 h-3 shrink-0" /> ส่งต่อ
                               </button>
                               <button
                                 type="button"

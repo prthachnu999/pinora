@@ -356,3 +356,34 @@ export async function downloadItemsBundle(
   triggerBrowserDownload(zipBlob, safeZipName);
   return { downloaded: entries.length, failed, asZip: true };
 }
+
+export async function extractFilesFromItems(
+  items: SavedItem[],
+  userId?: string | null,
+  onProgress?: (current: number, total: number, label: string) => void
+): Promise<{ files: File[]; failed: number }> {
+  const result: File[] = [];
+  const usedNames = new Set<string>();
+  let failed = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    onProgress?.(i + 1, items.length, item.title);
+    const blobs = await resolveItemToBlobs(item, userId);
+    if (blobs.length === 0) {
+      failed += 1;
+      continue;
+    }
+    for (const f of blobs) {
+      const fileName = buildUniqueFileName(f.baseName, f.ext, usedNames);
+      result.push(
+        new File([f.blob], fileName, {
+          type: f.blob.type || item.mimeType || 'application/octet-stream',
+          lastModified: Date.now(),
+        })
+      );
+    }
+  }
+
+  return { files: result, failed };
+}
