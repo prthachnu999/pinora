@@ -65,6 +65,7 @@ export interface FloatingBoardWindowsProps {
     slotRow: FloatingSlotIndex
   ) => void;
   onUpdateWindow: (boardId: string, patch: Partial<FloatingWindowState>) => void;
+  onBatchUpdateWindows: (patches: Record<string, Partial<FloatingWindowState>>) => void;
   onFocusWindow: (boardId: string) => void;
   onCloseWindow: (boardId: string) => void;
   onMoveItem: (sourceBoardId: string, itemId: string, targetBoardId: string) => void;
@@ -74,10 +75,11 @@ export interface FloatingBoardWindowsProps {
   onAddItem: (boardId: string) => void;
 }
 
-const MIN_W = 240;
+const MIN_W = 220;
 const MIN_H = 180;
-const MAX_H = 720;
+const MAX_H = 560;
 const PAD = 8;
+const COL_GAP = 12;
 const HEADER_OFFSET = 44;
 const DEFAULT_ROW_H = 320;
 const ROW_GAP = 16;
@@ -115,6 +117,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   externalDraggingItem,
   onDropBoardOnPlusSlot,
   onUpdateWindow,
+  onBatchUpdateWindows,
   onFocusWindow,
   onCloseWindow,
   onMoveItem,
@@ -142,15 +145,19 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     targetRow: FloatingSlotIndex | null;
   } | null>(null);
 
-  // 8-direction resizing while staying anchored to the locked slot
+  // 8-direction resizing with non-overlapping neighbor compression & strict slot bounds
   const [resizing, setResizing] = useState<{
     boardId: string;
     dir: ResizeDir;
     slotCol: FloatingSlotIndex;
+    slotRow: FloatingSlotIndex;
     startX: number;
     startY: number;
     origW: number;
     origH: number;
+    origTrackW: [number, number, number];
+    origWinW: [number | null, number | null, number | null];
+    neighborIds: [string | null, string | null, string | null];
   } | null>(null);
 
   const showingSlots =
@@ -258,22 +265,130 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     };
   }, [repositioning, fullGridHeight, rowTops, onUpdateWindow, windows]);
 
-  // Handle 8-direction resizing while staying anchored to the locked slot
+  // Compute non-overlapping 3-column tracks for a given row so windows NEVER overlap each other or other locked slots
+  const getRowLayout = (rowIdx: FloatingSlotIndex) => {
+    const availW = Math.max(300, zoneWidth - PAD * 2 - COL_GAP * 2);
+    const minColW = Math.min(MIN_W, Math.floor(availW / 3));
+    const baseColW = Math.floor(availW / 3);
+    const rowWins: [FloatingWindowState | null, FloatingWindowState | null, FloatingWindowState | null] = [
+      null,
+      null,
+      null,
+    ];
+    for (const w of windows) {
+      if (w.slotRow === rowIdx && !rowWins[w.slotCol]) {
+        rowWins[w.slotCol] = w;
+      }
+    }
+
+    const trackW: [number, number, number] = [
+      rowWins[0] ? Math.max(minColW, rowWins[0].width) : baseColW,
+      rowWins[1] ? Math.max(minColW, rowWins[1].width) : baseColW,
+      rowWins[2] ? Math.max(minColW, rowWins[2].width) : baseColW,
+    ];
+
+    // Step 1: If sum exceeds availW, first shrink empty slots down to minColW (never below minColW so '+' slots stay clear)
+    let overflow = trackW[0] + trackW[1] + trackW[2] - availW;
+    if (overflow > 0) {
+      const emptyCols = ([0, 1, 2] as FloatingSlotIndex[]).filter((c) => !rowWins[c]);
+      const emptySlack = emptyCols.reduce<number>((s, c) => s + Math.max(0, trackW[c] - minColW), 0);
+      if (emptySlack > 0) {
+        const take = Math.min(overflow, emptySlack);
+        for (const c of emptyCols) {
+          const canGive = Math.max(0, trackW[c] - minColW);
+          trackW[c] -= (canGive / emptySlack) * take;
+        }
+        overflow = trackW[0] + trackW[1] + trackW[2] - availW;
+      }
+    }
+
+    // Step 2: If still overflowing, proportionally compress occupied columns down toward minColW
+    if (overflow > 0) {
+      const occCols = ([0, 1, 2] as FloatingSlotIndex[]).filter((c) => Boolean(rowWins[c]));
+      const occSlack = occCols.reduce<number>((s, c) => s + Math.max(0, trackW[c] - minColW), 0);
+      if (occSlack > 0) {
+        const take = Math.min(overflow, occSlack);
+        for (const c of occCols) {
+          const canGive = Math.max(0, trackW[c] - minColW);
+          trackW[c] -= (canGive / occSlack) * take;
+        }
+      }
+    }
+
+    // Step 3: If sum is under availW, distribute remaining slack so tracks tile the full row cleanly
+    let slack = availW - (trackW[0] + trackW[1] + trackW[2]);
+    if (slack > 0) {
+      const underBase = ([0, 1, 2] as FloatingSlotIndex[]).filter((c) => trackW[c] < baseColW);
+      const needTotal = underBase.reduce<number>((s, c) => s + (baseColW - trackW[c]), 0);
+      if (needTotal > 0) {
+        const give = Math.min(slack, needTotal);
+        for (const c of underBase) {
+          trackW[c] += ((baseColW - trackW[c]) / needTotal) * give;
+        }
+        slack = availW - (trackW[0] + trackW[1] + trackW[2]);
+      }
+      if (slack > 0) {
+        trackW[0] += slack / 3;
+        trackW[1] += slack / 3;
+        trackW[2] += slack / 3;
+      }
+    }
+
+    const roundedW: [number, number, number] = [
+      Math.floor(trackW[0]),
+      Math.floor(trackW[1]),
+      Math.max(minColW, availW - Math.floor(trackW[0]) - Math.floor(trackW[1])),
+    ];
+    const trackLeft: [number, number, number] = [
+      PAD,
+      PAD + roundedW[0] + COL_GAP,
+      PAD + roundedW[0] + COL_GAP + roundedW[1] + COL_GAP,
+    ];
+
+    return { availW, minColW, trackW: roundedW, trackLeft, rowWins };
+  };
+
+  // Handle 8-direction resizing: expanding into an adjacent slot shrinks that neighbor and caps at minColW (zero overlap!)
   useEffect(() => {
     if (!resizing) return;
     const onPointerMove = (e: PointerEvent) => {
       const dx = e.clientX - resizing.startX;
       const dy = e.clientY - resizing.startY;
-      const maxW = Math.max(MIN_W, zoneWidth - PAD * 2);
+      const availW = Math.max(300, zoneWidth - PAD * 2 - COL_GAP * 2);
+      const minColW = Math.min(MIN_W, Math.floor(availW / 3));
+      const patches: Record<string, Partial<FloatingWindowState>> = {};
 
       let nextW = resizing.origW;
       let nextH = resizing.origH;
-      const colFactor = resizing.slotCol === 1 ? 2 : 1;
 
-      if (resizing.dir.includes('e')) {
-        nextW = Math.min(maxW, Math.max(MIN_W, resizing.origW + dx * colFactor));
-      } else if (resizing.dir.includes('w')) {
-        nextW = Math.min(maxW, Math.max(MIN_W, resizing.origW - dx * colFactor));
+      const draggingEast = resizing.dir.includes('e');
+      const draggingWest = resizing.dir.includes('w');
+
+      if (draggingEast || draggingWest) {
+        const delta = draggingEast ? dx : -dx;
+        // Determine which neighbor column can be squeezed by this drag edge
+        let neighborCol: FloatingSlotIndex | null = null;
+        if (resizing.slotCol === 0 && draggingEast) neighborCol = 1;
+        else if (resizing.slotCol === 2 && draggingWest) neighborCol = 1;
+        else if (resizing.slotCol === 1 && draggingWest) neighborCol = 0;
+        else if (resizing.slotCol === 1 && draggingEast) neighborCol = 2;
+
+        if (neighborCol !== null) {
+          const myOrigTrack = resizing.origTrackW[resizing.slotCol];
+          const neighborOrigTrack = resizing.origTrackW[neighborCol];
+          const maxExpandIntoNeighbor = Math.max(0, neighborOrigTrack - minColW);
+          const maxAllowedW = myOrigTrack + maxExpandIntoNeighbor;
+          nextW = Math.min(maxAllowedW, Math.max(minColW, resizing.origW + delta));
+
+          const encroach = Math.max(0, nextW - myOrigTrack);
+          const neighborId = resizing.neighborIds[neighborCol];
+          const neighborOrigWinW = resizing.origWinW[neighborCol];
+          if (neighborId && neighborOrigWinW !== null) {
+            const maxNeighborW = Math.max(minColW, neighborOrigTrack - encroach);
+            const nextNeighborW = Math.min(neighborOrigWinW, maxNeighborW);
+            patches[neighborId] = { width: Math.round(nextNeighborW) };
+          }
+        }
       }
 
       if (resizing.dir.includes('s')) {
@@ -282,10 +397,11 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
         nextH = Math.min(MAX_H, Math.max(MIN_H, resizing.origH - dy));
       }
 
-      onUpdateWindow(resizing.boardId, {
+      patches[resizing.boardId] = {
         width: Math.round(nextW),
         height: Math.round(nextH),
-      });
+      };
+      onBatchUpdateWindows(patches);
     };
 
     const onPointerUp = () => setResizing(null);
@@ -295,7 +411,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
     };
-  }, [resizing, zoneWidth, onUpdateWindow]);
+  }, [resizing, zoneWidth, onBatchUpdateWindows]);
 
   const getBoardMeta = (boardId: string) => {
     if (boardId === looseBoardId) {
@@ -329,16 +445,18 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   };
 
   const getAnchoredPosition = (win: FloatingWindowState) => {
-    const maxW = Math.max(MIN_W, zoneWidth - PAD * 2);
-    const w = Math.min(maxW, Math.max(MIN_W, win.width));
+    const { minColW, trackW, trackLeft } = getRowLayout(win.slotRow);
+    const colTrackW = trackW[win.slotCol];
+    const colLeft = trackLeft[win.slotCol];
+    const w = Math.min(colTrackW, Math.max(minColW, win.width));
     const h = Math.min(MAX_H, Math.max(MIN_H, win.height));
 
     const x =
       win.slotCol === 0
-        ? PAD
+        ? colLeft
         : win.slotCol === 2
-        ? Math.max(PAD, zoneWidth - w - PAD)
-        : Math.max(PAD, Math.round((zoneWidth - w) / 2));
+        ? colLeft + (colTrackW - w)
+        : colLeft + Math.round((colTrackW - w) / 2);
 
     const y = rowTops[win.slotRow];
 
@@ -353,15 +471,28 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     e.stopPropagation();
     e.preventDefault();
     onFocusWindow(win.boardId);
+    const { trackW, rowWins } = getRowLayout(win.slotRow);
     const { w, h } = getAnchoredPosition(win);
     setResizing({
       boardId: win.boardId,
       dir,
       slotCol: win.slotCol,
+      slotRow: win.slotRow,
       startX: e.clientX,
       startY: e.clientY,
       origW: w,
       origH: h,
+      origTrackW: trackW,
+      origWinW: [
+        rowWins[0] ? Math.min(trackW[0], rowWins[0].width) : null,
+        rowWins[1] ? Math.min(trackW[1], rowWins[1].width) : null,
+        rowWins[2] ? Math.min(trackW[2], rowWins[2].width) : null,
+      ],
+      neighborIds: [
+        rowWins[0]?.boardId || null,
+        rowWins[1]?.boardId || null,
+        rowWins[2]?.boardId || null,
+      ],
     });
   };
 

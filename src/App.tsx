@@ -2831,6 +2831,15 @@ export default function App() {
     []
   );
 
+  const batchUpdateFloatingWindows = useCallback(
+    (patches: Record<string, Partial<FloatingWindowState>>) => {
+      setFloatingWindows((prev) =>
+        prev.map((w) => (patches[w.boardId] ? { ...w, ...patches[w.boardId] } : w))
+      );
+    },
+    []
+  );
+
   const focusFloatingWindow = useCallback((boardId: string) => {
     const nextZ = ++floatingZCounterRef.current;
     setFloatingWindows((prev) =>
@@ -6891,6 +6900,7 @@ export default function App() {
                 openBoardAsFloatingWindow(boardId, colIdx, rowIdx);
               }}
               onUpdateWindow={updateFloatingWindow}
+              onBatchUpdateWindows={batchUpdateFloatingWindows}
               onFocusWindow={focusFloatingWindow}
               onCloseWindow={closeFloatingWindow}
               onMoveItem={(sourceBoardId, itemId, targetBoardId) => {
