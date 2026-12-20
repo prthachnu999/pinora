@@ -10254,7 +10254,7 @@ export default function App() {
 
       {studioPopup && (
         <div
-          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/75 backdrop-blur-md p-0 sm:p-4"
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-black/45 backdrop-blur-lg p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label="My-Personal-Space (Studio OS)"
