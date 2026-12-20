@@ -306,29 +306,26 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     const computeSlotAt = (clientX: number, clientY: number) => {
       let targetCol: FloatingSlotIndex | null = null;
       let targetRow: FloatingSlotIndex | null = null;
-      const rect = layerRef.current?.getBoundingClientRect();
-      if (
-        rect &&
-        clientX >= rect.left &&
-        clientX <= rect.left + rect.width &&
-        clientY >= rect.top + HEADER_OFFSET &&
-        clientY <= rect.top + fullGridHeight
-      ) {
-        const relX = (clientX - rect.left) / rect.width;
-        const localY = clientY - rect.top;
-        const col = (relX < 1 / 3 ? 0 : relX < 2 / 3 ? 1 : 2) as FloatingSlotIndex;
-        const row = (
-          localY < rowTops[1] - ROW_GAP / 2
-            ? 0
-            : localY < rowTops[2] - ROW_GAP / 2
-            ? 1
-            : 2
-        ) as FloatingSlotIndex;
-        const key = `${col}:${row}`;
-        if (!occupiedSlotKeys.has(key)) {
-          targetCol = col;
-          targetRow = row;
-        }
+      const slotEls = layerRef.current?.querySelectorAll<HTMLElement>('[data-plus-slot]');
+      if (slotEls && slotEls.length > 0) {
+        let bestDist = Infinity;
+        slotEls.forEach((el) => {
+          const key = el.dataset.plusSlot;
+          if (!key || occupiedSlotKeys.has(key)) return;
+          const r = el.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const cy = r.top + r.height / 2;
+          // Only highlight when pointer is directly on/right next to the "+" button (no premature green from afar)
+          if (Math.abs(clientX - cx) <= 56 && Math.abs(clientY - cy) <= 46) {
+            const dist = Math.hypot(clientX - cx, clientY - cy);
+            if (dist < bestDist) {
+              bestDist = dist;
+              const [cStr, rStr] = key.split(':');
+              targetCol = Number(cStr) as FloatingSlotIndex;
+              targetRow = Number(rStr) as FloatingSlotIndex;
+            }
+          }
+        });
       }
       return { targetCol, targetRow };
     };
@@ -695,6 +692,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
                 return (
                   <div
                     key={key}
+                    data-plus-slot={key}
                     onDragOver={(e) => {
                       if (!draggingBoardId) return;
                       e.preventDefault();
