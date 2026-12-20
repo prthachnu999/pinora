@@ -451,6 +451,7 @@ export default function App() {
   } | null>(null);
   const logoTapRef = useRef<{ count: number; lastMs: number }>({ count: 0, lastMs: 0 });
   const privateLastActiveRef = useRef<number>(Date.now());
+  const privateUnlockInPlaceRef = useRef<boolean>(false);
 
   // Multi-select mode on Home / Boards / Private Space (boards & loose items)
   const [boardSelectMode, setBoardSelectMode] = useState(false);
@@ -3282,6 +3283,7 @@ export default function App() {
   // --------------------------------------------------------------------------
 
   const closePrivateModal = useCallback(() => {
+    privateUnlockInPlaceRef.current = false;
     setPrivateModalMode(null);
     setPrivatePassInput('');
     setPrivatePassConfirm('');
@@ -3338,6 +3340,20 @@ export default function App() {
     setShowPrivatePass(false);
     setPrivateModalMode('unlock');
   }, [state.privatePasscodeHash, privateAutoLockMinutes, privateUnlocked]);
+
+  const openPrivateUnlockInPlace = useCallback(() => {
+    privateUnlockInPlaceRef.current = true;
+    setPrivatePassInput('');
+    setPrivatePassConfirm('');
+    setPrivatePassError(null);
+    setShowPrivatePass(false);
+    if (!state.privatePasscodeHash) {
+      setPrivateAutoLockDraft(privateAutoLockMinutes);
+      setPrivateModalMode('setup');
+      return;
+    }
+    setPrivateModalMode('unlock');
+  }, [state.privatePasscodeHash, privateAutoLockMinutes]);
 
   const toggleBoardPrivate = useCallback(
     (boardId: string) => {
@@ -3526,20 +3542,25 @@ export default function App() {
         }
       })();
     }
+    const keepInPlace = privateUnlockInPlaceRef.current && idsToMove.size === 0 && !(pendingItems && pendingItems.itemIds.length > 0);
     privateLastActiveRef.current = Date.now();
     setPrivateUnlocked(true);
-    setBoardSelectMode(false);
-    setSelectedBoardIds([]);
-    setSelectMode(false);
-    setSelectedItemIds([]);
-    setLooseSelectMode(false);
-    setSelectedLooseItemIds([]);
-    setSelectedBoardId(null);
-    setNav('private');
-    setQuickFilter('all');
+    if (!keepInPlace) {
+      setBoardSelectMode(false);
+      setSelectedBoardIds([]);
+      setSelectMode(false);
+      setSelectedItemIds([]);
+      setLooseSelectMode(false);
+      setSelectedLooseItemIds([]);
+      setSelectedBoardId(null);
+      setNav('private');
+      setQuickFilter('all');
+    }
     closePrivateModal();
     showToast(
-      idsToMove.size > 0
+      keepInPlace
+        ? 'ตั้งรหัสและปลดล็อกพื้นที่ส่วนตัวแล้ว — เลือกบอร์ดได้เลย'
+        : idsToMove.size > 0
         ? `ตั้งรหัสและย้าย ${idsToMove.size} บอร์ดเข้าพื้นที่ส่วนตัวแล้ว`
         : pendingItems && pendingItems.itemIds.length > 0
         ? `ตั้งรหัสและย้าย ${pendingItems.itemIds.length} รายการเข้าพื้นที่ส่วนตัวแล้ว`
@@ -3559,11 +3580,17 @@ export default function App() {
       setPrivatePassError('รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่');
       return;
     }
+    const keepInPlace = privateUnlockInPlaceRef.current;
     privateLastActiveRef.current = Date.now();
     setPrivateUnlocked(true);
-    setNav('private');
-    setQuickFilter('all');
+    if (!keepInPlace) {
+      setNav('private');
+      setQuickFilter('all');
+    }
     closePrivateModal();
+    if (keepInPlace) {
+      showToast('ปลดล็อกแล้ว — เลือกบอร์ดส่วนตัวได้เลย');
+    }
   };
 
   const handlePrivateSettingsSubmit = async (e: React.FormEvent) => {
@@ -7838,19 +7865,27 @@ export default function App() {
               </label>
               <CustomSelect
                 value={saveTargetBoardId}
-                onChange={setSaveTargetBoardId}
+                onChange={(val) => {
+                  if (val === '__unlock_private__') {
+                    openPrivateUnlockInPlace();
+                    return;
+                  }
+                  setSaveTargetBoardId(val);
+                }}
                 options={[
                   {
                     value: LOOSE_BOARD_ID,
                     label: 'หน้าหลัก (นอกบอร์ด)',
                     sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
                   },
-                  ...(privateUnlocked
+                  ...(privateUnlocked || Boolean(state.privatePasscodeHash)
                     ? [
                         {
                           value: PRIVATE_LOOSE_BOARD_ID,
                           label: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
-                          sublabel: 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว',
+                          sublabel: privateUnlocked
+                            ? 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว'
+                            : 'หยอดลงพื้นที่ส่วนตัวทันที (ไม่ต้องปลดล็อก)',
                         },
                       ]
                     : []),
@@ -7859,6 +7894,20 @@ export default function App() {
                     label: b.title,
                     sublabel: `${b.isPrivate ? 'ส่วนตัว • ' : ''}${b.items.length} รายการ`,
                   })),
+                  ...(!privateUnlocked
+                    ? [
+                        {
+                          value: '__unlock_private__',
+                          label: state.privatePasscodeHash
+                            ? 'ปลดล็อกเพื่อเลือกบอร์ดส่วนตัว...'
+                            : 'ตั้งรหัสเพื่อใช้พื้นที่ส่วนตัว...',
+                          sublabel: state.privatePasscodeHash
+                            ? 'ใส่รหัสผ่านเพื่อแสดงรายชื่อบอร์ดที่ซ่อนไว้'
+                            : 'ตั้งรหัสผ่านสำหรับพื้นที่ส่วนตัว',
+                          accent: true,
+                        },
+                      ]
+                    : []),
                   {
                     value: '__new__',
                     label: '+ สร้างบอร์ดใหม่ตรงนี้...',
@@ -8615,19 +8664,27 @@ export default function App() {
               </label>
               <CustomSelect
                 value={editItemTargetBoardId}
-                onChange={setEditItemTargetBoardId}
+                onChange={(val) => {
+                  if (val === '__unlock_private__') {
+                    openPrivateUnlockInPlace();
+                    return;
+                  }
+                  setEditItemTargetBoardId(val);
+                }}
                 options={[
                   {
                     value: LOOSE_BOARD_ID,
                     label: 'หน้าหลัก (นอกบอร์ด)',
                     sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
                   },
-                  ...(privateUnlocked
+                  ...(privateUnlocked || Boolean(state.privatePasscodeHash)
                     ? [
                         {
                           value: PRIVATE_LOOSE_BOARD_ID,
                           label: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
-                          sublabel: 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว',
+                          sublabel: privateUnlocked
+                            ? 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว'
+                            : 'ย้ายเข้าพื้นที่ส่วนตัวทันที (ไม่ต้องปลดล็อก)',
                         },
                       ]
                     : []),
@@ -8636,6 +8693,20 @@ export default function App() {
                     label: b.title,
                     sublabel: `${b.isPrivate ? 'ส่วนตัว • ' : ''}${b.items.length} รายการ`,
                   })),
+                  ...(!privateUnlocked
+                    ? [
+                        {
+                          value: '__unlock_private__',
+                          label: state.privatePasscodeHash
+                            ? 'ปลดล็อกเพื่อเลือกบอร์ดส่วนตัว...'
+                            : 'ตั้งรหัสเพื่อใช้พื้นที่ส่วนตัว...',
+                          sublabel: state.privatePasscodeHash
+                            ? 'ใส่รหัสผ่านเพื่อแสดงรายชื่อบอร์ดที่ซ่อนไว้'
+                            : 'ตั้งรหัสผ่านสำหรับพื้นที่ส่วนตัว',
+                          accent: true,
+                        },
+                      ]
+                    : []),
                 ]}
               />
             </div>
