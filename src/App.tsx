@@ -90,11 +90,15 @@ import {
   clearDriveToken,
   fetchDriveQuota,
   getDriveToken,
+  getOrCreateChildFolder,
+  getOrCreatePinoraFolder,
   getOrCreatePinoraSubfolder,
+  getOrCreatePinoraVaultFolder,
   listPinoraDriveFiles,
   LOOSE_DRIVE_FOLDER_NAME,
   moveDriveFileToSubfolder,
   moveDriveFolderScope,
+  moveDriveItemToParent,
   refreshDriveTokenFromServer,
   renameDriveFolder,
   saveDriveRefreshToken,
@@ -397,6 +401,8 @@ function formatStorageMB(mb: number): string {
 export default function App() {
   const [state, setState] = useState<PinoraState>(() => loadLocalState());
   const [authUser, setAuthUser] = useState<User | null>(null);
+  const authUserRef = useRef<User | null>(authUser);
+  authUserRef.current = authUser;
   const [syncStatus, setSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>('local');
   const [driveConnected, setDriveConnected] = useState(false);
   const [driveQuota, setDriveQuota] = useState<DriveQuotaInfo | null>(null);
@@ -1202,10 +1208,11 @@ export default function App() {
             : undefined;
 
           if (sourceItem) {
+            const currentUserId = authUserRef.current?.id;
             const { updatedItem, boardDriveFolderId } = await appendStudioFilesToItem(
               sourceItem,
               files,
-              authUser?.id,
+              currentUserId,
               driveFolder
             );
             updateState((prev) => {
@@ -1252,8 +1259,9 @@ export default function App() {
           let newItem: SavedItem;
           let boardDriveFolderId = targetBoard?.driveFolderId;
 
+          const currentUserId = authUserRef.current?.id;
           if (files.length === 1) {
-            const uploaded = await uploadMediaFile(firstFile, newItemId, authUser?.id, undefined, driveFolder);
+            const uploaded = await uploadMediaFile(firstFile, newItemId, currentUserId, undefined, driveFolder);
             if (uploaded.driveFolderId && !boardDriveFolderId) boardDriveFolderId = uploaded.driveFolderId;
             let thumb: string | undefined;
             if (firstType === 'image') {
@@ -1283,7 +1291,7 @@ export default function App() {
               mediaItems: [],
               createdAt: 'เมื่อสักครู่',
             };
-            const res = await appendStudioFilesToItem(baseItem, files, authUser?.id, driveFolder);
+            const res = await appendStudioFilesToItem(baseItem, files, currentUserId, driveFolder);
             newItem = {
               ...res.updatedItem,
               mediaItems: (res.updatedItem.mediaItems || []).filter((s) => Boolean(s.driveFileId || s.localMediaId)),
@@ -1516,8 +1524,11 @@ export default function App() {
 
     expiredBoards.forEach((b) => {
       b.items.forEach((it) => void removeMediaAssets(it, authUser?.id));
-      if (b.driveFolderId) {
-        void removeBoardDriveFolder(b.driveFolderId, authUser?.id);
+      if (b.driveFolderId || authUser?.id) {
+        void removeBoardDriveFolder(b.driveFolderId, authUser?.id, {
+          folderName: b.title,
+          isPrivate: Boolean(b.isPrivate),
+        });
       }
     });
     expiredItems.forEach((t) => {
@@ -1731,8 +1742,36 @@ export default function App() {
       const snapshot = stateRef.current;
       const activeBoards = snapshot.boards.filter((b) => !b.isTrashed);
       const boardFolderUpdates = new Map<string, string>();
+      const itemFolderUpdates = new Map<string, string>();
 
-      // Step 1: Ensure every active board has its Drive subfolder & its files are inside it
+      // Helper: keep single-file items directly inside parentFolderId, and automatically pack
+      // multi-media albums (>1 Drive file) or items with driveFolderId into their own item subfolder.
+      const syncItemDrivePlacement = async (item: SavedItem, parentFolderId: string) => {
+        const itemDriveIds = getAllItemDriveFileIds(item);
+        if (itemDriveIds.length === 0 || cancelled) return;
+        if (itemDriveIds.length > 1 || item.driveFolderId) {
+          const itemFolderId = await getOrCreateChildFolder(
+            token!,
+            parentFolderId,
+            item.title || 'อัลบั้ม',
+            item.driveFolderId
+          );
+          if (itemFolderId) {
+            await moveDriveItemToParent(token!, itemFolderId, parentFolderId);
+            for (const fid of itemDriveIds) {
+              if (cancelled) break;
+              await moveDriveItemToParent(token!, fid, itemFolderId);
+            }
+            if (item.driveFolderId !== itemFolderId) {
+              itemFolderUpdates.set(item.id, itemFolderId);
+            }
+          }
+        } else {
+          await moveDriveItemToParent(token!, itemDriveIds[0], parentFolderId);
+        }
+      };
+
+      // Step 1: Ensure every active board has its Drive subfolder & its items/albums are neatly organized
       for (const board of activeBoards) {
         if (cancelled) return;
         try {
@@ -1753,19 +1792,8 @@ export default function App() {
               await setDriveFolderColor(folderId, board.color, token);
             }
             for (const item of board.items) {
-              const itemDriveIds = getAllItemDriveFileIds(item);
-              if (itemDriveIds.length === 0 || cancelled) continue;
-              for (const fid of itemDriveIds) {
-                if (cancelled) break;
-                await moveDriveFileToSubfolder(
-                  fid,
-                  token,
-                  uidForDrive,
-                  board.title,
-                  folderId,
-                  isPrivateBoard
-                );
-              }
+              if (cancelled) break;
+              await syncItemDrivePlacement(item, folderId);
             }
           }
         } catch (err) {
@@ -1781,20 +1809,31 @@ export default function App() {
       }
 
       // Step 2: Keep Home (loose) items in "Pinora Media" root and Private (loose) items in "Pinora Media/.vault"
-      for (const item of snapshot.looseItems ?? []) {
-        const itemDriveIds = getAllItemDriveFileIds(item);
-        if (itemDriveIds.length === 0 || cancelled) continue;
-        for (const fid of itemDriveIds) {
-          if (cancelled) break;
-          await moveDriveFileToSubfolder(fid, token, uidForDrive, undefined, undefined, false);
+      // (with automatic item subfolders for multi-media albums)
+      const looseWithDrive = (snapshot.looseItems ?? []).filter((it) => getAllItemDriveFileIds(it).length > 0);
+      if (looseWithDrive.length > 0 && !cancelled) {
+        try {
+          const rootFolderId = await getOrCreatePinoraFolder(token, uidForDrive);
+          for (const item of looseWithDrive) {
+            if (cancelled) break;
+            await syncItemDrivePlacement(item, rootFolderId);
+          }
+        } catch {
+          // Ignore root sync errors
         }
       }
-      for (const item of snapshot.privateLooseItems ?? []) {
-        const itemDriveIds = getAllItemDriveFileIds(item);
-        if (itemDriveIds.length === 0 || cancelled) continue;
-        for (const fid of itemDriveIds) {
-          if (cancelled) break;
-          await moveDriveFileToSubfolder(fid, token, uidForDrive, undefined, undefined, true);
+      const privateLooseWithDrive = (snapshot.privateLooseItems ?? []).filter(
+        (it) => getAllItemDriveFileIds(it).length > 0
+      );
+      if (privateLooseWithDrive.length > 0 && !cancelled) {
+        try {
+          const vaultFolderId = await getOrCreatePinoraVaultFolder(token, uidForDrive);
+          for (const item of privateLooseWithDrive) {
+            if (cancelled) break;
+            await syncItemDrivePlacement(item, vaultFolderId);
+          }
+        } catch {
+          // Ignore vault sync errors
         }
       }
 
@@ -1900,7 +1939,13 @@ export default function App() {
         );
       });
 
-      if (boardFolderUpdates.size > 0 || recoveredEntries.length > 0 || hasThumbRefresh || hasSlideDuplicateGhost) {
+      if (
+        boardFolderUpdates.size > 0 ||
+        itemFolderUpdates.size > 0 ||
+        recoveredEntries.length > 0 ||
+        hasThumbRefresh ||
+        hasSlideDuplicateGhost
+      ) {
         let actuallyRecoveredCount = 0;
         updateState((prev) => {
           // Recompute live Drive IDs against latest `prev` so concurrent auto-archive uploads never duplicate!
@@ -1931,9 +1976,16 @@ export default function App() {
             );
 
           const refreshItemThumb = (it: SavedItem): SavedItem => {
-            if (!it.driveFileId) return it;
-            const fresh = freshDriveThumbs.get(it.driveFileId);
-            return shouldRefreshThumb(it.thumbnail, fresh) ? { ...it, thumbnail: fresh } : it;
+            const nextItemFolderId = itemFolderUpdates.get(it.id);
+            const fresh = it.driveFileId ? freshDriveThumbs.get(it.driveFileId) : undefined;
+            const needThumb = Boolean(it.driveFileId && shouldRefreshThumb(it.thumbnail, fresh));
+            const needFolder = Boolean(nextItemFolderId && it.driveFolderId !== nextItemFolderId);
+            if (!needThumb && !needFolder) return it;
+            return {
+              ...it,
+              ...(needThumb ? { thumbnail: fresh } : {}),
+              ...(needFolder ? { driveFolderId: nextItemFolderId } : {}),
+            };
           };
           const nextBoards = prev.boards.map((b) => {
             const fid = boardFolderUpdates.get(b.id);
@@ -3181,8 +3233,11 @@ export default function App() {
       targetBoard.items.forEach((it) => {
         void removeMediaAssets(it, authUser?.id);
       });
-      if (targetBoard.driveFolderId) {
-        void removeBoardDriveFolder(targetBoard.driveFolderId, authUser?.id);
+      if (targetBoard.driveFolderId || authUser?.id) {
+        void removeBoardDriveFolder(targetBoard.driveFolderId, authUser?.id, {
+          folderName: targetBoard.title,
+          isPrivate: Boolean(targetBoard.isPrivate),
+        });
       }
     }
     updateState((prev) => ({
@@ -3207,11 +3262,17 @@ export default function App() {
     };
     updateState((prev) => ({
       ...prev,
-      boards: prev.boards.map((b) =>
-        b.id !== boardId
-          ? b
-          : { ...b, items: b.items.filter((it) => it.id !== itemId), updatedAt: 'อัปเดตเมื่อสักครู่' }
-      ),
+      boards: prev.boards.map((b) => {
+        if (b.id !== boardId) return b;
+        const remaining = b.items.filter((it) => it.id !== itemId);
+        const nextCover =
+          remaining.length === 0
+            ? undefined
+            : b.coverImage && targetItem.thumbnail === b.coverImage
+            ? remaining.find((it) => it.thumbnail)?.thumbnail
+            : b.coverImage;
+        return { ...b, items: remaining, coverImage: nextCover, updatedAt: 'อัปเดตเมื่อสักครู่' };
+      }),
       trashedItems: [trashedEntry, ...(prev.trashedItems ?? [])],
     }));
     showToast('ย้ายรายการไปที่ถังขยะแล้ว');
@@ -3687,11 +3748,29 @@ export default function App() {
           const token = getDriveToken(uidForDrive) || (await refreshDriveTokenFromServer(uidForDrive));
           if (!token) return;
           const newFolderUpdates = new Map<string, string>();
+          const movedItemFolderUpdates = new Map<string, string>();
           for (const group of driveGroups) {
             const targetFolderName = group.destBoard ? group.destBoard.title : undefined;
             let resolvedId = group.destBoard?.driveFolderId;
             for (const it of group.items) {
-              const idsToMove = it.driveFolderId ? [it.driveFolderId] : getAllItemDriveFileIds(it);
+              const allDriveIds = getAllItemDriveFileIds(it);
+              if (!it.driveFolderId && allDriveIds.length > 1) {
+                const destParentId = targetFolderName
+                  ? await getOrCreatePinoraSubfolder(token, uidForDrive, targetFolderName, resolvedId, group.isPrivate)
+                  : group.isPrivate
+                  ? await getOrCreatePinoraVaultFolder(token, uidForDrive)
+                  : await getOrCreatePinoraFolder(token, uidForDrive);
+                if (targetFolderName && destParentId && !resolvedId) resolvedId = destParentId;
+                const itemSubId = await getOrCreateChildFolder(token, destParentId, it.title || 'อัลบั้ม');
+                if (itemSubId) {
+                  for (const fid of allDriveIds) {
+                    await moveDriveItemToParent(token, fid, itemSubId);
+                  }
+                  movedItemFolderUpdates.set(it.id, itemSubId);
+                  continue;
+                }
+              }
+              const idsToMove = it.driveFolderId ? [it.driveFolderId] : allDriveIds;
               for (const fid of idsToMove) {
                 const movedId = await moveDriveFileToSubfolder(
                   fid,
@@ -3708,12 +3787,23 @@ export default function App() {
               newFolderUpdates.set(group.destBoard.id, resolvedId);
             }
           }
-          if (newFolderUpdates.size > 0) {
+          if (newFolderUpdates.size > 0 || movedItemFolderUpdates.size > 0) {
+            const applyItemFolder = (it: SavedItem) => {
+              const fid = movedItemFolderUpdates.get(it.id);
+              return fid && it.driveFolderId !== fid ? { ...it, driveFolderId: fid } : it;
+            };
             updateState((prev) => ({
               ...prev,
+              looseItems: (prev.looseItems ?? []).map(applyItemFolder),
+              privateLooseItems: (prev.privateLooseItems ?? []).map(applyItemFolder),
               boards: prev.boards.map((b) => {
                 const fid = newFolderUpdates.get(b.id);
-                return fid && !b.driveFolderId ? { ...b, driveFolderId: fid } : b;
+                const nextItems = movedItemFolderUpdates.size > 0 ? b.items.map(applyItemFolder) : b.items;
+                return fid && !b.driveFolderId
+                  ? { ...b, driveFolderId: fid, items: nextItems }
+                  : movedItemFolderUpdates.size > 0
+                  ? { ...b, items: nextItems }
+                  : b;
               }),
             }));
           }
@@ -3775,8 +3865,11 @@ export default function App() {
       b.items.forEach((it) => {
         void removeMediaAssets(it, authUser?.id);
       });
-      if (b.driveFolderId) {
-        void removeBoardDriveFolder(b.driveFolderId, authUser?.id);
+      if (b.driveFolderId || authUser?.id) {
+        void removeBoardDriveFolder(b.driveFolderId, authUser?.id, {
+          folderName: b.title,
+          isPrivate: Boolean(b.isPrivate),
+        });
       }
     });
     trashedItemsList.forEach((entry) => {
@@ -4404,23 +4497,50 @@ export default function App() {
         }
         if (fromBoardId !== toBoardId && itemDriveIdsToMove.length > 0) {
           let resolvedFolderId = destBoard?.driveFolderId;
-          for (const fid of itemDriveIdsToMove) {
-            const movedFolderId = await moveDriveFileToSubfolder(
-              fid,
-              token,
-              uidForDrive,
-              targetFolderName,
-              resolvedFolderId,
-              targetIsPrivate
-            );
-            if (movedFolderId && !resolvedFolderId) resolvedFolderId = movedFolderId;
+          let packedItemFolderId: string | undefined;
+          if (!item.driveFolderId && itemDriveIdsToMove.length > 1) {
+            const destParentId = targetFolderName
+              ? await getOrCreatePinoraSubfolder(token, uidForDrive, targetFolderName, resolvedFolderId, targetIsPrivate)
+              : targetIsPrivate
+              ? await getOrCreatePinoraVaultFolder(token, uidForDrive)
+              : await getOrCreatePinoraFolder(token, uidForDrive);
+            if (targetFolderName && destParentId && !resolvedFolderId) resolvedFolderId = destParentId;
+            const itemSubId = await getOrCreateChildFolder(token, destParentId, updatedItem.title || 'อัลบั้ม');
+            if (itemSubId) {
+              for (const fid of itemDriveIdsToMove) {
+                await moveDriveItemToParent(token, fid, itemSubId);
+              }
+              packedItemFolderId = itemSubId;
+            }
           }
-          if (resolvedFolderId && destBoard && !destBoard.driveFolderId) {
+          if (!packedItemFolderId) {
+            for (const fid of itemDriveIdsToMove) {
+              const movedFolderId = await moveDriveFileToSubfolder(
+                fid,
+                token,
+                uidForDrive,
+                targetFolderName,
+                resolvedFolderId,
+                targetIsPrivate
+              );
+              if (movedFolderId && !resolvedFolderId) resolvedFolderId = movedFolderId;
+            }
+          }
+          if ((resolvedFolderId && destBoard && !destBoard.driveFolderId) || packedItemFolderId) {
+            const applyPacked = (it: SavedItem) =>
+              packedItemFolderId && it.id === item.id ? { ...it, driveFolderId: packedItemFolderId } : it;
             updateState((prev) => ({
               ...prev,
-              boards: prev.boards.map((b) =>
-                b.id === destBoard.id && !b.driveFolderId ? { ...b, driveFolderId: resolvedFolderId } : b
-              ),
+              looseItems: (prev.looseItems ?? []).map(applyPacked),
+              privateLooseItems: (prev.privateLooseItems ?? []).map(applyPacked),
+              boards: prev.boards.map((b) => ({
+                ...b,
+                driveFolderId:
+                  resolvedFolderId && destBoard && b.id === destBoard.id && !b.driveFolderId
+                    ? resolvedFolderId
+                    : b.driveFolderId,
+                items: packedItemFolderId ? b.items.map(applyPacked) : b.items,
+              })),
             }));
           }
         }
@@ -5335,15 +5455,25 @@ export default function App() {
     }));
     updateState((prev) => ({
       ...prev,
-      boards: prev.boards.map((b) =>
-        b.id === boardId
-          ? {
-              ...b,
-              items: b.items.filter((it) => !selectedItemIds.includes(it.id)),
-              updatedAt: 'อัปเดตเมื่อสักครู่',
-            }
-          : b
-      ),
+      boards: prev.boards.map((b) => {
+        if (b.id !== boardId) return b;
+        const remaining = b.items.filter((it) => !selectedItemIds.includes(it.id));
+        const removedThumbs = new Set(
+          targets.filter((it) => it.thumbnail).map((it) => it.thumbnail!)
+        );
+        const nextCover =
+          remaining.length === 0
+            ? undefined
+            : b.coverImage && removedThumbs.has(b.coverImage)
+            ? remaining.find((it) => it.thumbnail)?.thumbnail
+            : b.coverImage;
+        return {
+          ...b,
+          items: remaining,
+          coverImage: nextCover,
+          updatedAt: 'อัปเดตเมื่อสักครู่',
+        };
+      }),
       trashedItems: [...trashedEntries, ...(prev.trashedItems ?? [])],
     }));
     const count = targets.length;
@@ -6757,13 +6887,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setStorageModalOpen(true)}
-                  className="flex flex-col items-start border-l border-white/10 pl-3 sm:pl-4 py-1 -my-1 pr-2 rounded-xl hover:bg-white/[0.06] transition-colors text-left cursor-pointer"
+                  className="flex flex-col items-start min-w-0 border-l border-white/10 pl-2.5 sm:pl-4 py-1 -my-1 pr-1.5 sm:pr-2 rounded-xl hover:bg-white/[0.06] transition-colors text-left cursor-pointer"
                   title="คลิกเพื่อดูรายละเอียดพื้นที่เก็บข้อมูล"
                 >
                   <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-200 flex items-center justify-center mb-1.5">
                     <Layers className="w-4 h-4" />
                   </div>
-                  <div className="text-[15px] sm:text-[17px] font-bold text-zinc-100 leading-none whitespace-nowrap tabular-nums">
+                  <div className="text-[13.5px] sm:text-[17px] font-bold text-zinc-100 leading-none whitespace-nowrap tabular-nums">
                     {heroStats.usedLabel}
                   </div>
                   <div className="text-[11px] text-zinc-400 mt-1">ขนาดไฟล์รวม</div>

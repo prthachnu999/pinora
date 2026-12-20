@@ -157,10 +157,12 @@ export function MediaViewerModal({
   const ytId = item?.url ? extractYouTubeId(item.url) : null;
 
   const activeMediaItems = useMemo<ExtractedMediaItem[]>(() => {
-    if (!item || isHostedLocalOrCloudFile || ytId) return [];
+    if (!item || ytId || previewFile) return [];
     const list = liveMediaItems ?? item.mediaItems ?? [];
-    return list.filter((m) => Boolean(m?.url));
-  }, [item, isHostedLocalOrCloudFile, ytId, liveMediaItems]);
+    const playable = list.filter((m) => Boolean(m?.url || m?.driveFileId || m?.localMediaId));
+    if (isHostedLocalOrCloudFile && playable.length <= 1) return [];
+    return playable;
+  }, [item, isHostedLocalOrCloudFile, ytId, previewFile, liveMediaItems]);
 
   const safeSlideIndex =
     activeMediaItems.length > 0 ? Math.min(slideIndex, activeMediaItems.length - 1) : 0;
@@ -741,19 +743,31 @@ export function MediaViewerModal({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!canZoomCurrentView) return;
-    const target = e.target as Element | null;
-    // Allow normal scrolling inside caption box / filmstrip without hijacking into zoom
-    if (target?.closest('[data-viewer-ui="true"], button, a, input, textarea')) return;
-    e.preventDefault();
-    setIsWheeling(true);
-    if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
-    wheelTimerRef.current = window.setTimeout(() => setIsWheeling(false), 120);
+  const wheelStateRef = useRef({ canZoomCurrentView, zoom, applyZoom });
+  wheelStateRef.current = { canZoomCurrentView, zoom, applyZoom };
 
-    const factor = Math.exp(-e.deltaY * 0.0018);
-    applyZoom(zoom * factor, e.clientX, e.clientY);
-  };
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      const { canZoomCurrentView: canZoom, zoom: curZoom, applyZoom: doZoom } = wheelStateRef.current;
+      if (!canZoom) return;
+      const target = e.target as Element | null;
+      // Allow normal scrolling inside caption box / filmstrip without hijacking into zoom
+      if (target?.closest('[data-viewer-ui="true"], button, a, input, textarea')) return;
+      e.preventDefault();
+      setIsWheeling(true);
+      if (wheelTimerRef.current) window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = window.setTimeout(() => setIsWheeling(false), 120);
+
+      const factor = Math.exp(-e.deltaY * 0.0018);
+      doZoom(curZoom * factor, e.clientX, e.clientY);
+    };
+    stageEl.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => {
+      stageEl.removeEventListener('wheel', onNativeWheel);
+    };
+  }, [itemId]);
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!canZoomCurrentView) return;
@@ -1010,7 +1024,6 @@ export function MediaViewerModal({
         onClick={(e) => {
           if (e.target === e.currentTarget && zoom <= 1) onClose();
         }}
-        onWheel={handleWheel}
         onDoubleClick={handleDoubleClick}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1356,10 +1369,10 @@ export function MediaViewerModal({
               >
                 {activeMediaItems.map((m, idx) => {
                   const isCurrent = idx === safeSlideIndex;
-                  const thumbSrc = m.kind === 'image' ? m.url : m.thumb;
+                  const thumbSrc = m.thumb || (m.kind === 'image' ? m.url : undefined);
                   return (
                     <button
-                      key={`${m.url}-${idx}`}
+                      key={`${m.driveFileId || m.localMediaId || m.url || 'slide'}-${idx}`}
                       type="button"
                       onClick={() => setSlideIndex(idx)}
                       className={`relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border transition-all ${

@@ -268,6 +268,34 @@ export async function getOrCreatePinoraSubfolder(
   return created.id;
 }
 
+export async function findPinoraSubfolderId(
+  accessToken: string,
+  userId: string,
+  subfolderName: string,
+  isPrivate = false
+): Promise<string | null> {
+  const cleanName = sanitizeDriveFolderName(subfolderName);
+  const parentId = isPrivate
+    ? await getOrCreatePinoraVaultFolder(accessToken, userId)
+    : await getOrCreatePinoraFolder(accessToken, userId);
+  const escapedName = cleanName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const q = encodeURIComponent(
+    `name = '${escapedName}' and '${parentId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+  );
+  const searchRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (searchRes.status === 401 || searchRes.status === 403) {
+    clearDriveToken();
+    throw new Error('DRIVE_AUTH_EXPIRED');
+  }
+  if (!searchRes.ok) return null;
+  const data = (await searchRes.json()) as { files?: { id: string }[] };
+  const foundId = data.files?.[0]?.id || null;
+  return foundId && foundId !== parentId ? foundId : null;
+}
+
 export async function getOrCreateChildFolder(
   accessToken: string,
   parentFolderId: string,

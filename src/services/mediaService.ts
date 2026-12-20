@@ -2,6 +2,7 @@ import { supabase } from '../lib/supabase';
 import {
   deleteDriveFile,
   fetchDriveFileBlob,
+  findPinoraSubfolderId,
   getDriveToken,
   getOrCreateChildFolder,
   getOrCreatePinoraFolder,
@@ -806,10 +807,47 @@ async function deleteDriveResourceWithRetry(
 
 export async function removeBoardDriveFolder(
   driveFolderId?: string,
-  userId?: string | null
+  userId?: string | null,
+  fallback?: { folderName?: string; isPrivate?: boolean }
 ): Promise<void> {
-  if (!driveFolderId) return;
-  await deleteDriveResourceWithRetry(driveFolderId, userId);
+  if (driveFolderId) {
+    await deleteDriveResourceWithRetry(driveFolderId, userId);
+    return;
+  }
+  if (!userId || !fallback?.folderName?.trim()) return;
+  let token = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+  if (!token) return;
+  try {
+    const foundId = await findPinoraSubfolderId(
+      token,
+      userId,
+      fallback.folderName,
+      Boolean(fallback.isPrivate)
+    );
+    if (foundId) {
+      await deleteDriveResourceWithRetry(foundId, userId, token);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+      const renewed = await refreshDriveTokenFromServer(userId);
+      if (renewed) {
+        token = renewed;
+        try {
+          const foundId = await findPinoraSubfolderId(
+            token,
+            userId,
+            fallback.folderName,
+            Boolean(fallback.isPrivate)
+          );
+          if (foundId) {
+            await deleteDriveResourceWithRetry(foundId, userId, token);
+          }
+        } catch {
+          // Ignore second failure
+        }
+      }
+    }
+  }
 }
 
 export async function removeMediaAssets(item: SavedItem, userId?: string | null): Promise<void> {
