@@ -176,6 +176,17 @@ export function MediaViewerModal({
     setPan({ x: 0, y: 0 });
   };
 
+  const clampPan = (x: number, y: number, targetZoom: number) => {
+    if (targetZoom <= 1 || !stageRef.current) return { x: 0, y: 0 };
+    const rect = stageRef.current.getBoundingClientRect();
+    const maxX = Math.max(0, (rect.width * (targetZoom - 1)) / 2);
+    const maxY = Math.max(0, (rect.height * (targetZoom - 1)) / 2);
+    return {
+      x: Math.min(maxX, Math.max(-maxX, x)),
+      y: Math.min(maxY, Math.max(-maxY, y)),
+    };
+  };
+
   const applyZoom = (nextZoom: number, focalClientX?: number, focalClientY?: number) => {
     const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, +nextZoom.toFixed(3)));
     if (clamped <= 1) {
@@ -191,10 +202,9 @@ export function MediaViewerModal({
       const dx = focalClientX - cx;
       const dy = focalClientY - cy;
       const ratio = clamped / zoom;
-      setPan((prev) => ({
-        x: dx - (dx - prev.x) * ratio,
-        y: dy - (dy - prev.y) * ratio,
-      }));
+      setPan((prev) => clampPan(dx - (dx - prev.x) * ratio, dy - (dy - prev.y) * ratio, clamped));
+    } else {
+      setPan((prev) => clampPan(prev.x, prev.y, clamped));
     }
     setZoom(clamped);
   };
@@ -696,6 +706,8 @@ export function MediaViewerModal({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canZoomCurrentView || zoom <= 1) return;
     if (e.button !== 0) return;
+    const target = e.target as Element | null;
+    if (target?.closest('button, a, input, textarea, video, audio')) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsPanning(true);
@@ -711,10 +723,7 @@ export function MediaViewerModal({
     if (!isPanning || !panStartRef.current) return;
     const dx = e.clientX - panStartRef.current.x;
     const dy = e.clientY - panStartRef.current.y;
-    setPan({
-      x: panStartRef.current.panX + dx,
-      y: panStartRef.current.panY + dy,
-    });
+    setPan(clampPan(panStartRef.current.panX + dx, panStartRef.current.panY + dy, zoom));
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -741,6 +750,9 @@ export function MediaViewerModal({
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!canZoomCurrentView) return;
+    const target = e.target as Element | null;
+    // Only zoom when double-clicking directly on the image itself (never on < > arrows, thumbnails, or buttons)
+    if (!target || target.tagName !== 'IMG' || target.closest('button, a')) return;
     e.stopPropagation();
     if (zoom > 1.05) {
       resetView();
@@ -1040,6 +1052,7 @@ export function MediaViewerModal({
               }
             }}
             onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
             className="fixed left-2 sm:left-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
           >
             <ChevronLeft className="w-5 h-5 sm:w-6 sm:h-6" />
@@ -1065,6 +1078,7 @@ export function MediaViewerModal({
               }
             }}
             onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
             className="fixed right-2 sm:right-5 top-1/2 -translate-y-1/2 z-20 w-9 h-9 sm:w-11 sm:h-11 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center shadow-xl transition-all"
           >
             <ChevronRight className="w-5 h-5 sm:w-6 sm:h-6" />
