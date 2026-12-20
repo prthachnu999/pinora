@@ -112,9 +112,9 @@ import { MediaViewerModal } from './components/MediaViewerModal';
 import { BoardWorkspaceModal, type WorkspaceLayoutMode } from './components/BoardWorkspaceModal';
 import {
   FloatingBoardWindows,
+  computeFloatingRowMetrics,
   type FloatingSlotIndex,
   type FloatingWindowState,
-  type ZoneRect,
 } from './components/FloatingBoardWindows';
 import { CustomSelect, type CustomSelectOption } from './components/CustomSelect';
 import { SmartThumb } from './components/SmartThumb';
@@ -538,7 +538,6 @@ export default function App() {
   const [dragOverItemId, setDragOverItemId] = useState<string | null>(null);
   const boardGridRef = useRef<HTMLElement | null>(null);
   const boardZoneRef = useRef<HTMLDivElement | null>(null);
-  const [boardZoneRect, setBoardZoneRect] = useState<ZoneRect | null>(null);
   const [showFloatingPlusOverlay, setShowFloatingPlusOverlay] = useState(false);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
@@ -2647,45 +2646,11 @@ export default function App() {
     return fallback;
   };
 
-  // Measure the "บอร์ดทั้งหมด" zone bounds so '+' slots & locked floating windows stay strictly inside it
-  useEffect(() => {
-    const measureZone = () => {
-      const el = boardZoneRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width < 160) return;
-      const vh = window.innerHeight;
-      const height = Math.max(rect.height, vh - rect.top - 12);
-      setBoardZoneRect((prev) => {
-        const next: ZoneRect = {
-          left: Math.round(rect.left),
-          top: Math.round(rect.top),
-          width: Math.round(rect.width),
-          height: Math.round(height),
-        };
-        if (
-          prev &&
-          Math.abs(prev.left - next.left) < 2 &&
-          Math.abs(prev.top - next.top) < 2 &&
-          Math.abs(prev.width - next.width) < 2 &&
-          Math.abs(prev.height - next.height) < 2
-        ) {
-          return prev;
-        }
-        return next;
-      });
-    };
-
-    measureZone();
-    const raf = window.requestAnimationFrame(measureZone);
-    window.addEventListener('resize', measureZone);
-    window.addEventListener('scroll', measureZone, true);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener('resize', measureZone);
-      window.removeEventListener('scroll', measureZone, true);
-    };
-  }, [nav, selectedBoardId, showFloatingPlusOverlay, draggingBoardId, floatingWindows.length]);
+  const floatingMetrics = computeFloatingRowMetrics(floatingWindows);
+  const floatingZoneMinHeight =
+    showFloatingPlusOverlay && Boolean(draggingBoardId)
+      ? floatingMetrics.fullGridHeight
+      : floatingMetrics.openBottom;
 
   // Restore locked floating window slots & sizes per account
   useEffect(() => {
@@ -2797,16 +2762,14 @@ export default function App() {
     rowIdx?: FloatingSlotIndex
   ) => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const zoneW = boardZoneRect?.width || vw - 32;
-    const zoneH = boardZoneRect?.height || vh - 120;
+    const zoneW = boardZoneRef.current?.clientWidth || vw - 32;
     const saved = floatingSavedBoundsRef.current[boardId];
     const defaultW = saved
-      ? Math.min(Math.max(280, zoneW - 20), Math.max(280, saved.width))
-      : Math.min(440, Math.max(300, Math.floor(zoneW * 0.34)));
+      ? Math.min(Math.max(240, zoneW - 16), Math.max(240, saved.width))
+      : Math.min(390, Math.max(280, Math.floor(zoneW * 0.31)));
     const defaultH = saved
-      ? Math.min(Math.max(220, zoneH - 20), Math.max(220, saved.height))
-      : Math.min(380, Math.max(260, Math.floor(zoneH * 0.44)));
+      ? Math.min(720, Math.max(180, saved.height))
+      : 310;
 
     const nextZ = ++floatingZCounterRef.current;
     setFloatingWindows((prev) => {
@@ -6666,7 +6629,11 @@ export default function App() {
               )}
             </section>
           ) : (
-            <div ref={boardZoneRef} className="space-y-3">
+            <div
+              ref={boardZoneRef}
+              className="relative space-y-3"
+              style={floatingZoneMinHeight > 0 ? { minHeight: `${floatingZoneMinHeight}px` } : undefined}
+            >
               {nav !== 'trash' && nav !== 'archive' && visibleBoards.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -6906,6 +6873,65 @@ export default function App() {
                 ลากไปชนขอบหน้าจอเพื่อเปิดจุด <span className="text-emerald-400 font-bold">+</span> วางเป็นกล่องลอย
               </div>
             )}
+            <FloatingBoardWindows
+              windows={floatingWindows}
+              boards={selectableBoards}
+              looseBoardId={LOOSE_BOARD_ID}
+              privateLooseBoardId={PRIVATE_LOOSE_BOARD_ID}
+              looseItems={looseItems}
+              privateLooseItems={privateLooseItems}
+              privateUnlocked={privateUnlocked}
+              showPlusOverlay={showFloatingPlusOverlay}
+              draggingBoardId={draggingBoardId}
+              externalDraggingItem={draggingLooseItem}
+              onDropBoardOnPlusSlot={(boardId, colIdx, rowIdx) => {
+                setDraggingBoardId(null);
+                setDragOverBoardId(null);
+                setShowFloatingPlusOverlay(false);
+                openBoardAsFloatingWindow(boardId, colIdx, rowIdx);
+              }}
+              onUpdateWindow={updateFloatingWindow}
+              onFocusWindow={focusFloatingWindow}
+              onCloseWindow={closeFloatingWindow}
+              onMoveItem={(sourceBoardId, itemId, targetBoardId) => {
+                const srcBoard = state.boards.find((b) => b.id === sourceBoardId);
+                const dstBoard = state.boards.find((b) => b.id === targetBoardId);
+                const srcPrivate =
+                  sourceBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(srcBoard?.isPrivate);
+                const dstPrivate =
+                  targetBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(dstBoard?.isPrivate);
+                if (srcPrivate !== dstPrivate) {
+                  const dstName =
+                    targetBoardId === LOOSE_BOARD_ID
+                      ? 'หน้าหลัก (นอกบอร์ด)'
+                      : targetBoardId === PRIVATE_LOOSE_BOARD_ID
+                      ? 'พื้นที่ส่วนตัว (นอกบอร์ด)'
+                      : dstBoard?.title || 'ปลายทาง';
+                  setConfirmDelete({
+                    title: dstPrivate
+                      ? `ย้ายรายการเข้าพื้นที่ส่วนตัว (${dstName})?`
+                      : `นำรายการออกจากพื้นที่ส่วนตัวไปที่ "${dstName}"?`,
+                    description: dstPrivate
+                      ? 'รายการนี้จะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู'
+                      : 'รายการนี้จะกลับมาแสดงที่พื้นที่ปกติตามปกติ',
+                    confirmLabel: dstPrivate ? 'ย้ายเข้าส่วนตัว' : 'นำออกจากส่วนตัว',
+                    variant: 'primary',
+                    icon: dstPrivate ? 'lock' : 'unlock',
+                    onConfirm: () =>
+                      handleBulkMoveBoardItems(sourceBoardId, [itemId], targetBoardId),
+                  });
+                } else {
+                  handleBulkMoveBoardItems(sourceBoardId, [itemId], targetBoardId);
+                }
+              }}
+              onClearExternalDrag={() => {
+                setDraggingLooseItem(null);
+                setDragOverBoardId(null);
+              }}
+              onOpenViewer={(item, list) => openItemViewer(item, list)}
+              onOpenEdit={(boardId, item) => openEditItem(boardId, item)}
+              onAddItem={(boardId) => openUniversalSave(boardId)}
+            />
             </div>
           )}
 
@@ -8260,64 +8286,7 @@ export default function App() {
         onUnlockPrivateInPlace={openPrivateUnlockInPlace}
       />
 
-      {/* FLOATING BOARD WINDOWS + LOCKED 3x3 '+' SLOTS INSIDE BOARDS ZONE */}
-      <FloatingBoardWindows
-        windows={floatingWindows}
-        boards={selectableBoards}
-        looseBoardId={LOOSE_BOARD_ID}
-        privateLooseBoardId={PRIVATE_LOOSE_BOARD_ID}
-        looseItems={looseItems}
-        privateLooseItems={privateLooseItems}
-        privateUnlocked={privateUnlocked}
-        zoneRect={boardZoneRect}
-        showPlusOverlay={showFloatingPlusOverlay}
-        draggingBoardId={draggingBoardId}
-        externalDraggingItem={draggingLooseItem}
-        onDropBoardOnPlusSlot={(boardId, colIdx, rowIdx) => {
-          setDraggingBoardId(null);
-          setDragOverBoardId(null);
-          setShowFloatingPlusOverlay(false);
-          openBoardAsFloatingWindow(boardId, colIdx, rowIdx);
-        }}
-        onUpdateWindow={updateFloatingWindow}
-        onFocusWindow={focusFloatingWindow}
-        onCloseWindow={closeFloatingWindow}
-        onMoveItem={(sourceBoardId, itemId, targetBoardId) => {
-          const srcBoard = state.boards.find((b) => b.id === sourceBoardId);
-          const dstBoard = state.boards.find((b) => b.id === targetBoardId);
-          const srcPrivate = sourceBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(srcBoard?.isPrivate);
-          const dstPrivate = targetBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(dstBoard?.isPrivate);
-          if (srcPrivate !== dstPrivate) {
-            const dstName =
-              targetBoardId === LOOSE_BOARD_ID
-                ? 'หน้าหลัก (นอกบอร์ด)'
-                : targetBoardId === PRIVATE_LOOSE_BOARD_ID
-                ? 'พื้นที่ส่วนตัว (นอกบอร์ด)'
-                : dstBoard?.title || 'ปลายทาง';
-            setConfirmDelete({
-              title: dstPrivate
-                ? `ย้ายรายการเข้าพื้นที่ส่วนตัว (${dstName})?`
-                : `นำรายการออกจากพื้นที่ส่วนตัวไปที่ "${dstName}"?`,
-              description: dstPrivate
-                ? 'รายการนี้จะถูกซ่อนไว้ในพื้นที่ส่วนตัวและต้องใช้รหัสผ่านในการเข้าดู'
-                : 'รายการนี้จะกลับมาแสดงที่พื้นที่ปกติตามปกติ',
-              confirmLabel: dstPrivate ? 'ย้ายเข้าส่วนตัว' : 'นำออกจากส่วนตัว',
-              variant: 'primary',
-              icon: dstPrivate ? 'lock' : 'unlock',
-              onConfirm: () => handleBulkMoveBoardItems(sourceBoardId, [itemId], targetBoardId),
-            });
-          } else {
-            handleBulkMoveBoardItems(sourceBoardId, [itemId], targetBoardId);
-          }
-        }}
-        onClearExternalDrag={() => {
-          setDraggingLooseItem(null);
-          setDragOverBoardId(null);
-        }}
-        onOpenViewer={(item, list) => openItemViewer(item, list)}
-        onOpenEdit={(boardId, item) => openEditItem(boardId, item)}
-        onAddItem={(boardId) => openUniversalSave(boardId)}
-      />
+
 
       {/* MODAL 2: CREATE NEW BOARD */}
       {createBoardOpen && (
