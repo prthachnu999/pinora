@@ -133,7 +133,7 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
   onAddItem,
 }) => {
   const layerRef = useRef<HTMLDivElement | null>(null);
-  const dragPointerYRef = useRef<number | null>(null);
+  const dragPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const [zoneWidth, setZoneWidth] = useState<number>(1100);
   const [hoverPlusKey, setHoverPlusKey] = useState<string | null>(null);
   const [internalDrag, setInternalDrag] = useState<{
@@ -198,27 +198,42 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     onRepositioningChange?.(Boolean(repositioning?.active));
   }, [repositioning?.active, onRepositioningChange]);
 
-  // Auto-scroll page smoothly up/down when dragging a board card or floating window near viewport edges
+  // Auto-scroll + Mouse Wheel + Touch support when dragging a board card or repositioning a floating window
   useEffect(() => {
     if (!showingSlots) {
-      dragPointerYRef.current = null;
+      dragPointerPosRef.current = null;
       return;
     }
     const onWindowDragOver = (e: DragEvent) => {
-      if (e.clientY > 0) dragPointerYRef.current = e.clientY;
+      if (e.clientX > 0 || e.clientY > 0) {
+        dragPointerPosRef.current = { x: e.clientX, y: e.clientY };
+      }
+    };
+    const onWindowTouchMove = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (t) {
+        dragPointerPosRef.current = { x: t.clientX, y: t.clientY };
+      }
+    };
+    const onWindowWheel = (e: WheelEvent) => {
+      if (Math.abs(e.deltaY) > 0) {
+        window.scrollBy(0, e.deltaY);
+      }
     };
     window.addEventListener('dragover', onWindowDragOver);
+    window.addEventListener('touchmove', onWindowTouchMove, { passive: true });
+    window.addEventListener('wheel', onWindowWheel, { passive: true });
     let rafId = 0;
     const step = () => {
-      const py = dragPointerYRef.current;
-      if (py !== null) {
+      const pos = dragPointerPosRef.current;
+      if (pos !== null) {
         const vh = window.innerHeight;
         const edgeZone = 115;
-        if (py > vh - edgeZone) {
-          const ratio = Math.min(1, (py - (vh - edgeZone)) / edgeZone);
+        if (pos.y > vh - edgeZone) {
+          const ratio = Math.min(1, (pos.y - (vh - edgeZone)) / edgeZone);
           window.scrollBy(0, Math.round(6 + ratio * 16));
-        } else if (py < edgeZone) {
-          const ratio = Math.min(1, (edgeZone - py) / edgeZone);
+        } else if (pos.y < edgeZone) {
+          const ratio = Math.min(1, (edgeZone - pos.y) / edgeZone);
           window.scrollBy(0, -Math.round(6 + ratio * 16));
         }
       }
@@ -227,8 +242,10 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     rafId = window.requestAnimationFrame(step);
     return () => {
       window.removeEventListener('dragover', onWindowDragOver);
+      window.removeEventListener('touchmove', onWindowTouchMove);
+      window.removeEventListener('wheel', onWindowWheel);
       window.cancelAnimationFrame(rafId);
-      dragPointerYRef.current = null;
+      dragPointerPosRef.current = null;
     };
   }, [showingSlots]);
 
@@ -241,27 +258,22 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     }
   }
 
-  // Handle pointer dragging of a floating window title bar -> snap ONLY to empty "+" slots
+  // Handle pointer/touch dragging of a floating window title bar -> snap ONLY to empty "+" slots (supports mouse wheel & touch scroll!)
   useEffect(() => {
     if (!repositioning) return;
-    const onPointerMove = (e: PointerEvent) => {
-      const dist = Math.hypot(e.clientX - repositioning.startX, e.clientY - repositioning.startY);
-      const active = repositioning.active || dist > 6;
-      if (!active) return;
-      dragPointerYRef.current = e.clientY;
-
+    const computeSlotAt = (clientX: number, clientY: number) => {
       let targetCol: FloatingSlotIndex | null = null;
       let targetRow: FloatingSlotIndex | null = null;
       const rect = layerRef.current?.getBoundingClientRect();
       if (
         rect &&
-        e.clientX >= rect.left &&
-        e.clientX <= rect.left + rect.width &&
-        e.clientY >= rect.top + HEADER_OFFSET &&
-        e.clientY <= rect.top + fullGridHeight
+        clientX >= rect.left &&
+        clientX <= rect.left + rect.width &&
+        clientY >= rect.top + HEADER_OFFSET &&
+        clientY <= rect.top + fullGridHeight
       ) {
-        const relX = (e.clientX - rect.left) / rect.width;
-        const localY = e.clientY - rect.top;
+        const relX = (clientX - rect.left) / rect.width;
+        const localY = clientY - rect.top;
         const col = (relX < 1 / 3 ? 0 : relX < 2 / 3 ? 1 : 2) as FloatingSlotIndex;
         const row = (
           localY < rowTops[1] - ROW_GAP / 2
@@ -276,7 +288,15 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
           targetRow = row;
         }
       }
+      return { targetCol, targetRow };
+    };
 
+    const onPointerMove = (e: PointerEvent) => {
+      const dist = Math.hypot(e.clientX - repositioning.startX, e.clientY - repositioning.startY);
+      const active = repositioning.active || dist > 6;
+      if (!active) return;
+      dragPointerPosRef.current = { x: e.clientX, y: e.clientY };
+      const { targetCol, targetRow } = computeSlotAt(e.clientX, e.clientY);
       setRepositioning((prev) =>
         prev
           ? {
@@ -286,6 +306,17 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
               targetRow,
             }
           : null
+      );
+    };
+
+    const onScrollUpdate = () => {
+      if (!repositioning.active || !dragPointerPosRef.current) return;
+      const { x, y } = dragPointerPosRef.current;
+      const { targetCol, targetRow } = computeSlotAt(x, y);
+      setRepositioning((prev) =>
+        prev && (prev.targetCol !== targetCol || prev.targetRow !== targetRow)
+          ? { ...prev, targetCol, targetRow }
+          : prev
       );
     };
 
@@ -304,10 +335,14 @@ export const FloatingBoardWindows: React.FC<FloatingBoardWindowsProps> = ({
     };
 
     window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('scroll', onScrollUpdate, { passive: true });
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     return () => {
       window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('scroll', onScrollUpdate);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
     };
   }, [repositioning, fullGridHeight, rowTops, onUpdateWindow, windows]);
 

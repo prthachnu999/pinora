@@ -6831,8 +6831,12 @@ export default function App() {
             <section
               ref={boardGridRef}
               onPointerDown={(e) => startMarqueeSelection('boards', e)}
-              className={`grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start ${
+              className={`grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start transition-all duration-200 ${
                 marqueeBox?.zone === 'boards' ? 'select-none' : ''
+              } ${
+                floatingWindows.length > 0 && !draggingBoardId
+                  ? 'blur-[2.5px] opacity-40 hover:blur-[0.5px] hover:opacity-80'
+                  : ''
               }`}
             >
               {visibleBoards.map((board, idx) => renderBoardCard(board, idx))}
