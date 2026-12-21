@@ -14,6 +14,12 @@ import {
   Loader2,
   LogIn,
   Eye,
+  Maximize2,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   accessCloudShare,
@@ -27,6 +33,15 @@ interface SharedLinkViewerModalProps {
   onClose: () => void;
 }
 
+interface LightboxMedia {
+  kind: 'image' | 'video';
+  src: string;
+  poster?: string;
+  title: string;
+  allowDownload: boolean;
+  fileName?: string;
+}
+
 export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
   token,
   authUserId,
@@ -37,6 +52,13 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
   const [resp, setResp] = useState<AccessShareResponse | null>(null);
   const [passcode, setPasscode] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Fullscreen Zoom & Pan Lightbox state
+  const [lightboxList, setLightboxList] = useState<LightboxMedia[]>([]);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   const loadShare = async (pass?: string) => {
     if (!token) return;
@@ -56,12 +78,27 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
     if (!token) {
       setResp(null);
       setPasscode('');
+      setLightboxIdx(null);
       return;
     }
     void loadShare();
   }, [token, authUserId]);
 
+  useEffect(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, [lightboxIdx]);
+
   if (!token) return null;
+
+  const openLightbox = (list: LightboxMedia[], index: number) => {
+    setLightboxList(list);
+    setLightboxIdx(index);
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const activeLightbox = lightboxIdx !== null ? lightboxList[lightboxIdx] || null : null;
 
   return (
     <div
@@ -70,7 +107,7 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
       aria-modal="true"
       aria-label="รายการที่แชร์จาก Pinora"
     >
-      <div className="w-full max-w-3xl max-h-[92dvh] rounded-3xl bg-[#121318] border border-white/15 shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-4xl max-h-[92dvh] rounded-3xl bg-[#121318] border border-white/15 shadow-2xl flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <div className="text-[11px] uppercase tracking-wider text-emerald-400 font-semibold">
@@ -177,101 +214,349 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
                 ปลดล็อกเปิดดู
               </button>
             </form>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-zinc-400 pb-2 border-b border-white/[0.07]">
-                <span>แชร์โดย: <strong className="text-zinc-200">{resp.share.owner_name || 'ผู้ใช้ Pinora'}</strong></span>
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-200 inline-flex items-center gap-1">
-                    <Eye className="w-3 h-3" />
-                    {resp.share.allow_download ? 'ดูและดาวน์โหลดได้' : 'โหมดดูอย่างเดียว'}
+          ) : (() => {
+            const items = resp.share.payload || [];
+            const isSingle = items.length === 1;
+            const allLightboxMedia: LightboxMedia[] = [];
+            for (const it of items) {
+              const hasMediaAtt = Boolean(
+                it.attachments?.some((a) => a.mimeType.startsWith('image/') || a.mimeType.startsWith('video/'))
+              );
+              if (hasMediaAtt && it.attachments) {
+                for (const att of it.attachments) {
+                  if (att.mimeType.startsWith('image/')) {
+                    allLightboxMedia.push({
+                      kind: 'image',
+                      src: att.publicUrl,
+                      title: it.title,
+                      allowDownload: resp.share.allow_download,
+                      fileName: att.name,
+                    });
+                  } else if (att.mimeType.startsWith('video/')) {
+                    allLightboxMedia.push({
+                      kind: 'video',
+                      src: att.publicUrl,
+                      poster: it.thumbnail,
+                      title: it.title,
+                      allowDownload: resp.share.allow_download,
+                      fileName: att.name,
+                    });
+                  }
+                }
+              } else if (it.thumbnail) {
+                allLightboxMedia.push({
+                  kind: 'image',
+                  src: it.thumbnail,
+                  title: it.title,
+                  allowDownload: resp.share.allow_download,
+                });
+              }
+            }
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-zinc-400 pb-2 border-b border-white/[0.07]">
+                  <span>
+                    แชร์โดย: <strong className="text-zinc-200">{resp.share.owner_name || 'ผู้ใช้ Pinora'}</strong>
                   </span>
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-200 inline-flex items-center gap-1">
+                      <Eye className="w-3 h-3" />
+                      {resp.share.allow_download ? 'ดูและดาวน์โหลดได้' : 'โหมดดูอย่างเดียว'}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className={
+                    isSingle
+                      ? 'max-w-2xl mx-auto'
+                      : 'grid grid-cols-1 sm:grid-cols-2 gap-3.5'
+                  }
+                >
+                  {items.map((item) => {
+                    const hasMediaAttachment = Boolean(
+                      item.attachments?.some(
+                        (a) => a.mimeType.startsWith('image/') || a.mimeType.startsWith('video/')
+                      )
+                    );
+                    const findMediaIndex = (src: string) =>
+                      Math.max(
+                        0,
+                        allLightboxMedia.findIndex((m) => m.src === src)
+                      );
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl bg-white/[0.03] border border-white/10 p-4 flex flex-col justify-between gap-3"
+                      >
+                        <div className="space-y-2.5">
+                          {/* Show thumbnail ONLY when there isn't already an embedded image/video attachment */}
+                          {!hasMediaAttachment && item.thumbnail && (
+                            <button
+                              type="button"
+                              onClick={() => openLightbox(allLightboxMedia, findMediaIndex(item.thumbnail!))}
+                              className="group relative w-full rounded-xl overflow-hidden bg-black/40 block text-left"
+                            >
+                              <img
+                                src={item.thumbnail}
+                                alt={item.title}
+                                className={`w-full object-cover ${isSingle ? 'max-h-[420px]' : 'aspect-video'}`}
+                              />
+                              <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-full bg-black/75 text-white text-[11px] inline-flex items-center gap-1 opacity-85 group-hover:opacity-100">
+                                <Maximize2 className="w-3 h-3" /> ขยาย / ซูม
+                              </span>
+                            </button>
+                          )}
+
+                          {item.attachments?.map((att, idx) =>
+                            att.mimeType.startsWith('image/') ? (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => openLightbox(allLightboxMedia, findMediaIndex(att.publicUrl))}
+                                className="group relative w-full rounded-xl overflow-hidden bg-black/40 block text-left"
+                              >
+                                <img
+                                  src={att.publicUrl}
+                                  alt={att.name}
+                                  className={`w-full object-contain ${isSingle ? 'max-h-[460px]' : 'max-h-64'}`}
+                                />
+                                <span className="absolute bottom-2 right-2 px-2.5 py-1 rounded-full bg-black/75 text-white text-[11px] inline-flex items-center gap-1 opacity-85 group-hover:opacity-100">
+                                  <Maximize2 className="w-3 h-3" /> ขยาย / ซูม
+                                </span>
+                              </button>
+                            ) : att.mimeType.startsWith('video/') ? (
+                              <div key={idx} className="relative rounded-xl overflow-hidden bg-black">
+                                <video
+                                  src={att.publicUrl}
+                                  poster={item.thumbnail}
+                                  controls
+                                  playsInline
+                                  controlsList={resp.share.allow_download ? undefined : 'nodownload'}
+                                  className={`w-full ${isSingle ? 'max-h-[460px]' : 'max-h-64'} bg-black`}
+                                />
+                              </div>
+                            ) : null
+                          )}
+
+                          <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-400">
+                            {item.type === 'image' && <ImageIcon className="w-3 h-3" />}
+                            {item.type === 'video' && <Video className="w-3 h-3" />}
+                            {item.type === 'link' && <Link2 className="w-3 h-3" />}
+                            {item.type === 'note' && <StickyNote className="w-3 h-3" />}
+                            {item.type === 'file' && <FileText className="w-3 h-3" />}
+                            <span>
+                              {{ image: 'รูปภาพ', video: 'วิดีโอ', link: 'ลิงก์', note: 'โน้ต', file: 'ไฟล์' }[
+                                item.type
+                              ]}
+                            </span>
+                          </div>
+
+                          <h4 className="text-[14px] font-semibold text-white break-words">{item.title}</h4>
+                          {item.content && (
+                            <p className="text-[12.5px] text-zinc-300 whitespace-pre-wrap allow-select">
+                              {item.content}
+                            </p>
+                          )}
+                          {item.subtitle && !item.content && (
+                            <p className="text-[12px] text-zinc-400">{item.subtitle}</p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/[0.07]">
+                          {allLightboxMedia.length > 0 &&
+                            (item.attachments?.[0]?.publicUrl || item.thumbnail) && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openLightbox(
+                                    allLightboxMedia,
+                                    findMediaIndex(item.attachments?.[0]?.publicUrl || item.thumbnail!)
+                                  )
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11.5px] text-white inline-flex items-center gap-1.5"
+                              >
+                                <Maximize2 className="w-3.5 h-3.5" /> ขยายเต็มจอ
+                              </button>
+                            )}
+                          {item.url && (
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/15 text-[11.5px] text-zinc-100 inline-flex items-center gap-1.5"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" /> เปิดลิงก์
+                            </a>
+                          )}
+                          {resp.share.allow_download &&
+                            item.attachments?.map((att, idx) => (
+                              <a
+                                key={idx}
+                                href={att.publicUrl}
+                                download={att.name}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11.5px] text-emerald-200 inline-flex items-center gap-1.5"
+                              >
+                                <Download className="w-3.5 h-3.5" /> ดาวน์โหลด
+                              </a>
+                            ))}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {(resp.share.payload || []).map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-2xl bg-white/[0.03] border border-white/10 p-3.5 flex flex-col justify-between gap-3"
-                  >
-                    <div className="space-y-2">
-                      {item.thumbnail && (
-                        <img
-                          src={item.thumbnail}
-                          alt={item.title}
-                          className="w-full aspect-video object-cover rounded-xl bg-black/40"
-                        />
-                      )}
-                      {item.attachments?.map((att, idx) =>
-                        att.mimeType.startsWith('image/') ? (
-                          <img
-                            key={idx}
-                            src={att.publicUrl}
-                            alt={att.name}
-                            className="w-full max-h-60 object-contain rounded-xl bg-black/40"
-                          />
-                        ) : att.mimeType.startsWith('video/') ? (
-                          <video
-                            key={idx}
-                            src={att.publicUrl}
-                            controls
-                            controlsList={resp.share.allow_download ? undefined : 'nodownload'}
-                            className="w-full max-h-60 rounded-xl bg-black"
-                          />
-                        ) : null
-                      )}
-
-                      <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-400">
-                        {item.type === 'image' && <ImageIcon className="w-3 h-3" />}
-                        {item.type === 'video' && <Video className="w-3 h-3" />}
-                        {item.type === 'link' && <Link2 className="w-3 h-3" />}
-                        {item.type === 'note' && <StickyNote className="w-3 h-3" />}
-                        {item.type === 'file' && <FileText className="w-3 h-3" />}
-                        <span>{{ image: 'รูปภาพ', video: 'วิดีโอ', link: 'ลิงก์', note: 'โน้ต', file: 'ไฟล์' }[item.type]}</span>
-                      </div>
-
-                      <h4 className="text-[13.5px] font-semibold text-white break-words">{item.title}</h4>
-                      {item.content && (
-                        <p className="text-[12px] text-zinc-300 whitespace-pre-wrap allow-select">{item.content}</p>
-                      )}
-                      {item.subtitle && !item.content && (
-                        <p className="text-[12px] text-zinc-400">{item.subtitle}</p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/[0.07]">
-                      {item.url && (
-                        <a
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11.5px] text-white inline-flex items-center gap-1"
-                        >
-                          <ExternalLink className="w-3 h-3" /> เปิดลิงก์
-                        </a>
-                      )}
-                      {resp.share.allow_download &&
-                        item.attachments?.map((att, idx) => (
-                          <a
-                            key={idx}
-                            href={att.publicUrl}
-                            download={att.name}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11.5px] text-emerald-200 inline-flex items-center gap-1"
-                          >
-                            <Download className="w-3 h-3" /> ดาวน์โหลด {att.name.slice(0, 18)}
-                          </a>
-                        ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
+
+      {/* Fullscreen Zoom & Pan Lightbox */}
+      {activeLightbox && (
+        <div
+          className="fixed inset-0 z-[130] bg-black/95 flex flex-col overscroll-none"
+          onClick={() => setLightboxIdx(null)}
+        >
+          <div
+            className="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-zinc-950/90 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="text-[13px] font-semibold text-white truncate">{activeLightbox.title}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activeLightbox.kind === 'image' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.35).toFixed(2))))}
+                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                    title="ซูมออก"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <span className="text-[11.5px] text-zinc-300 tabular-nums w-12 text-center">
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setZoom((z) => Math.min(5, Number((z + 0.35).toFixed(2))))}
+                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                    title="ซูมเข้า"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoom(1);
+                      setPan({ x: 0, y: 0 });
+                    }}
+                    className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+                    title="รีเซ็ตขนาด"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setLightboxIdx(null)}
+                className="p-2 rounded-lg bg-white/10 hover:bg-rose-500/30 text-white"
+                title="ปิดเต็มจอ"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex-1 relative overflow-hidden flex items-center justify-center select-none"
+            onClick={(e) => e.stopPropagation()}
+            onWheel={(e) => {
+              if (activeLightbox.kind !== 'image') return;
+              e.preventDefault();
+              const delta = e.deltaY < 0 ? 0.25 : -0.25;
+              setZoom((z) => {
+                const next = Math.min(5, Math.max(0.5, Number((z + delta).toFixed(2))));
+                if (next <= 1) setPan({ x: 0, y: 0 });
+                return next;
+              });
+            }}
+            onPointerDown={(e) => {
+              if (activeLightbox.kind !== 'image' || zoom <= 1) return;
+              (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+              setDragging({ startX: e.clientX, startY: e.clientY, origX: pan.x, origY: pan.y });
+            }}
+            onPointerMove={(e) => {
+              if (!dragging) return;
+              setPan({
+                x: dragging.origX + (e.clientX - dragging.startX),
+                y: dragging.origY + (e.clientY - dragging.startY),
+              });
+            }}
+            onPointerUp={() => setDragging(null)}
+            onPointerCancel={() => setDragging(null)}
+          >
+            {activeLightbox.kind === 'image' ? (
+              <img
+                src={activeLightbox.src}
+                alt={activeLightbox.title}
+                draggable={false}
+                style={{
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                  transition: dragging ? 'none' : 'transform 120ms ease-out',
+                  cursor: zoom > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in',
+                }}
+                onDoubleClick={() => {
+                  if (zoom > 1) {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  } else {
+                    setZoom(2.2);
+                  }
+                }}
+                className="max-w-[94vw] max-h-[84vh] object-contain"
+              />
+            ) : (
+              <video
+                src={activeLightbox.src}
+                poster={activeLightbox.poster}
+                controls
+                autoPlay
+                playsInline
+                controlsList={activeLightbox.allowDownload ? undefined : 'nodownload'}
+                className="max-w-[94vw] max-h-[84vh] rounded-xl bg-black"
+              />
+            )}
+
+            {lightboxList.length > 1 && lightboxIdx !== null && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxIdx((lightboxIdx - 1 + lightboxList.length) % lightboxList.length)
+                  }
+                  className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/70 hover:bg-white/20 text-white border border-white/15"
+                  aria-label="ก่อนหน้า"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLightboxIdx((lightboxIdx + 1) % lightboxList.length)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 rounded-full bg-black/70 hover:bg-white/20 text-white border border-white/15"
+                  aria-label="ถัดไป"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
