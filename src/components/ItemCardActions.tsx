@@ -1,0 +1,264 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  CloudDownload,
+  Copy,
+  Download,
+  ExternalLink,
+  LayoutGrid,
+  List,
+  Maximize2,
+  MoreHorizontal,
+  Pencil,
+  Play,
+  Share2,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import type { SavedItem } from '../types/pinora';
+
+export interface ItemStudioSendInfo {
+  canSend: boolean;
+  mode: 'file' | 'url' | 'none';
+  shortLabel: string;
+  tooltip: string;
+}
+
+interface ItemCardActionsProps {
+  item: SavedItem;
+  canDownload: boolean;
+  studioSend: ItemStudioSendInfo;
+  disabledBusy?: boolean;
+  compact?: boolean;
+  onOpenViewer: () => void;
+  onShare: () => void;
+  onDownload: () => void;
+  onSendStudioOs: () => void;
+  onEdit: () => void;
+  onCopy: () => void;
+  onDelete: () => void;
+}
+
+export const ItemCardActions: React.FC<ItemCardActionsProps> = ({
+  item,
+  canDownload,
+  studioSend,
+  disabledBusy,
+  compact,
+  onOpenViewer,
+  onShare,
+  onDownload,
+  onSendStudioOs,
+  onEdit,
+  onCopy,
+  onDelete,
+}) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  return (
+    <div
+      className={`flex items-center justify-between gap-1.5 ${
+        compact ? '' : 'pt-2 border-t border-white/[0.08]'
+      }`}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="flex items-center gap-1.5 min-w-0">
+        <button
+          type="button"
+          onClick={onOpenViewer}
+          className="px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+        >
+          {item.type === 'video' ? (
+            <>
+              <Play className="w-3 h-3 shrink-0" /> เล่น
+            </>
+          ) : (
+            <>
+              <Maximize2 className="w-3 h-3 shrink-0" /> เปิดดู
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          aria-label="แชร์รายการนี้"
+          title="แชร์ส่งตรง หรือสร้างลิงก์แชร์ออนไลน์"
+          onClick={onShare}
+          className="px-2 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-200 bg-white/[0.05] hover:bg-white/15 inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Share2 className="w-3 h-3 shrink-0" /> แชร์
+        </button>
+      </div>
+
+      <div className="relative shrink-0" ref={menuRef} data-pinora-popover="true">
+        <button
+          type="button"
+          aria-label="ตัวเลือกเพิ่มเติม"
+          title="ตัวเลือกเพิ่มเติม"
+          onClick={() => setMenuOpen((v) => !v)}
+          className={`p-1.5 rounded-lg border transition-colors ${
+            menuOpen
+              ? 'bg-white/15 border-white/25 text-white'
+              : 'bg-white/[0.05] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
+          }`}
+        >
+          <MoreHorizontal className="w-4 h-4" />
+        </button>
+
+        {menuOpen && (
+          <div className="absolute right-0 bottom-full mb-1.5 w-52 rounded-2xl bg-[#14161D] border border-white/15 shadow-2xl p-1.5 z-40 space-y-0.5">
+            {studioSend.canSend && (
+              <button
+                type="button"
+                disabled={disabledBusy}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onSendStudioOs();
+                }}
+                className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] font-medium text-cyan-300 hover:bg-cyan-500/15 flex items-center gap-2 disabled:opacity-40 transition-colors"
+              >
+                {studioSend.mode === 'url' ? (
+                  <CloudDownload className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">{studioSend.shortLabel}</span>
+              </button>
+            )}
+
+            {canDownload && (
+              <button
+                type="button"
+                disabled={disabledBusy}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onDownload();
+                }}
+                className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 disabled:opacity-40 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                <span>ดาวน์โหลดไฟล์</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onEdit();
+              }}
+              className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 transition-colors"
+            >
+              <Pencil className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+              <span>แก้ไข / ย้ายบอร์ด</span>
+            </button>
+
+            {(item.url || item.content) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onCopy();
+                }}
+                className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                <span>คัดลอกลิงก์ / ข้อความ</span>
+              </button>
+            )}
+
+            {item.url && /^https?:\/\//i.test(item.url) && (
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setMenuOpen(false)}
+                className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                <span>เปิดลิงก์ต้นฉบับ</span>
+              </a>
+            )}
+
+            <div className="my-1 border-t border-white/10" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onDelete();
+              }}
+              className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-rose-400 hover:bg-rose-500/15 flex items-center gap-2 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+              <span>ย้ายไปถังขยะ</span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface ViewModeToggleProps {
+  mode: 'grid' | 'list';
+  onChange: (mode: 'grid' | 'list') => void;
+}
+
+export const ViewModeToggle: React.FC<ViewModeToggleProps> = ({ mode, onChange }) => {
+  return (
+    <div
+      className="inline-flex items-center rounded-full border border-white/15 bg-white/[0.04] overflow-hidden shrink-0"
+      role="group"
+      aria-label="สลับมุมมองรายการและการ์ด"
+    >
+      <button
+        type="button"
+        onClick={() => onChange('list')}
+        title="มุมมองรายการ (List)"
+        aria-pressed={mode === 'list'}
+        className={`px-3 py-1.5 inline-flex items-center gap-1.5 text-[12px] font-medium transition-colors border-r border-white/15 ${
+          mode === 'list'
+            ? 'bg-sky-500/25 text-sky-200'
+            : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
+        }`}
+      >
+        {mode === 'list' && <Check className="w-3.5 h-3.5 shrink-0" />}
+        <List className="w-3.5 h-3.5 shrink-0" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange('grid')}
+        title="มุมมองการ์ด (Grid)"
+        aria-pressed={mode === 'grid'}
+        className={`px-3 py-1.5 inline-flex items-center gap-1.5 text-[12px] font-medium transition-colors ${
+          mode === 'grid'
+            ? 'bg-sky-500/25 text-sky-200'
+            : 'text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200'
+        }`}
+      >
+        {mode === 'grid' && <Check className="w-3.5 h-3.5 shrink-0" />}
+        <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+      </button>
+    </div>
+  );
+};

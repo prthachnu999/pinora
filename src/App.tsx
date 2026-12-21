@@ -3,6 +3,7 @@ import type { User } from '@supabase/supabase-js';
 import { VersionChangelogModal, PINORA_VERSION } from './components/VersionChangelogModal';
 import { CloudShareModal, type ShareDraftTarget } from './components/CloudShareModal';
 import { SharedLinkViewerModal } from './components/SharedLinkViewerModal';
+import { ItemCardActions, ViewModeToggle } from './components/ItemCardActions';
 import { extractShareTokenFromHash } from './services/cloudShareService';
 import { sharePinoraItem, sharePinoraItemsBulk } from './services/webShareService';
 import {
@@ -597,6 +598,21 @@ export default function App() {
   } | null>(null);
   const [studioPopupDragY, setStudioPopupDragY] = useState(0);
   const [versionModalOpen, setVersionModalOpen] = useState(false);
+  const [itemViewMode, setItemViewMode] = useState<'grid' | 'list'>(() => {
+    try {
+      return localStorage.getItem('pinora_item_view_mode_v1') === 'list' ? 'list' : 'grid';
+    } catch {
+      return 'grid';
+    }
+  });
+  const handleChangeItemViewMode = (mode: 'grid' | 'list') => {
+    setItemViewMode(mode);
+    try {
+      localStorage.setItem('pinora_item_view_mode_v1', mode);
+    } catch {
+      // ignore
+    }
+  };
   const [cloudShareModal, setCloudShareModal] = useState<{
     open: boolean;
     tab: 'create' | 'manage';
@@ -7367,38 +7383,73 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setStorageModalOpen(true)}
-                  className="flex flex-col items-center justify-center rounded-xl bg-white/[0.03] border border-white/[0.07] p-2.5 sm:bg-transparent sm:border-0 sm:border-l sm:border-white/10 sm:rounded-none sm:pl-4 sm:py-1 sm:-my-1 sm:pr-1 hover:bg-white/[0.06] transition-colors cursor-pointer"
+                  className="flex flex-col items-start sm:items-center justify-center rounded-xl bg-white/[0.03] border border-white/[0.07] p-3 sm:bg-transparent sm:border-0 sm:border-l sm:border-white/10 sm:rounded-none sm:pl-4 sm:py-1 sm:-my-1 sm:pr-1 hover:bg-white/[0.06] transition-colors text-left sm:text-center cursor-pointer"
                   title={`${heroStats.quotaTooltip} (คลิกเพื่อดูรายละเอียด)`}
                 >
-                  <div className="relative w-14 h-14 flex items-center justify-center">
-                    <svg className="w-14 h-14 -rotate-90" viewBox="0 0 60 60">
-                      <circle
-                        cx="30"
-                        cy="30"
-                        r={storageCircleRadius}
-                        fill="none"
-                        stroke="rgba(255,255,255,0.14)"
-                        strokeWidth="5"
-                      />
-                      <circle
-                        cx="30"
-                        cy="30"
-                        r={storageCircleRadius}
-                        fill="none"
-                        stroke="#FFFFFF"
-                        strokeWidth="5"
-                        strokeLinecap="round"
-                        strokeDasharray={storageCircumference}
-                        strokeDashoffset={storageDashOffset}
-                      />
-                    </svg>
-                    <span className="absolute text-[12px] font-bold text-zinc-100 tabular-nums">
+                  {/* Mobile: matches the exact left-aligned icon -> bold value -> label rhythm of the other 3 cards */}
+                  <div className="sm:hidden flex flex-col items-start">
+                    <div className="w-7 h-7 rounded-lg bg-white/10 flex items-center justify-center mb-1.5">
+                      <svg className="w-5 h-5 -rotate-90" viewBox="0 0 60 60">
+                        <circle
+                          cx="30"
+                          cy="30"
+                          r={storageCircleRadius}
+                          fill="none"
+                          stroke="rgba(255,255,255,0.2)"
+                          strokeWidth="7"
+                        />
+                        <circle
+                          cx="30"
+                          cy="30"
+                          r={storageCircleRadius}
+                          fill="none"
+                          stroke="#FFFFFF"
+                          strokeWidth="7"
+                          strokeLinecap="round"
+                          strokeDasharray={storageCircumference}
+                          strokeDashoffset={storageDashOffset}
+                        />
+                      </svg>
+                    </div>
+                    <div className="text-[17px] font-bold text-zinc-100 leading-none tabular-nums">
                       {heroStats.storagePct}%
+                    </div>
+                    <div className="text-[11px] text-zinc-400 mt-1 whitespace-nowrap">
+                      {heroStats.quotaCaption}
+                    </div>
+                  </div>
+                  {/* Desktop: full circular ring */}
+                  <div className="hidden sm:flex flex-col items-center">
+                    <div className="relative w-14 h-14 flex items-center justify-center">
+                      <svg className="w-14 h-14 -rotate-90" viewBox="0 0 60 60">
+                        <circle
+                          cx="30"
+                          cy="30"
+                          r={storageCircleRadius}
+                          fill="none"
+                          stroke="rgba(255,255,255,0.14)"
+                          strokeWidth="5"
+                        />
+                        <circle
+                          cx="30"
+                          cy="30"
+                          r={storageCircleRadius}
+                          fill="none"
+                          stroke="#FFFFFF"
+                          strokeWidth="5"
+                          strokeLinecap="round"
+                          strokeDasharray={storageCircumference}
+                          strokeDashoffset={storageDashOffset}
+                        />
+                      </svg>
+                      <span className="absolute text-[12px] font-bold text-zinc-100 tabular-nums">
+                        {heroStats.storagePct}%
+                      </span>
+                    </div>
+                    <span className="text-[10.5px] text-zinc-400 -mt-0.5 whitespace-nowrap">
+                      {heroStats.quotaCaption}
                     </span>
                   </div>
-                  <span className="text-[10.5px] text-zinc-400 -mt-0.5 whitespace-nowrap">
-                    {heroStats.quotaCaption}
-                  </span>
                 </button>
               </div>
             </section>
@@ -8354,123 +8405,34 @@ export default function App() {
                           )}
                         </div>
                         {!looseSelectMode && (
-                          <div
-                            className="flex items-center justify-between gap-1 pt-2 border-t border-white/[0.08]"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex items-center gap-0.5 sm:gap-1 min-w-0 overflow-x-auto">
-                              <button
-                                type="button"
-                                onClick={() => openItemViewer(item, currentLooseList)}
-                                className="px-2 py-1 rounded-lg text-[11px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                              >
-                                {item.type === 'video' ? (
-                                  <>
-                                    <Play className="w-3 h-3 shrink-0" /> เล่น
-                                  </>
-                                ) : (
-                                  <>
-                                    <Maximize2 className="w-3 h-3 shrink-0" /> เปิดดู
-                                  </>
-                                )}
-                              </button>
-                              {canDownload && (
-                                <button
-                                  type="button"
-                                  aria-label="ดาวน์โหลดไฟล์นี้"
-                                  title="ดาวน์โหลดไฟล์นี้"
-                                  onClick={() => void handleDownloadItems([item], item.title)}
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <Download className="w-3 h-3 shrink-0" /> โหลด
-                                </button>
-                              )}
-                              {studioSend.canSend && (
-                                <button
-                                  type="button"
-                                  aria-label={studioSend.tooltip}
-                                  title={studioSend.tooltip}
-                                  disabled={Boolean(bulkDownload)}
-                                  onClick={() =>
-                                    void handleSendItemsToMps([item], 'ask', {
-                                      sourceBoardId: currentLooseBoardId,
-                                      sourceItemId: item.id,
-                                      sourceTitle: item.title,
-                                    })
-                                  }
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
-                                >
-                                  {studioSend.mode === 'url' ? (
-                                    <CloudDownload className="w-3 h-3 shrink-0" />
-                                  ) : (
-                                    <Wand2 className="w-3 h-3 shrink-0" />
-                                  )}{' '}
-                                  {studioSend.shortLabel}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                aria-label="แก้ไขหรือย้ายบอร์ด"
-                                title="แก้ไขหรือย้ายบอร์ด"
-                                onClick={() => openEditItem(currentLooseBoardId, item)}
-                                className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                              >
-                                <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
-                              </button>
-                                <button
-                                  type="button"
-                                  aria-label="แชร์รายการนี้"
-                                  title="แชร์ส่งตรง หรือสร้างลิงก์แชร์ออนไลน์"
-                                  onClick={() => openShareDialogForItems([item], item.title, 'item')}
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <Share2 className="w-3 h-3 shrink-0" />
-                                  <span className="hidden sm:inline">แชร์</span>
-                                </button>
-                              {(item.url || item.content) && (
-                                <button
-                                  type="button"
-                                  aria-label="คัดลอก"
-                                  title="คัดลอก"
-                                  onClick={() => handleCopyText(item.url || item.content || item.title)}
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <Copy className="w-3 h-3 shrink-0" />
-                                  <span className="hidden sm:inline">คัดลอก</span>
-                                </button>
-                              )}
-                              {item.url && /^https?:\/\//i.test(item.url) && (
-                                <a
-                                  href={item.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label="เปิดลิงก์ต้นฉบับ"
-                                  title="เปิดลิงก์ต้นฉบับ"
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <ExternalLink className="w-3 h-3 shrink-0" />
-                                  <span className="hidden sm:inline">ลิงก์</span>
-                                </a>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              aria-label="ลบรายการ"
-                              onClick={() =>
-                                setConfirmDelete({
-                                  title: `ย้าย "${item.title}" ไปถังขยะ?`,
-                                  description:
-                                    'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
-                                  confirmLabel: 'ย้ายไปถังขยะ',
-                                  onConfirm: () =>
-                                    isPrivateLooseView ? deletePrivateLooseItem(item.id) : deleteLooseItem(item.id),
-                                })
-                              }
-                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 shrink-0"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          <ItemCardActions
+                            item={item}
+                            canDownload={canDownload}
+                            studioSend={studioSend}
+                            disabledBusy={Boolean(bulkDownload)}
+                            onOpenViewer={() => openItemViewer(item, currentLooseList)}
+                            onShare={() => openShareDialogForItems([item], item.title, 'item')}
+                            onDownload={() => void handleDownloadItems([item], item.title)}
+                            onSendStudioOs={() =>
+                              void handleSendItemsToMps([item], 'ask', {
+                                sourceBoardId: currentLooseBoardId,
+                                sourceItemId: item.id,
+                                sourceTitle: item.title,
+                              })
+                            }
+                            onEdit={() => openEditItem(currentLooseBoardId, item)}
+                            onCopy={() => handleCopyText(item.url || item.content || item.title)}
+                            onDelete={() =>
+                              setConfirmDelete({
+                                title: `ย้าย "${item.title}" ไปถังขยะ?`,
+                                description:
+                                  'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                                confirmLabel: 'ย้ายไปถังขยะ',
+                                onConfirm: () =>
+                                  isPrivateLooseView ? deletePrivateLooseItem(item.id) : deleteLooseItem(item.id),
+                              })
+                            }
+                          />
                         )}
                       </div>
                     );
@@ -8599,20 +8561,30 @@ export default function App() {
             onClick={() => setSelectedBoardId(null)}
           />
           <div className="relative z-10 w-full max-w-3xl max-h-[calc(100dvh-2rem)] sm:max-h-[88vh] bg-[#121318]/95 backdrop-blur-xl rounded-[22px] sm:rounded-[26px] shadow-2xl border border-white/10 flex flex-col overflow-hidden">
-            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 flex items-center justify-between gap-2 sm:gap-3 bg-zinc-900/90">
-              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/10 border border-white/15 shadow-sm flex items-center justify-center shrink-0">
-                  {renderBoardIcon(selectedBoard.iconKey)}
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-zinc-900/90">
+              <div className="flex items-center justify-between gap-2.5 min-w-0">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                  <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/10 border border-white/15 shadow-sm flex items-center justify-center shrink-0">
+                    {renderBoardIcon(selectedBoard.iconKey)}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-bold text-[15.5px] sm:text-lg text-white truncate">{selectedBoard.title}</h2>
+                    <p className="text-[11.5px] sm:text-[12px] text-zinc-400 flex items-center gap-1.5 whitespace-nowrap truncate">
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      <span>{selectedBoard.items.length} รายการ • {selectedBoard.updatedAt}</span>
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h2 className="font-bold text-[15.5px] sm:text-lg text-white truncate">{selectedBoard.title}</h2>
-                  <p className="text-[11.5px] sm:text-[12px] text-zinc-400 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5" />
-                    {selectedBoard.items.length} รายการ • {selectedBoard.updatedAt}
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  aria-label="ปิดหน้าต่าง"
+                  onClick={() => setSelectedBoardId(null)}
+                  className="sm:hidden p-2 rounded-xl text-zinc-400 hover:bg-white/[0.07] shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -8626,7 +8598,7 @@ export default function App() {
                     setSelectedBoardId(null);
                     setWorkspaceOpen(true);
                   }}
-                  className="px-2.5 sm:px-3 py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
                   title="แบ่งจอเปิดหลายบอร์ดพร้อมกันเพื่อลากข้ามบอร์ด"
                 >
                   <LayoutGrid className="w-4 h-4" />
@@ -8638,7 +8610,7 @@ export default function App() {
                       type="button"
                       disabled={Boolean(bulkDownload)}
                       onClick={() => openShareDialogForItems(selectedBoard.items, selectedBoard.title, 'board')}
-                      className="px-2.5 sm:px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
+                      className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
                       title="แชร์ไฟล์หรือรายการทั้งหมดในบอร์ดนี้"
                     >
                       <Share2 className="w-4 h-4" />
@@ -8648,7 +8620,7 @@ export default function App() {
                       type="button"
                       disabled={Boolean(bulkDownload)}
                       onClick={() => handleDownloadBoard(selectedBoard)}
-                      className="px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
+                      className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
                       title="ดาวน์โหลดไฟล์ทั้งหมดในบอร์ดนี้เป็นไฟล์ .zip"
                     >
                       <Download className="w-4 h-4" />
@@ -8659,7 +8631,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setShowBoardChecklist((prev) => !prev)}
-                  className={`px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border transition-colors ${
+                  className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border transition-colors ${
                     showBoardChecklist
                       ? 'bg-white/15 border-white/25 text-white'
                       : 'bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
@@ -8677,7 +8649,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => openUniversalSave(selectedBoard.id)}
-                  className="px-3.5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12.5px] font-medium flex items-center gap-1.5 shadow-sm"
+                  className="ml-auto sm:ml-0 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 shadow-sm"
                 >
                   <Plus className="w-4 h-4" /> เพิ่มรายการ
                 </button>
@@ -8685,7 +8657,7 @@ export default function App() {
                   type="button"
                   aria-label="ปิดหน้าต่าง"
                   onClick={() => setSelectedBoardId(null)}
-                  className="p-2 rounded-xl text-zinc-500 hover:bg-white/[0.07]"
+                  className="hidden sm:inline-flex p-2 rounded-xl text-zinc-500 hover:bg-white/[0.07]"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -8793,23 +8765,26 @@ export default function App() {
                   </div>
 
                   {selectedBoard.items.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectMode((prev) => {
-                          if (prev) setSelectedItemIds([]);
-                          return !prev;
-                        });
-                      }}
-                      className={`px-3 py-1 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
-                        selectMode
-                          ? 'bg-white text-zinc-950 border-white'
-                          : 'bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {selectMode ? 'เสร็จสิ้นการเลือก' : 'เลือกหลายรายการ'}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <ViewModeToggle mode={itemViewMode} onChange={handleChangeItemViewMode} />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectMode((prev) => {
+                            if (prev) setSelectedItemIds([]);
+                            return !prev;
+                          });
+                        }}
+                        className={`px-3 py-1.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                          selectMode
+                            ? 'bg-white text-zinc-950 border-white'
+                            : 'bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {selectMode ? 'เสร็จสิ้นการเลือก' : 'เลือกหลายรายการ'}
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -9013,9 +8988,11 @@ export default function App() {
                 ) : (
                   <div
                     onPointerDown={(e) => startMarqueeSelection('detail', e)}
-                    className={`grid grid-cols-1 sm:grid-cols-2 gap-3.5 ${
-                      marqueeBox?.zone === 'detail' ? 'select-none' : ''
-                    }`}
+                    className={`${
+                      itemViewMode === 'list'
+                        ? 'flex flex-col gap-2.5'
+                        : 'grid grid-cols-1 sm:grid-cols-2 gap-3.5'
+                    } ${marqueeBox?.zone === 'detail' ? 'select-none' : ''}`}
                   >
                     {(() => {
                       const boardVisibleItems = selectedBoard.items.filter(
@@ -9074,7 +9051,11 @@ export default function App() {
                             }
                             openItemViewer(item, boardVisibleItems);
                           }}
-                          className={`group relative rounded-2xl border bg-[#16181F] p-3.5 shadow-sm flex flex-col justify-between gap-2 cursor-pointer transition-all ${
+                          className={`group relative rounded-2xl border bg-[#16181F] shadow-sm cursor-pointer transition-all ${
+                            itemViewMode === 'list'
+                              ? 'p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5'
+                              : 'p-3.5 flex flex-col justify-between gap-2'
+                          } ${
                             isSelected
                               ? 'border-white ring-2 ring-white/50 bg-white/[0.06]'
                               : draggingItemId === item.id
@@ -9101,9 +9082,15 @@ export default function App() {
                               <Check className="w-3.5 h-3.5 stroke-[3]" />
                             </button>
                           )}
-                          <div>
+                          <div className={itemViewMode === 'list' ? 'flex items-center gap-3 min-w-0 flex-1' : ''}>
                             {item.thumbnail && (
-                              <div className="relative rounded-xl overflow-hidden aspect-[16/9] mb-2.5 bg-zinc-950 border border-white/10">
+                              <div
+                                className={
+                                  itemViewMode === 'list'
+                                    ? 'relative rounded-xl overflow-hidden w-20 h-14 shrink-0 bg-zinc-950 border border-white/10'
+                                    : 'relative rounded-xl overflow-hidden aspect-[16/9] mb-2.5 bg-zinc-950 border border-white/10'
+                                }
+                              >
                                 <SmartThumb
                                   src={item.thumbnail}
                                   referer={item.mediaReferer || item.url}
@@ -9138,6 +9125,7 @@ export default function App() {
                                 )}
                               </div>
                             )}
+                            <div className={itemViewMode === 'list' ? 'min-w-0 flex-1' : ''}>
                             <div className="flex items-center justify-between gap-2 mb-1">
                               <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.08] text-zinc-100">
                                 {item.type === 'link' && <Link2 className="w-3 h-3" />}
@@ -9177,7 +9165,7 @@ export default function App() {
                             {item.subtitle && !item.content && (
                               <p className="text-[12px] text-zinc-400 mt-0.5 truncate">{item.subtitle}</p>
                             )}
-                            {item.tags && item.tags.length > 0 && (
+                            {item.tags && item.tags.length > 0 && itemViewMode !== 'list' && (
                               <div className="flex flex-wrap gap-1 mt-2">
                                 {item.tags.map((tag) => (
                                   <span
@@ -9189,124 +9177,37 @@ export default function App() {
                                 ))}
                               </div>
                             )}
+                            </div>
                           </div>
 
-                          <div
-                            className="flex items-center justify-between gap-1 pt-2 border-t border-white/[0.08]"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex items-center gap-0.5 sm:gap-1 min-w-0 overflow-x-auto">
-                              <button
-                                type="button"
-                                onClick={() => openItemViewer(item, boardVisibleItems)}
-                                className="px-2 py-1 rounded-lg text-[11px] text-zinc-100 bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                              >
-                                {item.type === 'video' ? (
-                                  <>
-                                    <Play className="w-3 h-3 shrink-0" /> เล่น
-                                  </>
-                                ) : (
-                                  <>
-                                    <Maximize2 className="w-3 h-3 shrink-0" /> เปิดดู
-                                  </>
-                                )}
-                              </button>
-                              {canDownload && (
-                                <button
-                                  type="button"
-                                  aria-label="ดาวน์โหลดไฟล์นี้"
-                                  title="ดาวน์โหลดไฟล์นี้"
-                                  disabled={Boolean(bulkDownload)}
-                                  onClick={() => handleDownloadItems([item], item.title)}
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
-                                >
-                                  <Download className="w-3 h-3 shrink-0" /> โหลด
-                                </button>
-                              )}
-                              {studioSend.canSend && (
-                                <button
-                                  type="button"
-                                  aria-label={studioSend.tooltip}
-                                  title={studioSend.tooltip}
-                                  disabled={Boolean(bulkDownload)}
-                                  onClick={() =>
-                                    void handleSendItemsToMps([item], 'ask', {
-                                      sourceBoardId: selectedBoard.id,
-                                      sourceItemId: item.id,
-                                      sourceTitle: item.title,
-                                    })
-                                  }
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
-                                >
-                                  {studioSend.mode === 'url' ? (
-                                    <CloudDownload className="w-3 h-3 shrink-0" />
-                                  ) : (
-                                    <Wand2 className="w-3 h-3 shrink-0" />
-                                  )}{' '}
-                                  {studioSend.shortLabel}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                aria-label="แก้ไขหรือย้ายบอร์ด"
-                                onClick={() => openEditItem(selectedBoard.id, item)}
-                                className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                              >
-                                <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
-                              </button>
-                                <button
-                                  type="button"
-                                  aria-label="แชร์รายการนี้"
-                                  title="แชร์ส่งตรง หรือสร้างลิงก์แชร์ออนไลน์"
-                                  onClick={() => openShareDialogForItems([item], item.title, 'item')}
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <Share2 className="w-3 h-3 shrink-0" />
-                                  <span className="hidden sm:inline">แชร์</span>
-                                </button>
-                              {(item.url || item.content) && (
-                                <button
-                                  type="button"
-                                  aria-label="คัดลอก"
-                                  title="คัดลอก"
-                                  onClick={() => handleCopyText(item.url || item.content || item.title)}
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <Copy className="w-3 h-3 shrink-0" />
-                                  <span className="hidden sm:inline">คัดลอก</span>
-                                </button>
-                              )}
-                              {item.url && /^https?:\/\//i.test(item.url) && (
-                                <a
-                                  href={item.url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label="เปิดลิงก์ต้นฉบับ"
-                                  title="เปิดลิงก์ต้นฉบับ"
-                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                                >
-                                  <ExternalLink className="w-3 h-3 shrink-0" />
-                                  <span className="hidden sm:inline">ลิงก์</span>
-                                </a>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              aria-label="ลบรายการ"
-                              onClick={() =>
-                                setConfirmDelete({
-                                  title: `ย้าย "${item.title}" ไปถังขยะ?`,
-                                  description:
-                                    'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
-                                  confirmLabel: 'ย้ายไปถังขยะ',
-                                  onConfirm: () => deleteItemFromBoard(selectedBoard.id, item.id),
-                                })
-                              }
-                              className="p-1.5 rounded-lg text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400 shrink-0"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                          <ItemCardActions
+                            item={item}
+                            canDownload={canDownload}
+                            studioSend={studioSend}
+                            disabledBusy={Boolean(bulkDownload)}
+                            compact={itemViewMode === 'list'}
+                            onOpenViewer={() => openItemViewer(item, boardVisibleItems)}
+                            onShare={() => openShareDialogForItems([item], item.title, 'item')}
+                            onDownload={() => handleDownloadItems([item], item.title)}
+                            onSendStudioOs={() =>
+                              void handleSendItemsToMps([item], 'ask', {
+                                sourceBoardId: selectedBoard.id,
+                                sourceItemId: item.id,
+                                sourceTitle: item.title,
+                              })
+                            }
+                            onEdit={() => openEditItem(selectedBoard.id, item)}
+                            onCopy={() => handleCopyText(item.url || item.content || item.title)}
+                            onDelete={() =>
+                              setConfirmDelete({
+                                title: `ย้าย "${item.title}" ไปถังขยะ?`,
+                                description:
+                                  'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                                confirmLabel: 'ย้ายไปถังขยะ',
+                                onConfirm: () => deleteItemFromBoard(selectedBoard.id, item.id),
+                              })
+                            }
+                          />
                         </div>
                       );
                       });
