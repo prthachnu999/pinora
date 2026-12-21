@@ -8380,11 +8380,17 @@ export default function App() {
                               </span>
                             ) : getAllItemDriveFileIds(item).length > 0 ? (
                               <span className="text-[11px] text-emerald-400/90 font-medium shrink-0">
-                                Google Drive
+                                Google Drive{item.fileSizeMB ? ` • ${formatStorageMB(item.fileSizeMB)}` : ''}
                               </span>
                             ) : (
                               <span className="text-[11px] text-zinc-500 shrink-0">
-                                {item.fileSizeMB ? formatStorageMB(item.fileSizeMB) : item.createdAt}
+                                {item.storagePath
+                                  ? `คลาวด์${item.fileSizeMB ? ` • ${formatStorageMB(item.fileSizeMB)}` : ''}`
+                                  : item.localMediaId
+                                    ? `ในเครื่อง${item.fileSizeMB ? ` • ${formatStorageMB(item.fileSizeMB)}` : ''}`
+                                    : item.url && /^https?:\/\//i.test(item.url)
+                                      ? `ลิงก์ • ${item.createdAt}`
+                                      : `${item.type === 'note' ? 'โน้ต • ' : ''}${item.createdAt}`}
                               </span>
                             )}
                           </div>
@@ -9095,15 +9101,17 @@ export default function App() {
                                 </span>
                               ) : getAllItemDriveFileIds(item).length > 0 ? (
                                 <span className="text-[11px] text-emerald-400/90 font-medium shrink-0">
-                                  Google Drive
+                                  Google Drive{item.fileSizeMB ? ` • ${formatStorageMB(item.fileSizeMB)}` : ''}
                                 </span>
                               ) : (
                                 <span className="text-[11px] text-zinc-500 shrink-0">
                                   {item.storagePath
-                                    ? 'คลาวด์'
+                                    ? `คลาวด์${item.fileSizeMB ? ` • ${formatStorageMB(item.fileSizeMB)}` : ''}`
                                     : item.localMediaId
-                                    ? 'ในเครื่อง'
-                                    : item.createdAt}
+                                      ? `ในเครื่อง${item.fileSizeMB ? ` • ${formatStorageMB(item.fileSizeMB)}` : ''}`
+                                      : item.url && /^https?:\/\//i.test(item.url)
+                                        ? `ลิงก์ • ${item.createdAt}`
+                                        : `${item.type === 'note' ? 'โน้ต • ' : ''}${item.createdAt}`}
                                 </span>
                               )}
                             </div>

@@ -20,6 +20,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { SavedItem } from '../types/pinora';
+import { CustomSelect } from './CustomSelect';
 import {
   buildShareLinkUrl,
   createCloudShare,
@@ -505,16 +506,16 @@ export const CloudShareModal: React.FC<CloudShareModalProps> = ({
                         <label className="text-[11.5px] text-zinc-400 flex items-center gap-1.5 mb-1">
                           <Clock className="w-3.5 h-3.5" /> วันหมดอายุของลิงก์
                         </label>
-                        <select
+                        <CustomSelect
                           value={expiresHours}
-                          onChange={(e) => setExpiresHours(e.target.value)}
-                          className="w-full px-3 py-2 rounded-xl bg-[#0D0E12] border border-white/15 text-[13px] text-white focus:outline-none focus:border-white/35"
-                        >
-                          <option value="24">หมดอายุใน 24 ชั่วโมง</option>
-                          <option value="168">หมดอายุใน 7 วัน</option>
-                          <option value="720">หมดอายุใน 30 วัน</option>
-                          <option value="never">ไม่มีกำหนด (ปิดเองได้ตลอด)</option>
-                        </select>
+                          onChange={setExpiresHours}
+                          options={[
+                            { value: '24', label: 'หมดอายุใน 24 ชั่วโมง' },
+                            { value: '168', label: 'หมดอายุใน 7 วัน' },
+                            { value: '720', label: 'หมดอายุใน 30 วัน' },
+                            { value: 'never', label: 'ไม่มีกำหนด (ปิดเองได้ตลอด)' },
+                          ]}
+                        />
                       </div>
                     </div>
 
