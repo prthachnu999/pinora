@@ -52,6 +52,28 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
   const [resp, setResp] = useState<AccessShareResponse | null>(null);
   const [passcode, setPasscode] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [downloadingUrl, setDownloadingUrl] = useState<string | null>(null);
+
+  const handleDirectDownload = async (url: string, fileName: string) => {
+    setDownloadingUrl(url);
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('download failed');
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = fileName || 'pinora-file';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+    } catch {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } finally {
+      setDownloadingUrl(null);
+    }
+  };
 
   // Fullscreen Zoom & Pan Lightbox state
   const [lightboxList, setLightboxList] = useState<LightboxMedia[]>([]);
@@ -393,16 +415,20 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
                           )}
                           {resp.share.allow_download &&
                             item.attachments?.map((att, idx) => (
-                              <a
+                              <button
                                 key={idx}
-                                href={att.publicUrl}
-                                download={att.name}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11.5px] text-emerald-200 inline-flex items-center gap-1.5"
+                                type="button"
+                                disabled={downloadingUrl === att.publicUrl}
+                                onClick={() => void handleDirectDownload(att.publicUrl, att.name)}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-[11.5px] text-emerald-200 inline-flex items-center gap-1.5 disabled:opacity-50"
                               >
-                                <Download className="w-3.5 h-3.5" /> ดาวน์โหลด
-                              </a>
+                                {downloadingUrl === att.publicUrl ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Download className="w-3.5 h-3.5" />
+                                )}
+                                {downloadingUrl === att.publicUrl ? 'กำลังโหลด...' : 'ดาวน์โหลด'}
+                              </button>
                             ))}
                         </div>
                       </div>
