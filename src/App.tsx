@@ -1,5 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { User } from '@supabase/supabase-js';
+import { VersionChangelogModal, PINORA_VERSION } from './components/VersionChangelogModal';
+import { CloudShareModal, type ShareDraftTarget } from './components/CloudShareModal';
+import { SharedLinkViewerModal } from './components/SharedLinkViewerModal';
+import { extractShareTokenFromHash } from './services/cloudShareService';
+import { sharePinoraItem, sharePinoraItemsBulk } from './services/webShareService';
 import {
   Search,
   Plus,
@@ -28,9 +33,12 @@ import {
   Upload,
   ExternalLink,
   Copy,
+  Share2,
   RotateCcw,
   Menu,
   Sparkles,
+  Wand2,
+  CloudDownload,
   Download,
   FileUp,
   Cloud,
@@ -587,9 +595,33 @@ export default function App() {
     savedCount: number;
     saving?: boolean;
   } | null>(null);
+  const [studioPopupDragY, setStudioPopupDragY] = useState(0);
+  const [versionModalOpen, setVersionModalOpen] = useState(false);
+  const [cloudShareModal, setCloudShareModal] = useState<{
+    open: boolean;
+    tab: 'create' | 'manage';
+    target: ShareDraftTarget | null;
+  }>({ open: false, tab: 'create', target: null });
+  const [incomingShareToken, setIncomingShareToken] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? extractShareTokenFromHash(window.location.hash) : null
+  );
+
+  useEffect(() => {
+    const syncShareHash = () => {
+      const tk = extractShareTokenFromHash(window.location.hash);
+      if (tk) setIncomingShareToken(tk);
+    };
+    window.addEventListener('hashchange', syncShareHash);
+    return () => window.removeEventListener('hashchange', syncShareHash);
+  }, []);
+  const studioPopupTouchStartYRef = useRef<number | null>(null);
   const studioPopupRef = useRef(studioPopup);
   useEffect(() => {
     studioPopupRef.current = studioPopup;
+    if (!studioPopup) {
+      setStudioPopupDragY(0);
+      studioPopupTouchStartYRef.current = null;
+    }
   }, [studioPopup]);
   const [floatingWindows, setFloatingWindows] = useState<FloatingWindowState[]>([]);
   const floatingZCounterRef = useRef(1);
@@ -5602,6 +5634,106 @@ export default function App() {
     }
   };
 
+  const itemHasRealFile = (item: SavedItem): boolean =>
+    Boolean(
+      item.driveFileId ||
+        item.localMediaId ||
+        item.storagePath ||
+        (item.mediaItems && item.mediaItems.length > 0) ||
+        (item.url && (item.url.startsWith('data:') || item.url.startsWith('blob:')))
+    );
+
+  const itemHasExternalUrl = (item: SavedItem): boolean =>
+    Boolean(item.url && /^https?:\/\//i.test(item.url));
+
+  const getItemStudioSendInfo = (
+    item: SavedItem
+  ): { canSend: boolean; mode: 'file' | 'url' | 'none'; shortLabel: string; tooltip: string } => {
+    if (itemHasRealFile(item)) {
+      return {
+        canSend: true,
+        mode: 'file',
+        shortLabel: 'เปิดใน Studio OS',
+        tooltip: 'เปิดไฟล์นี้ใน Studio OS เพื่อแต่ง/แปลง/อัปสเกล',
+      };
+    }
+    if (itemHasExternalUrl(item)) {
+      return {
+        canSend: true,
+        mode: 'url',
+        shortLabel: 'โหลดด้วย Studio OS',
+        tooltip: 'ส่งลิงก์นี้ไปดาวน์โหลดด้วย Studio OS (Downloader)',
+      };
+    }
+    return { canSend: false, mode: 'none', shortLabel: '', tooltip: '' };
+  };
+
+  const handleShareItemsBulkNative = async (items: SavedItem[], collectionTitle: string) => {
+    if (items.length === 0) {
+      showToast('ยังไม่มีรายการสำหรับแชร์');
+      return;
+    }
+    const anyRealFile = items.some((it) => itemHasRealFile(it));
+    const result = await sharePinoraItemsBulk(
+      items,
+      collectionTitle,
+      anyRealFile
+        ? async () => {
+            const { files } = await extractFilesFromItems(items, authUser?.id);
+            return files;
+          }
+        : undefined
+    );
+    if (result.status === 'shared') {
+      showToast(result.kind === 'files' ? 'แชร์ไฟล์เรียบร้อย' : 'แชร์รายการเรียบร้อย');
+    } else if (result.status === 'copied') {
+      showToast('คัดลอกรายการสำหรับแชร์แล้ว');
+    } else if (result.status === 'unsupported') {
+      showToast(result.reason);
+    }
+  };
+
+  const openShareDialogForItems = (
+    items: SavedItem[],
+    title: string,
+    kind: 'item' | 'multi' | 'board'
+  ) => {
+    if (items.length === 0) {
+      showToast('ยังไม่มีรายการสำหรับแชร์');
+      return;
+    }
+    setCloudShareModal({
+      open: true,
+      tab: 'create',
+      target: {
+        kind,
+        title,
+        items,
+        hasRealFiles: items.some((it) => itemHasRealFile(it)),
+      },
+    });
+  };
+
+  const handleShareItemNative = async (item: SavedItem) => {
+    const hasFile = itemHasRealFile(item);
+    const result = await sharePinoraItem(
+      item,
+      hasFile
+        ? async () => {
+            const { files } = await extractFilesFromItems([item], authUser?.id);
+            return files;
+          }
+        : undefined
+    );
+    if (result.status === 'shared') {
+      showToast(result.kind === 'files' ? 'แชร์ไฟล์เรียบร้อย' : 'แชร์รายการเรียบร้อย');
+    } else if (result.status === 'copied') {
+      showToast('คัดลอกลิงก์/ข้อความสำหรับแชร์แล้ว');
+    } else if (result.status === 'unsupported') {
+      showToast(result.reason);
+    }
+  };
+
   const handleSendItemsToMps = async (
     items: SavedItem[],
     targetModule: MpsTargetModule = 'ask',
@@ -5621,15 +5753,8 @@ export default function App() {
     const targetItemId = context?.sourceItemId || (items.length === 1 ? items[0].id : undefined);
     const targetTitle = context?.sourceTitle || (items.length === 1 ? items[0].title : `${items.length} รายการ`);
 
-    // Pure single link without hosted binary file -> send URL directly to Downloader
-    if (
-      items.length === 1 &&
-      items[0].type === 'link' &&
-      items[0].url &&
-      !items[0].driveFileId &&
-      !items[0].localMediaId &&
-      !(items[0].mediaItems && items[0].mediaItems.length > 0)
-    ) {
+    // Pure single link or external video URL without hosted binary file -> send URL directly to Downloader
+    if (items.length === 1 && !itemHasRealFile(items[0]) && itemHasExternalUrl(items[0])) {
       try {
         const { targetUrl } = await sendCrossAppTransfer({
           from: 'pinora',
@@ -6632,6 +6757,42 @@ export default function App() {
           </button>
         </div>
       )}
+
+      {/* Share Manager & Version Triggers */}
+      <button
+        type="button"
+        onClick={() => {
+          setCloudShareModal({ open: true, tab: 'manage', target: null });
+          setMobileMenuOpen(false);
+        }}
+        className="mt-3 w-full px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex items-center justify-between text-left transition-colors"
+        title="จัดการลิงก์ที่แชร์ ปิดสิทธิ์ และดูประวัติคนเปิดดู"
+      >
+        <span className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-300">
+          <Share2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span>จัดการลิงก์แชร์</span>
+        </span>
+        <span className="text-[10.5px] text-zinc-400">คุมสิทธิ์</span>
+      </button>
+
+      {/* Version & Changelog Trigger */}
+      <button
+        type="button"
+        onClick={() => {
+          setVersionModalOpen(true);
+          setMobileMenuOpen(false);
+        }}
+        className="mt-2 w-full px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex items-center justify-between text-left transition-colors"
+        title="ดูรายละเอียดเวอร์ชั่น ความสามารถ และประวัติการอัปเดต"
+      >
+        <span className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-300">
+          <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>รายละเอียดเวอร์ชั่น</span>
+        </span>
+        <span className="px-1.5 py-0.5 rounded-md bg-white/10 text-[10.5px] font-semibold text-zinc-200">
+          {PINORA_VERSION}
+        </span>
+      </button>
     </div>
   );
 
@@ -7167,8 +7328,8 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="relative z-10 bg-[#0D0E12]/80 backdrop-blur-xl rounded-2xl px-4 py-3.5 sm:px-5 sm:py-4 border border-white/15 shadow-2xl grid grid-cols-2 sm:grid-cols-4 gap-3.5 sm:gap-5 items-center">
-                <div className="flex flex-col items-start">
+              <div className="relative z-10 bg-[#0D0E12]/80 backdrop-blur-xl rounded-2xl p-3 sm:px-5 sm:py-4 border border-white/15 shadow-2xl grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-5 items-stretch sm:items-center">
+                <div className="flex flex-col items-start justify-center rounded-xl bg-white/[0.03] border border-white/[0.07] p-3 sm:bg-transparent sm:border-0 sm:rounded-none sm:p-0">
                   <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-200 flex items-center justify-center mb-1.5">
                     <Bookmark className="w-4 h-4 fill-white/15" />
                   </div>
@@ -7181,19 +7342,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setStorageModalOpen(true)}
-                  className="flex flex-col items-start min-w-0 border-l border-white/10 pl-2.5 sm:pl-4 py-1 -my-1 pr-1.5 sm:pr-2 rounded-xl hover:bg-white/[0.06] transition-colors text-left cursor-pointer"
+                  className="flex flex-col items-start justify-center min-w-0 rounded-xl bg-white/[0.03] border border-white/[0.07] p-3 sm:bg-transparent sm:border-0 sm:border-l sm:border-white/10 sm:rounded-none sm:pl-4 sm:py-1 sm:-my-1 sm:pr-2 hover:bg-white/[0.06] transition-colors text-left cursor-pointer"
                   title="คลิกเพื่อดูรายละเอียดพื้นที่เก็บข้อมูล"
                 >
                   <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-200 flex items-center justify-center mb-1.5">
                     <Layers className="w-4 h-4" />
                   </div>
-                  <div className="text-[13.5px] sm:text-[17px] font-bold text-zinc-100 leading-none whitespace-nowrap tabular-nums">
+                  <div className="text-[15px] sm:text-[17px] font-bold text-zinc-100 leading-none whitespace-nowrap tabular-nums">
                     {heroStats.usedLabel}
                   </div>
                   <div className="text-[11px] text-zinc-400 mt-1">ขนาดไฟล์รวม</div>
                 </button>
 
-                <div className="flex flex-col items-start border-l border-white/10 pl-3 sm:pl-4">
+                <div className="flex flex-col items-start justify-center rounded-xl bg-white/[0.03] border border-white/[0.07] p-3 sm:bg-transparent sm:border-0 sm:border-l sm:border-white/10 sm:rounded-none sm:pl-4 sm:py-0">
                   <div className="w-7 h-7 rounded-lg bg-white/10 text-zinc-100 flex items-center justify-center mb-1.5">
                     <Check className="w-4 h-4 stroke-[3]" />
                   </div>
@@ -7206,7 +7367,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setStorageModalOpen(true)}
-                  className="flex flex-col items-center border-l border-white/10 pl-3 sm:pl-4 py-1 -my-1 pr-1 rounded-xl hover:bg-white/[0.06] transition-colors cursor-pointer"
+                  className="flex flex-col items-center justify-center rounded-xl bg-white/[0.03] border border-white/[0.07] p-2.5 sm:bg-transparent sm:border-0 sm:border-l sm:border-white/10 sm:rounded-none sm:pl-4 sm:py-1 sm:-my-1 sm:pr-1 hover:bg-white/[0.06] transition-colors cursor-pointer"
                   title={`${heroStats.quotaTooltip} (คลิกเพื่อดูรายละเอียด)`}
                 >
                   <div className="relative w-14 h-14 flex items-center justify-center">
@@ -7979,6 +8140,23 @@ export default function App() {
                         onClick={() => {
                           const chosen = currentLooseList.filter((it) => selectedLooseItemIds.includes(it.id));
                           if (chosen.length > 0) {
+                            openShareDialogForItems(
+                              chosen,
+                              chosen.length === 1 ? chosen[0].title : `${chosen.length} รายการจาก Pinora`,
+                              chosen.length === 1 ? 'item' : 'multi'
+                            );
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-[12px] font-medium text-zinc-100 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                      >
+                        <Share2 className="w-3.5 h-3.5" /> แชร์
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedLooseItemIds.length === 0 || Boolean(bulkDownload)}
+                        onClick={() => {
+                          const chosen = currentLooseList.filter((it) => selectedLooseItemIds.includes(it.id));
+                          if (chosen.length > 0) {
                             void handleSendItemsToMps(chosen, 'ask', {
                               sourceBoardId: currentLooseBoardId,
                               sourceItemId: chosen.length === 1 ? chosen[0].id : undefined,
@@ -7988,7 +8166,7 @@ export default function App() {
                         }}
                         className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-[12px] font-medium text-cyan-300 inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                       >
-                        <Send className="w-3.5 h-3.5" /> ส่งไป Studio OS
+                        <Wand2 className="w-3.5 h-3.5" /> เปิดใน Studio OS
                       </button>
                       <button
                         type="button"
@@ -8018,14 +8196,8 @@ export default function App() {
                 >
                   {currentLooseList.map((item) => {
                     const isSelected = looseSelectMode && selectedLooseItemIds.includes(item.id);
-                    const canDownload = Boolean(
-                      item.driveFileId ||
-                        item.storagePath ||
-                        item.localMediaId ||
-                        (item.mediaItems && item.mediaItems.length > 0) ||
-                        (item.url && item.type !== 'link') ||
-                        item.thumbnail
-                    );
+                    const canDownload = itemHasRealFile(item);
+                    const studioSend = getItemStudioSendInfo(item);
                     const isDraggingThisLoose = draggingLooseItem?.itemId === item.id;
                     return (
                       <div
@@ -8213,22 +8385,29 @@ export default function App() {
                                   <Download className="w-3 h-3 shrink-0" /> โหลด
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                aria-label="ส่งไป My-Personal-Space"
-                                title="ส่งไป My-Personal-Space (Studio OS)"
-                                disabled={Boolean(bulkDownload)}
-                                onClick={() =>
-                                  void handleSendItemsToMps([item], 'ask', {
-                                    sourceBoardId: currentLooseBoardId,
-                                    sourceItemId: item.id,
-                                    sourceTitle: item.title,
-                                  })
-                                }
-                                className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
-                              >
-                                <Send className="w-3 h-3 shrink-0" /> ส่งต่อ
-                              </button>
+                              {studioSend.canSend && (
+                                <button
+                                  type="button"
+                                  aria-label={studioSend.tooltip}
+                                  title={studioSend.tooltip}
+                                  disabled={Boolean(bulkDownload)}
+                                  onClick={() =>
+                                    void handleSendItemsToMps([item], 'ask', {
+                                      sourceBoardId: currentLooseBoardId,
+                                      sourceItemId: item.id,
+                                      sourceTitle: item.title,
+                                    })
+                                  }
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
+                                >
+                                  {studioSend.mode === 'url' ? (
+                                    <CloudDownload className="w-3 h-3 shrink-0" />
+                                  ) : (
+                                    <Wand2 className="w-3 h-3 shrink-0" />
+                                  )}{' '}
+                                  {studioSend.shortLabel}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 aria-label="แก้ไขหรือย้ายบอร์ด"
@@ -8238,6 +8417,16 @@ export default function App() {
                               >
                                 <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
                               </button>
+                                <button
+                                  type="button"
+                                  aria-label="แชร์รายการนี้"
+                                  title="แชร์ส่งตรง หรือสร้างลิงก์แชร์ออนไลน์"
+                                  onClick={() => openShareDialogForItems([item], item.title, 'item')}
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <Share2 className="w-3 h-3 shrink-0" />
+                                  <span className="hidden sm:inline">แชร์</span>
+                                </button>
                               {(item.url || item.content) && (
                                 <button
                                   type="button"
@@ -8444,16 +8633,28 @@ export default function App() {
                   <span className="hidden sm:inline">แบ่งจอ</span>
                 </button>
                 {selectedBoard.items.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={Boolean(bulkDownload)}
-                    onClick={() => handleDownloadBoard(selectedBoard)}
-                    className="px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
-                    title="ดาวน์โหลดไฟล์ทั้งหมดในบอร์ดนี้เป็นไฟล์ .zip"
-                  >
-                    <Download className="w-4 h-4" />
-                    <span className="hidden md:inline">โหลดทั้งบอร์ด</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={Boolean(bulkDownload)}
+                      onClick={() => openShareDialogForItems(selectedBoard.items, selectedBoard.title, 'board')}
+                      className="px-2.5 sm:px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
+                      title="แชร์ไฟล์หรือรายการทั้งหมดในบอร์ดนี้"
+                    >
+                      <Share2 className="w-4 h-4" />
+                      <span className="hidden md:inline">แชร์บอร์ด</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(bulkDownload)}
+                      onClick={() => handleDownloadBoard(selectedBoard)}
+                      className="px-3 py-2 rounded-xl text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
+                      title="ดาวน์โหลดไฟล์ทั้งหมดในบอร์ดนี้เป็นไฟล์ .zip"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span className="hidden md:inline">โหลดทั้งบอร์ด</span>
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -8728,6 +8929,23 @@ export default function App() {
                             type="button"
                             disabled={selectedObjects.length === 0 || Boolean(bulkDownload)}
                             onClick={() =>
+                              openShareDialogForItems(
+                                selectedObjects,
+                                selectedObjects.length === 1
+                                  ? selectedObjects[0].title
+                                  : `${selectedBoard.title} (${selectedObjects.length} รายการ)`,
+                                selectedObjects.length === 1 ? 'item' : 'multi'
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-white/[0.08] hover:bg-white/15 border border-white/15 text-zinc-100 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            แชร์
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedObjects.length === 0 || Boolean(bulkDownload)}
+                            onClick={() =>
                               void handleSendItemsToMps(selectedObjects, 'ask', {
                                 sourceBoardId: selectedBoard.id,
                                 sourceItemId: selectedObjects.length === 1 ? selectedObjects[0].id : undefined,
@@ -8736,8 +8954,8 @@ export default function App() {
                             }
                             className="px-3 py-1.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-cyan-300 text-[12px] font-semibold inline-flex items-center gap-1.5 disabled:opacity-40"
                           >
-                            <Send className="w-3.5 h-3.5" />
-                            ส่งไป Studio OS
+                            <Wand2 className="w-3.5 h-3.5" />
+                            เปิดใน Studio OS
                           </button>
                           <button
                             type="button"
@@ -8805,6 +9023,8 @@ export default function App() {
                       );
                       return boardVisibleItems.map((item) => {
                         const isSelected = selectedItemIds.includes(item.id);
+                        const canDownload = itemHasRealFile(item);
+                        const studioSend = getItemStudioSendInfo(item);
                         return (
                         <div
                           key={item.id}
@@ -8991,32 +9211,41 @@ export default function App() {
                                   </>
                                 )}
                               </button>
-                              <button
-                                type="button"
-                                aria-label="ดาวน์โหลดไฟล์นี้"
-                                title="ดาวน์โหลดไฟล์นี้"
-                                disabled={Boolean(bulkDownload)}
-                                onClick={() => handleDownloadItems([item], item.title)}
-                                className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
-                              >
-                                <Download className="w-3 h-3 shrink-0" /> โหลด
-                              </button>
-                              <button
-                                type="button"
-                                aria-label="ส่งไป My-Personal-Space"
-                                title="ส่งไป My-Personal-Space (Studio OS)"
-                                disabled={Boolean(bulkDownload)}
-                                onClick={() =>
-                                  void handleSendItemsToMps([item], 'ask', {
-                                    sourceBoardId: selectedBoard.id,
-                                    sourceItemId: item.id,
-                                    sourceTitle: item.title,
-                                  })
-                                }
-                                className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
-                              >
-                                <Send className="w-3 h-3 shrink-0" /> ส่งต่อ
-                              </button>
+                              {canDownload && (
+                                <button
+                                  type="button"
+                                  aria-label="ดาวน์โหลดไฟล์นี้"
+                                  title="ดาวน์โหลดไฟล์นี้"
+                                  disabled={Boolean(bulkDownload)}
+                                  onClick={() => handleDownloadItems([item], item.title)}
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
+                                >
+                                  <Download className="w-3 h-3 shrink-0" /> โหลด
+                                </button>
+                              )}
+                              {studioSend.canSend && (
+                                <button
+                                  type="button"
+                                  aria-label={studioSend.tooltip}
+                                  title={studioSend.tooltip}
+                                  disabled={Boolean(bulkDownload)}
+                                  onClick={() =>
+                                    void handleSendItemsToMps([item], 'ask', {
+                                      sourceBoardId: selectedBoard.id,
+                                      sourceItemId: item.id,
+                                      sourceTitle: item.title,
+                                    })
+                                  }
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-cyan-300 hover:bg-cyan-500/15 hover:text-cyan-200 inline-flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-40"
+                                >
+                                  {studioSend.mode === 'url' ? (
+                                    <CloudDownload className="w-3 h-3 shrink-0" />
+                                  ) : (
+                                    <Wand2 className="w-3 h-3 shrink-0" />
+                                  )}{' '}
+                                  {studioSend.shortLabel}
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 aria-label="แก้ไขหรือย้ายบอร์ด"
@@ -9025,6 +9254,16 @@ export default function App() {
                               >
                                 <Pencil className="w-3 h-3 shrink-0" /> แก้ไข
                               </button>
+                                <button
+                                  type="button"
+                                  aria-label="แชร์รายการนี้"
+                                  title="แชร์ส่งตรง หรือสร้างลิงก์แชร์ออนไลน์"
+                                  onClick={() => openShareDialogForItems([item], item.title, 'item')}
+                                  className="px-1.5 py-1 rounded-lg text-[11px] text-zinc-300 hover:bg-white/[0.08] hover:text-zinc-100 inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                >
+                                  <Share2 className="w-3 h-3 shrink-0" />
+                                  <span className="hidden sm:inline">แชร์</span>
+                                </button>
                               {(item.url || item.content) && (
                                 <button
                                   type="button"
@@ -10676,67 +10915,146 @@ export default function App() {
         </div>
       )}
 
+      <VersionChangelogModal
+        open={versionModalOpen}
+        onClose={() => setVersionModalOpen(false)}
+      />
+
+      <CloudShareModal
+        open={cloudShareModal.open}
+        initialTab={cloudShareModal.tab}
+        target={cloudShareModal.target}
+        authUserId={authUser?.id}
+        authUserName={state.profile.displayName || authUser?.email || 'ผู้ใช้ Pinora'}
+        onRequireLogin={() => {
+          setCloudShareModal((prev) => ({ ...prev, open: false }));
+          setAuthModalOpen(true);
+        }}
+        onNativeShare={async (draft) => {
+          if (draft.items.length === 1) {
+            await handleShareItemNative(draft.items[0]);
+          } else {
+            await handleShareItemsBulkNative(draft.items, draft.title);
+          }
+        }}
+        onExtractItemFiles={async (item) => {
+          const { files } = await extractFilesFromItems([item], authUser?.id);
+          return files;
+        }}
+        onToast={showToast}
+        onClose={() => setCloudShareModal((prev) => ({ ...prev, open: false }))}
+      />
+
+      <SharedLinkViewerModal
+        token={incomingShareToken}
+        authUserId={authUser?.id}
+        onGoogleLogin={() => void handleGoogleLogin()}
+        onClose={() => {
+          setIncomingShareToken(null);
+          if (typeof window !== 'undefined' && window.location.hash.startsWith('#share=')) {
+            window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+          }
+        }}
+      />
+
       {studioPopup && (
         <div
-          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-lg p-0 sm:p-4"
+          className="fixed inset-0 z-[95] flex items-end sm:items-center justify-center bg-black/45 backdrop-blur-lg p-0 sm:p-4 overscroll-none"
           role="dialog"
           aria-modal="true"
           aria-label="My-Personal-Space (Studio OS)"
+          onClick={() => setStudioPopup(null)}
         >
-          <div className="relative w-full max-w-[1440px] h-[93dvh] sm:h-[92vh] rounded-t-3xl sm:rounded-2xl border-t sm:border border-white/15 bg-zinc-950 shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden">
-            <div className="sm:hidden flex justify-center pt-2 pb-0.5 bg-zinc-900/95 shrink-0">
-              <div className="w-10 h-1 rounded-full bg-white/25" />
-            </div>
-            <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-white/10 bg-zinc-900/95 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 shrink-0">
-                  Studio OS
-                </span>
-                <span className="text-[12.5px] text-zinc-200 truncate">
-                  {studioPopup.sourceItemId && studioPopup.sourceTitle
-                    ? `บันทึกกลับเข้าอัลบั้ม: ${studioPopup.sourceTitle}`
-                    : studioPopup.sourceTitle
-                      ? `กำลังทำงานกับ: ${studioPopup.sourceTitle}`
-                      : 'My-Personal-Space — ส่งไฟล์กลับเก็บใน Pinora ได้ต่อเนื่อง'}
-                </span>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              transform: studioPopupDragY > 0 ? `translateY(${studioPopupDragY}px)` : undefined,
+              transition: studioPopupTouchStartYRef.current !== null ? 'none' : 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+            className="relative w-full max-w-[1440px] h-[93dvh] sm:h-[92vh] rounded-t-3xl sm:rounded-2xl border-t sm:border border-white/15 bg-zinc-950 shadow-[0_24px_80px_rgba(0,0,0,0.75)] flex flex-col overflow-hidden overscroll-contain"
+          >
+            <div
+              className="touch-none select-none shrink-0"
+              onTouchStart={(e) => {
+                if (e.touches.length !== 1) return;
+                studioPopupTouchStartYRef.current = e.touches[0].clientY;
+              }}
+              onTouchMove={(e) => {
+                if (studioPopupTouchStartYRef.current === null || e.touches.length !== 1) return;
+                const dy = e.touches[0].clientY - studioPopupTouchStartYRef.current;
+                if (dy > 0) {
+                  e.preventDefault();
+                  setStudioPopupDragY(dy);
+                }
+              }}
+              onTouchEnd={() => {
+                const dy = studioPopupDragY;
+                studioPopupTouchStartYRef.current = null;
+                if (dy > 90) {
+                  setStudioPopup(null);
+                } else {
+                  setStudioPopupDragY(0);
+                }
+              }}
+              onTouchCancel={() => {
+                studioPopupTouchStartYRef.current = null;
+                setStudioPopupDragY(0);
+              }}
+            >
+              <div className="sm:hidden flex justify-center pt-2.5 pb-1 bg-zinc-900/95 cursor-grab active:cursor-grabbing">
+                <div className="w-11 h-1.5 rounded-full bg-white/30" />
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {studioPopup.saving ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-amber-500/15 border border-amber-400/30 text-amber-300">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    กำลังบันทึกเข้า Pinora...
+              <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-white/10 bg-zinc-900/95">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 shrink-0">
+                    Studio OS
                   </span>
-                ) : studioPopup.savedCount > 0 ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    บันทึกแล้ว {studioPopup.savedCount} ไฟล์
+                  <span className="text-[12.5px] text-zinc-200 truncate">
+                    {studioPopup.sourceItemId && studioPopup.sourceTitle
+                      ? `บันทึกกลับเข้าอัลบั้ม: ${studioPopup.sourceTitle}`
+                      : studioPopup.sourceTitle
+                        ? `กำลังทำงานกับ: ${studioPopup.sourceTitle}`
+                        : 'My-Personal-Space — ส่งไฟล์กลับเก็บใน Pinora ได้ต่อเนื่อง'}
                   </span>
-                ) : null}
-                <a
-                  href={studioPopup.url}
-                  target="mps_app"
-                  rel="noopener"
-                  title="เปิดในแท็บเต็ม"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">เปิดแท็บเต็ม</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setStudioPopup(null)}
-                  title="ปิดหน้าต่าง Studio OS"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-300 hover:text-white bg-white/[0.06] hover:bg-rose-500/20 hover:text-rose-200 border border-white/10 transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                  <span className="hidden sm:inline">ปิด</span>
-                </button>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {studioPopup.saving ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-amber-500/15 border border-amber-400/30 text-amber-300">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      กำลังบันทึกเข้า Pinora...
+                    </span>
+                  ) : studioPopup.savedCount > 0 ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      บันทึกแล้ว {studioPopup.savedCount} ไฟล์
+                    </span>
+                  ) : null}
+                  <a
+                    href={studioPopup.url}
+                    target="mps_app"
+                    rel="noopener"
+                    title="เปิดในแท็บเต็ม"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-300 hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">เปิดแท็บเต็ม</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setStudioPopup(null)}
+                    title="ปิดหน้าต่าง Studio OS"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-zinc-300 hover:text-white bg-white/[0.06] hover:bg-rose-500/20 hover:text-rose-200 border border-white/10 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                    <span className="hidden sm:inline">ปิด</span>
+                  </button>
+                </div>
               </div>
             </div>
             <iframe
               src={studioPopup.url}
               title="My-Personal-Space Studio OS"
-              className="w-full flex-1 border-0 bg-zinc-950"
+              className="w-full flex-1 border-0 bg-zinc-950 overscroll-contain"
               allow="clipboard-read; clipboard-write"
             />
           </div>

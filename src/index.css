@@ -74,6 +74,25 @@
     font-family: 'Noto Sans Thai', 'Inter', system-ui, -apple-system, sans-serif;
     background-color: var(--pinora-bg);
     color: var(--pinora-text);
+    overscroll-behavior-y: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable='true'],
+  .allow-select {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  img,
+  video {
+    -webkit-user-drag: none;
   }
 
   * {

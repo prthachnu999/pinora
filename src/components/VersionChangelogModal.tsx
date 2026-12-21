@@ -1,0 +1,207 @@
+import React from 'react';
+import { X, Sparkles, ShieldCheck, Layers, Cloud, Lock, Send } from 'lucide-react';
+
+export const PINORA_VERSION = 'v2.4.0';
+export const PINORA_RELEASE_DATE = '21 ธ.ค. 2026';
+
+interface ChangelogEntry {
+  version: string;
+  date: string;
+  badge?: string;
+  title: string;
+  items: string[];
+}
+
+const PINORA_CAPABILITIES = [
+  {
+    icon: Layers,
+    title: 'จัดเก็บบอร์ดและสื่อครบจบในที่เดียว',
+    desc: 'เก็บลิงก์ รูปภาพ วิดีโอ ไฟล์เอกสาร และโน้ต แยกหมวดหมู่เป็นบอร์ดพร้อมแท็กและค้นหาด่วน (Ctrl+K)',
+  },
+  {
+    icon: Cloud,
+    title: 'ซิงค์ข้ามอุปกรณ์ผ่าน Google Drive & Cloud',
+    desc: 'อัปโหลดไฟล์ใหญ่และอัลบั้มขึ้น Google Drive แยกโฟลเดอร์ตามบอร์ดอัตโนมัติ เปิดดูได้ทั้งคอมและมือถือ',
+  },
+  {
+    icon: Lock,
+    title: 'ห้องลับ Private Vault เข้ารหัส AES-256-GCM',
+    desc: 'ล็อกบอร์ดและไฟล์ส่วนตัวด้วยรหัสผ่าน + Recovery Key เข้ารหัสฝั่งเครื่องก่อนซิงค์ขึ้นคลาวด์',
+  },
+  {
+    icon: Send,
+    title: 'เชื่อมต่อ Studio OS แบบสองทาง',
+    desc: 'ส่งไฟล์หรือลิงก์จาก Pinora เข้า My-Personal-Space เพื่อแปลง/อัปสเกล/ดาวน์โหลด แล้วบันทึกกลับอัลบั้มเดิมทันที',
+  },
+];
+
+const PINORA_CHANGELOG: ChangelogEntry[] = [
+  {
+    version: 'v2.4.0',
+    date: '21 ธ.ค. 2026',
+    badge: 'ล่าสุด',
+    title: 'อัปเกรดมือถือ, แก้ปุ่มส่งเข้า Studio OS & เพิ่มระบบป้องกันเว็บ',
+    items: [
+      'ปรับ UI กล่องสถิติหน้าแรกบนมือถือ (2×2) ให้เป็นระเบียบ ลบเส้นขอบโค้งที่เพี้ยนออก',
+      'แก้บัคปุ่ม "ส่งต่อ" บนลิงก์วิดีโอ (เช่น YouTube) ให้ส่งเข้า Studio OS Downloader ได้จริง ไม่ขึ้นไม่พบไฟล์',
+      'เปลี่ยนชื่อปุ่มให้ชัดเจน ("ส่งเข้า Studio OS" สำหรับไฟล์ และ "โหลดผ่าน Studio OS" สำหรับลิงก์) และซ่อนปุ่มที่ไม่เกี่ยวข้องในโน้ตข้อความ',
+      'แก้ปัญหามือถือปัดลงในหน้าต่าง Studio OS แล้วไปรีเฟรชเว็บ พร้อมเพิ่มท่าปัดลงเพื่อปิดหน้าต่างได้จริง',
+      'เพิ่มระบบป้องกันการก็อปเว็บ/คลิกขวา/ดูดข้อมูล และบล็อก AI Bot Crawlers (robots.txt + meta noai)',
+      'เพิ่มระบบแชร์ครบวงจร: แชร์ส่งตรงเข้าแอปอื่น (Web Share API) + สร้างลิงก์แชร์ออนไลน์ที่ตั้งรหัสผ่าน วันหมดอายุ โหมดดูอย่างเดียว ปิดสิทธิ์ย้อนหลัง ดูประวัติคนเปิดดู และบล็อกรายคนได้',
+      'เพิ่มหน้าต่างรายละเอียดเวอร์ชั่นและความสามารถของเว็บพร้อมประวัติการอัปเดต',
+    ],
+  },
+  {
+    version: 'v2.3.0',
+    date: '20 ธ.ค. 2026',
+    title: 'Private Vault เข้ารหัส AES-256-GCM & Recovery Key',
+    items: [
+      'เพิ่มระบบเข้ารหัสข้อมูลห้องลับฝั่งเครื่อง (Client-Side AES-256-GCM) พร้อมชุด Recovery Key สำหรับกู้คืน',
+      'ป้องกันข้อมูลเข้ารหัสทับกันเมื่อเปิดหลายแท็บหรือซิงค์ข้ามอุปกรณ์',
+      'จัดอัลบั้มหลายไฟล์ลงโฟลเดอร์ย่อยใน Google Drive อัตโนมัติเมื่อซิงค์หรือย้ายบอร์ด',
+    ],
+  },
+  {
+    version: 'v2.2.0',
+    date: '20 ธ.ค. 2026',
+    title: 'เชื่อมต่อ My-Personal-Space (Studio OS) แบบป๊อปอัปในแอป',
+    items: [
+      'เปิด Studio OS เป็นหน้าต่างป๊อปอัป (Bottom Sheet บนมือถือ) และบันทึกงานกลับเข้า Pinora ต่อเนื่องได้หลายรอบโดยไม่ทับไฟล์เดิม',
+      'รองรับการส่งไฟล์และลิงก์ข้ามแอปสองทางแบบตรงจุด ไม่แย่งแท็บเบื้องหลัง',
+    ],
+  },
+  {
+    version: 'v2.1.0',
+    date: '20 ธ.ค. 2026',
+    title: 'โหมดแบ่งจอหลายบอร์ด & ลากจัดระเบียบด้วย Pointer Events',
+    items: [
+      'รองรับโหมดแบ่งจอ (2–4 ช่อง) และหน้าต่างลอย (Floating Windows) สำหรับลากย้ายรายการข้ามบอร์ด',
+      'เปลี่ยนระบบลากบอร์ดเป็น Pointer Events เพื่อให้เลื่อนล้อเมาส์และทัชบนมือถือได้ลื่นขึ้น',
+    ],
+  },
+];
+
+interface VersionChangelogModalProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export const VersionChangelogModal: React.FC<VersionChangelogModalProps> = ({ open, onClose }) => {
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] bg-black/65 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overscroll-none"
+      role="dialog"
+      aria-modal="true"
+      aria-label="รายละเอียดเวอร์ชั่น Pinora"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl max-h-[88dvh] rounded-3xl bg-[#121318] border border-white/15 shadow-2xl flex flex-col overflow-hidden"
+      >
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-white/10 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5 text-white" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-[16px] font-bold text-white">Pinora</h3>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 border border-emerald-400/30 text-emerald-300">
+                  {PINORA_VERSION}
+                </span>
+                <span className="text-[11px] text-zinc-400">อัปเดต {PINORA_RELEASE_DATE}</span>
+              </div>
+              <p className="text-[12px] text-zinc-400 truncate">
+                เก็บไว้ ค้นหาง่าย ไม่หล่นหาย — เว็บแอปอัปเดตอัตโนมัติ
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="ปิดหน้าต่างเวอร์ชั่น"
+            className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-6 overscroll-contain">
+          {/* Capabilities */}
+          <section className="space-y-3">
+            <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-200">
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>Pinora ทำอะไรได้บ้าง?</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {PINORA_CAPABILITIES.map((cap) => {
+                const Icon = cap.icon;
+                return (
+                  <div
+                    key={cap.title}
+                    className="rounded-2xl bg-white/[0.03] border border-white/[0.08] p-3.5 space-y-1"
+                  >
+                    <div className="flex items-center gap-2 text-[12.5px] font-semibold text-zinc-100">
+                      <Icon className="w-4 h-4 text-zinc-300 shrink-0" />
+                      <span>{cap.title}</span>
+                    </div>
+                    <p className="text-[11.5px] text-zinc-400 leading-relaxed">{cap.desc}</p>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Changelog */}
+          <section className="space-y-3">
+            <div className="text-[13px] font-semibold text-zinc-200">
+              ประวัติการอัปเดต (Changelog)
+            </div>
+            <div className="space-y-3">
+              {PINORA_CHANGELOG.map((entry) => (
+                <div
+                  key={entry.version}
+                  className="rounded-2xl bg-white/[0.03] border border-white/[0.08] p-4 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-lg bg-white/10 text-white text-[11.5px] font-bold">
+                        {entry.version}
+                      </span>
+                      {entry.badge && (
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 text-[10.5px] font-semibold">
+                          {entry.badge}
+                        </span>
+                      )}
+                      <span className="text-[13px] font-semibold text-zinc-100">{entry.title}</span>
+                    </div>
+                    <span className="text-[11px] text-zinc-500">{entry.date}</span>
+                  </div>
+                  <ul className="space-y-1.5 pl-4 list-disc text-[12px] text-zinc-300 leading-relaxed">
+                    {entry.items.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-white/10 flex items-center justify-between gap-3 text-[11.5px] text-zinc-400 shrink-0">
+          <span>เว็บแอปอัปเดตอัตโนมัติเมื่อรีเฟรชหน้าเว็บ (ไม่ต้องติดตั้งใหม่)</span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 rounded-xl bg-white text-zinc-950 font-semibold text-[12px] hover:bg-zinc-200 transition-colors"
+          >
+            ปิด
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
