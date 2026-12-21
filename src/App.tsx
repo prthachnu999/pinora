@@ -3,7 +3,7 @@ import type { User } from '@supabase/supabase-js';
 import { VersionChangelogModal, PINORA_VERSION } from './components/VersionChangelogModal';
 import { CloudShareModal, type ShareDraftTarget } from './components/CloudShareModal';
 import { SharedLinkViewerModal } from './components/SharedLinkViewerModal';
-import { ItemCardActions, ViewModeToggle } from './components/ItemCardActions';
+import { ItemCardActions, ViewModeToggle, BoardHeaderActionsMenu } from './components/ItemCardActions';
 import { extractShareTokenFromHash } from './services/cloudShareService';
 import { sharePinoraItem, sharePinoraItemsBulk } from './services/webShareService';
 import {
@@ -8561,33 +8561,35 @@ export default function App() {
             onClick={() => setSelectedBoardId(null)}
           />
           <div className="relative z-10 w-full max-w-3xl max-h-[calc(100dvh-2rem)] sm:max-h-[88vh] bg-[#121318]/95 backdrop-blur-xl rounded-[22px] sm:rounded-[26px] shadow-2xl border border-white/10 flex flex-col overflow-hidden">
-            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-zinc-900/90">
-              <div className="flex items-center justify-between gap-2.5 min-w-0">
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                  <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/10 border border-white/15 shadow-sm flex items-center justify-center shrink-0">
-                    {renderBoardIcon(selectedBoard.iconKey)}
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="font-bold text-[15.5px] sm:text-lg text-white truncate">{selectedBoard.title}</h2>
-                    <p className="text-[11.5px] sm:text-[12px] text-zinc-400 flex items-center gap-1.5 whitespace-nowrap truncate">
-                      <Clock className="w-3.5 h-3.5 shrink-0" />
-                      <span>{selectedBoard.items.length} รายการ • {selectedBoard.updatedAt}</span>
-                    </p>
-                  </div>
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/10 flex items-center justify-between gap-3 bg-zinc-900/90">
+              <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-white/10 border border-white/15 shadow-sm flex items-center justify-center shrink-0">
+                  {renderBoardIcon(selectedBoard.iconKey)}
                 </div>
-                <button
-                  type="button"
-                  aria-label="ปิดหน้าต่าง"
-                  onClick={() => setSelectedBoardId(null)}
-                  className="sm:hidden p-2 rounded-xl text-zinc-400 hover:bg-white/[0.07] shrink-0"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+                <div className="min-w-0 flex-1">
+                  <h2 className="font-bold text-[15.5px] sm:text-lg text-white truncate">{selectedBoard.title}</h2>
+                  <p className="text-[11.5px] sm:text-[12px] text-zinc-400 flex items-center gap-1.5 truncate">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{selectedBoard.items.length} รายการ • {selectedBoard.updatedAt}</span>
+                  </p>
+                </div>
               </div>
-              <div className="flex items-center flex-wrap gap-1.5 sm:gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={() => openUniversalSave(selectedBoard.id)}
+                  className="px-3 sm:px-3.5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] sm:text-[12.5px] font-semibold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>เพิ่มรายการ</span>
+                </button>
+                <BoardHeaderActionsMenu
+                  hasItems={selectedBoard.items.length > 0}
+                  disabledBusy={Boolean(bulkDownload)}
+                  showChecklist={showBoardChecklist}
+                  checklistDone={selectedBoard.checklist.filter((c) => c.done).length}
+                  checklistTotal={selectedBoard.checklist.length}
+                  onSplitWorkspace={() => {
                     const others = selectableBoards.filter((b) => b.id !== selectedBoard.id).map((b) => b.id);
                     setWorkspacePanes([
                       selectedBoard.id,
@@ -8598,66 +8600,15 @@ export default function App() {
                     setSelectedBoardId(null);
                     setWorkspaceOpen(true);
                   }}
-                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
-                  title="แบ่งจอเปิดหลายบอร์ดพร้อมกันเพื่อลากข้ามบอร์ด"
-                >
-                  <LayoutGrid className="w-4 h-4" />
-                  <span className="hidden sm:inline">แบ่งจอ</span>
-                </button>
-                {selectedBoard.items.length > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={Boolean(bulkDownload)}
-                      onClick={() => openShareDialogForItems(selectedBoard.items, selectedBoard.title, 'board')}
-                      className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
-                      title="แชร์ไฟล์หรือรายการทั้งหมดในบอร์ดนี้"
-                    >
-                      <Share2 className="w-4 h-4" />
-                      <span className="hidden md:inline">แชร์บอร์ด</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={Boolean(bulkDownload)}
-                      onClick={() => handleDownloadBoard(selectedBoard)}
-                      className="px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-50"
-                      title="ดาวน์โหลดไฟล์ทั้งหมดในบอร์ดนี้เป็นไฟล์ .zip"
-                    >
-                      <Download className="w-4 h-4" />
-                      <span className="hidden md:inline">โหลดทั้งบอร์ด</span>
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setShowBoardChecklist((prev) => !prev)}
-                  className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[12px] sm:text-[12.5px] font-medium flex items-center gap-1.5 border transition-colors ${
-                    showBoardChecklist
-                      ? 'bg-white/15 border-white/25 text-white'
-                      : 'bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
-                  }`}
-                  title="เปิด/ซ่อน รายการที่ต้องทำ"
-                >
-                  <CheckSquare className="w-4 h-4" />
-                  <span className="hidden sm:inline">รายการที่ต้องทำ</span>
-                  {selectedBoard.checklist.length > 0 && (
-                    <span className="text-[11px] tabular-nums px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-200">
-                      {selectedBoard.checklist.filter((c) => c.done).length}/{selectedBoard.checklist.length}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openUniversalSave(selectedBoard.id)}
-                  className="ml-auto sm:ml-0 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] sm:text-[12.5px] font-semibold flex items-center gap-1.5 shadow-sm"
-                >
-                  <Plus className="w-4 h-4" /> เพิ่มรายการ
-                </button>
+                  onShareBoard={() => openShareDialogForItems(selectedBoard.items, selectedBoard.title, 'board')}
+                  onDownloadBoard={() => handleDownloadBoard(selectedBoard)}
+                  onToggleChecklist={() => setShowBoardChecklist((prev) => !prev)}
+                />
                 <button
                   type="button"
                   aria-label="ปิดหน้าต่าง"
                   onClick={() => setSelectedBoardId(null)}
-                  className="hidden sm:inline-flex p-2 rounded-xl text-zinc-500 hover:bg-white/[0.07]"
+                  className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/[0.07] shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>

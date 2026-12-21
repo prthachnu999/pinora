@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  CheckSquare,
   CloudDownload,
   Copy,
   Download,
@@ -259,6 +260,134 @@ export const ViewModeToggle: React.FC<ViewModeToggleProps> = ({ mode, onChange }
         {mode === 'grid' && <Check className="w-3.5 h-3.5 shrink-0" />}
         <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
       </button>
+    </div>
+  );
+};
+
+interface BoardHeaderActionsMenuProps {
+  hasItems: boolean;
+  disabledBusy?: boolean;
+  showChecklist: boolean;
+  checklistDone: number;
+  checklistTotal: number;
+  onSplitWorkspace: () => void;
+  onShareBoard: () => void;
+  onDownloadBoard: () => void;
+  onToggleChecklist: () => void;
+}
+
+export const BoardHeaderActionsMenu: React.FC<BoardHeaderActionsMenuProps> = ({
+  hasItems,
+  disabledBusy,
+  showChecklist,
+  checklistDone,
+  checklistTotal,
+  onSplitWorkspace,
+  onShareBoard,
+  onDownloadBoard,
+  onToggleChecklist,
+}) => {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div className="relative shrink-0" ref={ref} data-pinora-popover="true">
+      <button
+        type="button"
+        aria-label="เมนูจัดการบอร์ด"
+        title="ตัวเลือกบอร์ดเพิ่มเติม"
+        onClick={() => setOpen((v) => !v)}
+        className={`p-2 rounded-xl border transition-colors ${
+          open
+            ? 'bg-white/15 border-white/25 text-white'
+            : 'bg-white/[0.06] border-white/10 text-zinc-300 hover:bg-white/10 hover:text-white'
+        }`}
+      >
+        <MoreHorizontal className="w-4 h-4" />
+      </button>
+
+      {open && (
+        <div className="absolute right-0 top-full mt-1.5 w-56 rounded-2xl bg-[#14161D] border border-white/15 shadow-2xl p-1.5 z-50 space-y-0.5">
+          {hasItems && (
+            <>
+              <button
+                type="button"
+                disabled={disabledBusy}
+                onClick={() => {
+                  setOpen(false);
+                  onShareBoard();
+                }}
+                className="w-full px-3 py-2 rounded-xl text-left text-[12.5px] font-medium text-cyan-300 hover:bg-cyan-500/15 flex items-center gap-2.5 disabled:opacity-40 transition-colors"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>แชร์ทั้งบอร์ด</span>
+              </button>
+              <button
+                type="button"
+                disabled={disabledBusy}
+                onClick={() => {
+                  setOpen(false);
+                  onDownloadBoard();
+                }}
+                className="w-full px-3 py-2 rounded-xl text-left text-[12.5px] text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2.5 disabled:opacity-40 transition-colors"
+              >
+                <Download className="w-4 h-4 shrink-0 text-zinc-400" />
+                <span>ดาวน์โหลดทั้งบอร์ด (.zip)</span>
+              </button>
+              <div className="my-1 border-t border-white/10" />
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onSplitWorkspace();
+            }}
+            className="w-full px-3 py-2 rounded-xl text-left text-[12.5px] text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2.5 transition-colors"
+          >
+            <LayoutGrid className="w-4 h-4 shrink-0 text-zinc-400" />
+            <span>เปิดโหมดแบ่งจอ</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onToggleChecklist();
+            }}
+            className="w-full px-3 py-2 rounded-xl text-left text-[12.5px] text-zinc-200 hover:bg-white/[0.08] flex items-center justify-between gap-2 transition-colors"
+          >
+            <span className="flex items-center gap-2.5">
+              <CheckSquare className="w-4 h-4 shrink-0 text-zinc-400" />
+              <span>{showChecklist ? 'ซ่อนรายการที่ต้องทำ' : 'แสดงรายการที่ต้องทำ'}</span>
+            </span>
+            {checklistTotal > 0 && (
+              <span className="text-[11px] tabular-nums px-1.5 py-0.5 rounded-full bg-white/10 text-zinc-200">
+                {checklistDone}/{checklistTotal}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 };
