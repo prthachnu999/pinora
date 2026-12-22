@@ -26,6 +26,7 @@ interface AudioWaveformPlayerProps {
   autoPlay?: boolean;
   markers?: AudioMarker[];
   onChangeMarkers?: (next: AudioMarker[]) => void;
+  onOpenAi?: () => void;
 }
 
 const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -163,6 +164,7 @@ export const AudioWaveformPlayer: React.FC<AudioWaveformPlayerProps> = ({
   autoPlay = false,
   markers = [],
   onChangeMarkers,
+  onOpenAi,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -772,8 +774,18 @@ export const AudioWaveformPlayer: React.FC<AudioWaveformPlayerProps> = ({
         </span>
       </div>
 
-      {/* Feature Pill Controls (Clear Voice / Bookmarks / Speed) */}
+      {/* Feature Pill Controls (AI / Clear Voice / Bookmarks / Speed) */}
       <div className="flex flex-wrap items-center justify-center gap-2">
+        {onOpenAi && (
+          <button
+            type="button"
+            onClick={onOpenAi}
+            className="px-3 py-1.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 border bg-sky-500/20 hover:bg-sky-500/30 border-sky-400/40 text-sky-200 transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            AI ถอดเสียง / สรุป
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setClearVoice((v) => !v)}

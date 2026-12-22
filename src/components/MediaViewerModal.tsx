@@ -699,21 +699,6 @@ export function MediaViewerModal({
   const isMarkdown = !isPdf && !isAudio && isMarkdownItem(item);
   const isTextPreviewable = !isPdf && !isAudio && isTextPreviewableItem(item);
 
-  const aiMediaKind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note' | null =
-    item.type === 'note'
-      ? 'note'
-      : isAudio && mediaUrl && isHostedLocalOrCloudFile
-      ? 'audio'
-      : item.type === 'video' && mediaUrl && !ytId && isHostedLocalOrCloudFile
-      ? 'video'
-      : item.type === 'image' && mediaUrl && isHostedLocalOrCloudFile
-      ? 'image'
-      : isPdf && mediaUrl && isHostedLocalOrCloudFile
-      ? 'pdf'
-      : isTextPreviewable && textPreviewContent !== null
-      ? 'text'
-      : null;
-
   const refererUrl = item.mediaReferer || item.url;
   const activeSlideProxySrc = activeSlide
     ? slideResolvedUrl ||
@@ -729,6 +714,35 @@ export function MediaViewerModal({
     : null;
   const allSlidesArchivedToDrive =
     activeMediaItems.length > 0 && activeMediaItems.every((m) => Boolean(m.driveFileId));
+
+  const aiMediaKind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note' | null =
+    activeSlide
+      ? activeSlide.kind === 'video' && activeSlideProxySrc && !slideVideoError
+        ? 'video'
+        : activeSlide.kind === 'image' && activeSlideImageSrc && !slideImgError
+        ? 'image'
+        : activeSlide.kind === 'audio' && activeSlideProxySrc
+        ? 'audio'
+        : null
+      : item.type === 'note'
+      ? 'note'
+      : isAudio && mediaUrl && isHostedLocalOrCloudFile
+      ? 'audio'
+      : item.type === 'video' && mediaUrl && !ytId && isHostedLocalOrCloudFile
+      ? 'video'
+      : item.type === 'image' && mediaUrl && isHostedLocalOrCloudFile
+      ? 'image'
+      : isPdf && mediaUrl && isHostedLocalOrCloudFile
+      ? 'pdf'
+      : isTextPreviewable && textPreviewContent !== null
+      ? 'text'
+      : null;
+
+  const aiTargetUrl = activeSlide
+    ? activeSlide.kind === 'image'
+      ? activeSlideImageSrc
+      : activeSlideProxySrc
+    : mediaUrl;
 
   const handleExtractLiveMedia = async () => {
     if (!item.url || extractingLive) return;
@@ -1632,6 +1646,7 @@ export function MediaViewerModal({
                 ? (nextMarkers) => onUpdateItem({ ...item, audioMarkers: nextMarkers })
                 : undefined
             }
+            onOpenAi={onOpenAiSettings && !previewFile ? () => setAiModalOpen(true) : undefined}
           />
         ) : item.type === 'file' && isPdf && mediaUrl ? (
           <div
@@ -1870,7 +1885,7 @@ export function MediaViewerModal({
           open={aiModalOpen}
           item={item}
           mediaKind={aiMediaKind}
-          mediaUrl={mediaUrl}
+          mediaUrl={aiTargetUrl}
           textContent={textPreviewContent}
           onClose={() => setAiModalOpen(false)}
           onCopy={onCopy}
