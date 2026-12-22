@@ -1,7 +1,7 @@
 import React from 'react';
 import { X, Sparkles, ShieldCheck, Layers, Cloud, Lock, Send } from 'lucide-react';
 
-export const PINORA_VERSION = 'v2.5.0';
+export const PINORA_VERSION = 'v2.5.1';
 export const PINORA_RELEASE_DATE = '22 ธ.ค. 2026';
 
 interface ChangelogEntry {
@@ -37,9 +37,21 @@ const PINORA_CAPABILITIES = [
 
 const PINORA_CHANGELOG: ChangelogEntry[] = [
   {
-    version: 'v2.5.0',
+    version: 'v2.5.1',
     date: '22 ธ.ค. 2026',
     badge: 'ล่าสุด',
+    title: 'อัปเกรดตัวเล่นเสียงเป็น Scrolling Timeline Waveform + ปักธง & Clear Voice',
+    items: [
+      'เปลี่ยนตัวเล่นเสียงเป็นสไตล์ Voice Recorder Pro: ตัวเลขเวลาใหญ่ระดับเสี้ยววินาที, ไม้บรรทัดเวลา, เส้น Playhead สีแดงตรงกลาง และลากคลื่นซ้าย-ขวาเพื่อกรอละเอียดได้',
+      'เพิ่มแถบ Seekbar เต็มความยาวทั้งไฟล์ด้านล่างสำหรับข้ามนาทีไกลๆ ในไฟล์ประชุมยาว พร้อมแสดงจุดธงที่ปักไว้',
+      'เพิ่มระบบปักธง (Bookmarks 🚩 / คีย์ลัด M) บันทึกจุดสำคัญติดกับไฟล์เสียงถาวรและกดกระโดดกลับไปฟังได้ทันที',
+      'เพิ่มโหมด Clear Voice (Web Audio API) ตัดเสียงหึ่งความถี่ต่ำและดันเสียงพูดให้ชัดขึ้นแบบ Real-time ฟรีในเบราว์เซอร์',
+      'เพิ่มแคชคลื่นเสียงจริงใน IndexedDB และปุ่ม "สร้างคลื่นจริง" สำหรับไฟล์ขนาดใหญ่ (> 25 MB)',
+    ],
+  },
+  {
+    version: 'v2.5.0',
+    date: '22 ธ.ค. 2026',
     title: 'ตัวเล่นเสียงคลื่นเสียง, พรีวิว Markdown, อัปโหลดเบื้องหลัง & หมวดหมู่ย่อยในบอร์ด',
     items: [
       'เพิ่มระบบอัปโหลดแบบเบื้องหลัง (Background) + อัปโหลดขนาน 2 ไฟล์พร้อมกัน และแบ่ง Chunk 8 MB พร้อมต่ออัตโนมัติเมื่อเน็ตกระตุก ไม่บล็อกหน้าต่างระหว่างรอซิงค์ Google Drive',

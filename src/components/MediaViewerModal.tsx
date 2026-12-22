@@ -1588,8 +1588,15 @@ export function MediaViewerModal({
             src={mediaUrl}
             title={item.title}
             subtitle={item.subtitle}
+            itemId={item.id}
             fileSizeMB={item.fileSizeMB}
             initialDuration={item.duration}
+            markers={item.audioMarkers}
+            onChangeMarkers={
+              onUpdateItem && !previewFile
+                ? (nextMarkers) => onUpdateItem({ ...item, audioMarkers: nextMarkers })
+                : undefined
+            }
           />
         ) : item.type === 'file' && isPdf && mediaUrl ? (
           <div

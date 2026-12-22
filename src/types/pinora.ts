@@ -30,6 +30,12 @@ export interface ExtractedMediaItem {
   isEncrypted?: boolean;
 }
 
+export interface AudioMarker {
+  id: string;
+  timeSec: number;
+  label?: string;
+}
+
 export interface SavedItem {
   id: string;
   type: ItemType;
@@ -54,6 +60,7 @@ export interface SavedItem {
   isEncrypted?: boolean;
   sectionId?: string;
   uploadStatus?: 'uploading' | 'error';
+  audioMarkers?: AudioMarker[];
   createdAt: string;
 }
 
