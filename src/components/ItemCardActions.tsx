@@ -17,6 +17,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { SavedItem } from '../types/pinora';
+import { isAudioItem } from '../services/mediaService';
 
 export interface ItemStudioSendInfo {
   canSend: boolean;
@@ -91,6 +92,10 @@ export const ItemCardActions: React.FC<ItemCardActionsProps> = ({
           {item.type === 'video' ? (
             <>
               <Play className="w-3 h-3 shrink-0" /> เล่น
+            </>
+          ) : isAudioItem(item) ? (
+            <>
+              <Play className="w-3 h-3 shrink-0" /> ฟังเสียง
             </>
           ) : (
             <>

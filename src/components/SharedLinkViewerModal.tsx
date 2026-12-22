@@ -9,6 +9,7 @@ import {
   FileText,
   Image as ImageIcon,
   Video,
+  Music,
   Link2,
   StickyNote,
   Loader2,
@@ -360,19 +361,61 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
                                   className={`w-full ${isSingle ? 'max-h-[460px]' : 'max-h-64'} bg-black`}
                                 />
                               </div>
+                            ) : att.mimeType.startsWith('audio/') ||
+                              /\.(mp3|wav|m4a|ogg|aac|flac|opus|weba)$/i.test(att.name) ? (
+                              <div
+                                key={idx}
+                                className="rounded-xl bg-black/40 border border-white/10 p-3 space-y-2"
+                              >
+                                <div className="flex items-center gap-2 text-[12px] text-sky-300 font-medium">
+                                  <Music className="w-4 h-4 shrink-0" />
+                                  <span className="truncate">{att.name}</span>
+                                </div>
+                                <audio
+                                  src={att.publicUrl}
+                                  controls
+                                  controlsList={resp.share.allow_download ? undefined : 'nodownload'}
+                                  className="w-full"
+                                />
+                              </div>
+                            ) : att.mimeType === 'application/pdf' ||
+                              att.name.toLowerCase().endsWith('.pdf') ? (
+                              <div
+                                key={idx}
+                                className="rounded-xl bg-black/30 border border-white/10 p-3 flex items-center justify-between gap-2"
+                              >
+                                <div className="flex items-center gap-2 min-w-0 text-[12px] text-zinc-200">
+                                  <FileText className="w-4 h-4 text-rose-300 shrink-0" />
+                                  <span className="truncate">{att.name}</span>
+                                </div>
+                                <a
+                                  href={att.publicUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="shrink-0 px-2.5 py-1 rounded-lg bg-white text-zinc-950 text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-zinc-200"
+                                >
+                                  <ExternalLink className="w-3 h-3" /> เปิด PDF
+                                </a>
+                              </div>
                             ) : null
                           )}
 
                           <div className="flex items-center gap-1.5 text-[10.5px] text-zinc-400">
                             {item.type === 'image' && <ImageIcon className="w-3 h-3" />}
                             {item.type === 'video' && <Video className="w-3 h-3" />}
+                            {item.type === 'audio' && <Music className="w-3 h-3" />}
                             {item.type === 'link' && <Link2 className="w-3 h-3" />}
                             {item.type === 'note' && <StickyNote className="w-3 h-3" />}
                             {item.type === 'file' && <FileText className="w-3 h-3" />}
                             <span>
-                              {{ image: 'รูปภาพ', video: 'วิดีโอ', link: 'ลิงก์', note: 'โน้ต', file: 'ไฟล์' }[
-                                item.type
-                              ]}
+                              {{
+                                image: 'รูปภาพ',
+                                video: 'วิดีโอ',
+                                audio: 'เสียง',
+                                link: 'ลิงก์',
+                                note: 'โน้ต',
+                                file: 'ไฟล์',
+                              }[item.type]}
                             </span>
                           </div>
 

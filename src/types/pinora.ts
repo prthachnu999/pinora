@@ -1,7 +1,14 @@
-export type ItemType = 'image' | 'video' | 'file' | 'link' | 'note';
+export type ItemType = 'image' | 'video' | 'audio' | 'file' | 'link' | 'note';
 export type BoardLayout = 'cover-simple' | 'hero-overlay' | 'collage-2x2' | 'video-feature' | 'checklist-split';
 export type NavSection = 'home' | 'boards' | 'starred' | 'shared' | 'archive' | 'trash' | 'private';
-export type QuickFilterType = 'all' | 'image' | 'video' | 'file' | 'link' | 'task';
+export type QuickFilterType = 'all' | 'image' | 'video' | 'audio' | 'file' | 'link' | 'task';
+
+export interface BoardSection {
+  id: string;
+  name: string;
+  driveFolderId?: string;
+  createdAt?: string;
+}
 
 export interface ChecklistItem {
   id: string;
@@ -45,6 +52,8 @@ export interface SavedItem {
   localOnlyReason?: string;
   privateOriginBoardId?: string;
   isEncrypted?: boolean;
+  sectionId?: string;
+  uploadStatus?: 'uploading' | 'error';
   createdAt: string;
 }
 
@@ -57,6 +66,7 @@ export interface Board {
   updatedAt: string;
   coverImage?: string;
   items: SavedItem[];
+  sections?: BoardSection[];
   checklist: ChecklistItem[];
   isPinned?: boolean;
   isStarred?: boolean;

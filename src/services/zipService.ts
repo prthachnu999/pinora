@@ -48,6 +48,7 @@ function inferExtension(item: SavedItem, mimeType?: string): string {
   if (mime.includes('plain') || item.type === 'note' || item.type === 'link') return '.txt';
   if (item.type === 'image') return '.png';
   if (item.type === 'video') return '.mp4';
+  if (item.type === 'audio') return '.mp3';
   return '';
 }
 

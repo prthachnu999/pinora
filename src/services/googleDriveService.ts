@@ -586,43 +586,133 @@ export async function uploadFileToGoogleDrive(
     throw new Error('ไม่ได้รับลิงก์อัปโหลดจาก Google Drive');
   }
 
-  // Step 2: Upload binary via XHR so we get real-time upload percentage!
-  const fileId = await new Promise<string>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', uploadUrl, true);
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+  // Step 2: Chunked Resumable Upload (8 MB chunks for >8 MB files with auto-retry & resume!)
+  // Must be a multiple of 256 KB per Google Drive Resumable Upload spec.
+  const CHUNK_SIZE = 8 * 1024 * 1024;
+  const totalSize = file.size;
+  const totalMB = +(totalSize / (1024 * 1024)).toFixed(1);
+  const contentType = file.type || 'application/octet-stream';
 
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && onProgress) {
-        const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
-        onProgress(pct, +(ev.loaded / (1024 * 1024)).toFixed(1), +(ev.total / (1024 * 1024)).toFixed(1));
+  const sendChunk = (
+    chunk: Blob,
+    start: number,
+    end: number,
+    isSingleRequest: boolean
+  ): Promise<{ status: number; fileId?: string; nextOffset?: number }> =>
+    new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl, true);
+      xhr.setRequestHeader('Content-Type', contentType);
+      if (!isSingleRequest && totalSize > 0) {
+        xhr.setRequestHeader('Content-Range', `bytes ${start}-${end - 1}/${totalSize}`);
       }
-    };
 
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const parsed = JSON.parse(xhr.responseText) as { id?: string };
-          if (parsed.id) {
-            onProgress?.(100, +(file.size / (1024 * 1024)).toFixed(1), +(file.size / (1024 * 1024)).toFixed(1));
-            resolve(parsed.id);
-            return;
-          }
-        } catch {
-          // Fall through
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onProgress) {
+          const uploadedTotal = Math.min(totalSize, start + ev.loaded);
+          const pct =
+            totalSize > 0
+              ? Math.min(99, Math.round((uploadedTotal / totalSize) * 100))
+              : 50;
+          onProgress(pct, +(uploadedTotal / (1024 * 1024)).toFixed(1), totalMB);
         }
-        reject(new Error('ตอบกลับจาก Google Drive ไม่สมบูรณ์'));
-      } else if (xhr.status === 401 || xhr.status === 403) {
-        clearDriveToken();
-        reject(new Error('DRIVE_AUTH_EXPIRED'));
-      } else {
-        reject(new Error(`อัปโหลดขึ้น Google Drive ไม่สำเร็จ (${xhr.status})`));
-      }
-    };
+      };
 
-    xhr.onerror = () => reject(new Error('เชื่อมต่อ Google Drive ไม่สำเร็จ'));
-    xhr.send(file);
-  });
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const parsed = JSON.parse(xhr.responseText) as { id?: string };
+            if (parsed.id) {
+              onProgress?.(100, totalMB, totalMB);
+              resolve({ status: xhr.status, fileId: parsed.id });
+              return;
+            }
+          } catch {
+            // Fall through
+          }
+          reject(new Error('ตอบกลับจาก Google Drive ไม่สมบูรณ์'));
+        } else if (xhr.status === 308) {
+          // Resume Incomplete — check Range header if provided
+          let nextOffset = end;
+          const rangeHeader = xhr.getResponseHeader('Range');
+          if (rangeHeader) {
+            const match = rangeHeader.match(/bytes=0-(\d+)/);
+            if (match) nextOffset = Number(match[1]) + 1;
+          }
+          resolve({ status: 308, nextOffset });
+        } else if (xhr.status === 401 || xhr.status === 403) {
+          clearDriveToken();
+          reject(new Error('DRIVE_AUTH_EXPIRED'));
+        } else {
+          reject(new Error(`อัปโหลดขึ้น Google Drive ไม่สำเร็จ (${xhr.status})`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('NETWORK_CHUNK_ERROR'));
+      xhr.ontimeout = () => reject(new Error('NETWORK_CHUNK_ERROR'));
+      xhr.send(chunk);
+    });
+
+  const queryResumeOffset = async (): Promise<number | null> => {
+    try {
+      const res = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Range': `bytes */${totalSize}` },
+      });
+      if (res.status === 308) {
+        const rangeHeader = res.headers.get('Range');
+        if (!rangeHeader) return 0;
+        const match = rangeHeader.match(/bytes=0-(\d+)/);
+        return match ? Number(match[1]) + 1 : 0;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  let fileId = '';
+  if (totalSize <= CHUNK_SIZE) {
+    const res = await sendChunk(file, 0, totalSize, true);
+    if (!res.fileId) throw new Error('ตอบกลับจาก Google Drive ไม่สมบูรณ์');
+    fileId = res.fileId;
+  } else {
+    let offset = 0;
+    let retries = 0;
+    const MAX_RETRIES = 3;
+
+    while (offset < totalSize) {
+      const end = Math.min(offset + CHUNK_SIZE, totalSize);
+      const chunk = file.slice(offset, end);
+      try {
+        const res = await sendChunk(chunk, offset, end, false);
+        retries = 0;
+        if (res.fileId) {
+          fileId = res.fileId;
+          break;
+        }
+        offset = res.nextOffset ?? end;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'DRIVE_AUTH_EXPIRED') throw err;
+        if (retries < MAX_RETRIES) {
+          retries += 1;
+          await new Promise((r) => window.setTimeout(r, 900 * retries));
+          const serverOffset = await queryResumeOffset();
+          if (serverOffset !== null) {
+            offset = serverOffset;
+          }
+          continue;
+        }
+        throw new Error(
+          msg === 'NETWORK_CHUNK_ERROR'
+            ? 'เชื่อมต่อ Google Drive ขาดหายระหว่างอัปโหลด กรุณาลองใหม่'
+            : msg || 'อัปโหลดขึ้น Google Drive ไม่สำเร็จ'
+        );
+      }
+    }
+    if (!fileId) throw new Error('ตอบกลับจาก Google Drive ไม่สมบูรณ์');
+  }
 
   return { fileId, folderId };
 }

@@ -29,9 +29,12 @@ import {
 import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
 import {
   extractYouTubeId,
+  isAudioItem,
+  isTextPreviewableItem,
   resolvePlayableMediaUrl,
   resolveSlideMediaUrl,
 } from '../services/mediaService';
+import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import {
   buildMediaProxyUrl,
   detectPlatformFromUrl,
@@ -92,6 +95,8 @@ export function MediaViewerModal({
     totalMB: number;
   } | null>(null);
   const [videoError, setVideoError] = useState(false);
+  const [textPreviewContent, setTextPreviewContent] = useState<string | null>(null);
+  const [textPreviewTruncated, setTextPreviewTruncated] = useState(false);
   const [ambientEnabled, setAmbientEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem(AMBIENT_STORAGE_KEY);
     return saved === null ? true : saved === 'true';
@@ -375,6 +380,34 @@ export function MediaViewerModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId, userId, previewFile]);
 
+  // Load text/code file preview (capped at 200 KB) when viewing text-based files
+  useEffect(() => {
+    setTextPreviewContent(null);
+    setTextPreviewTruncated(false);
+    if (!item || !mediaUrl || !isHostedLocalOrCloudFile) return;
+    if (!isTextPreviewableItem(item)) return;
+    let cancelled = false;
+    fetch(mediaUrl)
+      .then((res) => (res.ok ? res.blob() : null))
+      .then(async (blob) => {
+        if (!blob || cancelled) return;
+        const maxBytes = 200 * 1024;
+        const truncated = blob.size > maxBytes;
+        const slice = truncated ? blob.slice(0, maxBytes) : blob;
+        const text = await slice.text();
+        if (!cancelled) {
+          setTextPreviewContent(text);
+          setTextPreviewTruncated(truncated);
+        }
+      })
+      .catch(() => {
+        // Fallback to download card
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, mediaUrl, isHostedLocalOrCloudFile, item]);
+
   // Real-time low-res canvas ambient glow synced to live video frames (~20fps, <0.1ms/frame)
   const isPlayingHtmlVideo = Boolean(
     (!activeSlide && item?.type === 'video' && mediaUrl && !videoError && !ytId && isHostedLocalOrCloudFile) ||
@@ -651,6 +684,8 @@ export function MediaViewerModal({
     item.mimeType === 'application/pdf' ||
     item.fileName?.toLowerCase().endsWith('.pdf') ||
     item.title.toLowerCase().endsWith('.pdf');
+  const isAudio = isAudioItem(item);
+  const isTextPreviewable = !isPdf && !isAudio && isTextPreviewableItem(item);
 
   const refererUrl = item.mediaReferer || item.url;
   const activeSlideProxySrc = activeSlide
@@ -790,7 +825,7 @@ export function MediaViewerModal({
     activeSlide ||
       (mediaUrl &&
         isHostedLocalOrCloudFile &&
-        (item.type === 'image' || item.type === 'video' || item.type === 'file'))
+        (item.type === 'image' || item.type === 'video' || item.type === 'audio' || item.type === 'file'))
   );
 
   return (
@@ -808,6 +843,8 @@ export function MediaViewerModal({
               <ImageIcon className="w-4 h-4" />
             ) : item.type === 'video' ? (
               <Film className="w-4 h-4" />
+            ) : isAudio ? (
+              <Music className="w-4 h-4" />
             ) : item.type === 'file' ? (
               <FileText className="w-4 h-4" />
             ) : item.type === 'link' ? (
@@ -824,7 +861,7 @@ export function MediaViewerModal({
                 : item.fileSizeMB && isHostedLocalOrCloudFile
                 ? `${item.fileSizeMB.toFixed(2)} MB`
                 : platformName || item.subtitle || item.createdAt}
-              {item.duration && item.type === 'video' && isHostedLocalOrCloudFile
+              {item.duration && (item.type === 'video' || isAudio) && isHostedLocalOrCloudFile
                 ? ` • ${item.duration}`
                 : ''}
               {item.localOnlyReason ? ` • ${item.localOnlyReason}` : ''}
@@ -1312,15 +1349,12 @@ export function MediaViewerModal({
                 </p>
               </>
             ) : activeSlide.kind === 'audio' && activeSlideProxySrc ? (
-              <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-6 text-center space-y-4">
-                <div className="w-14 h-14 rounded-2xl bg-white/10 text-zinc-200 flex items-center justify-center mx-auto">
-                  <Music className="w-7 h-7" />
-                </div>
-                <p className="text-[13.5px] font-semibold text-white truncate">
-                  {activeSlide.title || item.title}
-                </p>
-                <audio controls src={activeSlideProxySrc} className="w-full" />
-              </div>
+              <AudioWaveformPlayer
+                src={activeSlideProxySrc}
+                title={activeSlide.title || item.title}
+                subtitle={activeSlide.fileSizeMB ? `${activeSlide.fileSizeMB.toFixed(2)} MB` : undefined}
+                fileSizeMB={activeSlide.fileSizeMB}
+              />
             ) : (
               <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-7 text-center space-y-4">
                 <div className="w-12 h-12 rounded-2xl bg-white/10 text-zinc-200 flex items-center justify-center mx-auto">
@@ -1544,12 +1578,62 @@ export function MediaViewerModal({
               แตะสองครั้งซ้าย/ขวาเพื่อกรอ ±10 วิ
             </p>
           </div>
-        ) : item.type === 'file' && isPdf && mediaUrl ? (
-          <iframe
+        ) : isAudio && mediaUrl && isHostedLocalOrCloudFile ? (
+          <AudioWaveformPlayer
             src={mediaUrl}
             title={item.title}
-            className="w-full max-w-5xl h-[82vh] rounded-2xl border border-white/15 bg-white"
+            subtitle={item.subtitle}
+            fileSizeMB={item.fileSizeMB}
+            initialDuration={item.duration}
           />
+        ) : item.type === 'file' && isPdf && mediaUrl ? (
+          <div
+            data-viewer-ui="true"
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-5xl h-[82vh] flex flex-col gap-2"
+          >
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121318]/90 border border-white/10 text-[12px] text-zinc-300">
+              <span className="truncate">พรีวิว PDF (หากบนมือถือไม่แสดงผล ให้กดเปิดในแท็บใหม่)</span>
+              <a
+                href={mediaUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                เปิดแท็บใหม่
+              </a>
+            </div>
+            <iframe
+              src={mediaUrl}
+              title={item.title}
+              className="w-full flex-1 rounded-2xl border border-white/15 bg-white"
+            />
+          </div>
+        ) : isTextPreviewable && textPreviewContent !== null ? (
+          <div
+            data-viewer-ui="true"
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-4xl max-h-[82vh] bg-[#121318] border border-white/15 rounded-2xl shadow-2xl flex flex-col overflow-hidden select-text"
+          >
+            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-black/30">
+              <span className="text-[12.5px] font-medium text-zinc-300 truncate">
+                {item.fileName || item.title}
+                {textPreviewTruncated ? ' (แสดง 200 KB แรก)' : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => onCopy(textPreviewContent)}
+                className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 text-[11.5px] font-medium inline-flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                คัดลอกข้อความ
+              </button>
+            </div>
+            <pre className="flex-1 overflow-auto p-4 sm:p-5 text-[12.5px] sm:text-[13px] text-zinc-200 font-mono whitespace-pre-wrap break-words leading-relaxed">
+              {textPreviewContent}
+            </pre>
+          </div>
         ) : item.type === 'note' ? (
           <div className="w-full max-w-2xl bg-[#121318] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-3 select-text">
             <h4 className="text-lg font-bold text-white">{item.title}</h4>

@@ -17,7 +17,9 @@ import {
   CheckCircle2,
   Image as ImageIcon,
   Video,
+  Music,
   FileText,
+  Folder,
   Link2,
   CheckSquare,
   Bell,
@@ -85,15 +87,18 @@ import {
   archiveItemMediaToDrive,
   classifyFile,
   clearAllLocalBlobs,
+  extractAudioDuration,
   extractYouTubeId,
   generateImageThumbnail,
   generateVideoPoster,
   getAllItemDriveFileIds,
   getLocalBlob,
   getYouTubeThumbnail,
+  isAudioItem,
   isItemArchivedToDrive,
   removeBoardDriveFolder,
   removeMediaAssets,
+  saveLocalBlob,
   syncItemEncryptionForPrivacyScope,
   uploadMediaFile,
 } from './services/mediaService';
@@ -157,6 +162,7 @@ import { SmartThumb } from './components/SmartThumb';
 import type {
   Board,
   BoardLayout,
+  BoardSection,
   ChecklistItem,
   ItemType,
   NavSection,
@@ -473,6 +479,10 @@ export default function App() {
     setShowBoardChecklist(false);
     setSelectMode(false);
     setSelectedItemIds([]);
+    setDetailSectionId('all');
+    setDetailTagFilter(null);
+    setShowAddSectionInput(false);
+    setNewSectionName('');
   }, [selectedBoardId]);
   const [universalSaveOpen, setUniversalSaveOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -728,6 +738,17 @@ export default function App() {
   const [editItemTags, setEditItemTags] = useState('');
   const [editItemUrlOrContent, setEditItemUrlOrContent] = useState('');
   const [editItemTargetBoardId, setEditItemTargetBoardId] = useState('');
+  const [editItemSectionId, setEditItemSectionId] = useState('');
+  const [saveTargetSectionId, setSaveTargetSectionId] = useState('');
+  const [bgUploadState, setBgUploadState] = useState<{
+    active: boolean;
+    total: number;
+    done: number;
+    pct: number;
+    loadedMB: number;
+    totalMB: number;
+    label: string;
+  } | null>(null);
 
   const [editingBoard, setEditingBoard] = useState<Board | null>(null);
   const [editBoardTitle, setEditBoardTitle] = useState('');
@@ -743,6 +764,10 @@ export default function App() {
 
   const [newTaskInput, setNewTaskInput] = useState('');
   const [detailFilter, setDetailFilter] = useState<'all' | ItemType>('all');
+  const [detailSectionId, setDetailSectionId] = useState<string>('all');
+  const [detailTagFilter, setDetailTagFilter] = useState<string | null>(null);
+  const [showAddSectionInput, setShowAddSectionInput] = useState(false);
+  const [newSectionName, setNewSectionName] = useState('');
 
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
@@ -1650,6 +1675,7 @@ export default function App() {
   const filterCounts = useMemo(() => {
     let images = 0;
     let videos = 0;
+    let audios = 0;
     let files = 0;
     let links = 0;
     let tasks = 0;
@@ -1659,6 +1685,7 @@ export default function App() {
       totalItems += 1;
       if (it.type === 'image') images += 1;
       else if (it.type === 'video') videos += 1;
+      else if (isAudioItem(it)) audios += 1;
       else if (it.type === 'file') files += 1;
       else if (it.type === 'link') links += 1;
     };
@@ -1669,7 +1696,15 @@ export default function App() {
     });
     looseItems.forEach(countItem);
 
-    return { all: totalItems, image: images, video: videos, file: files, link: links, task: tasks };
+    return {
+      all: totalItems,
+      image: images,
+      video: videos,
+      audio: audios,
+      file: files,
+      link: links,
+      task: tasks,
+    };
   }, [activeBoards, looseItems]);
 
   const heroStats = useMemo(() => {
@@ -1741,6 +1776,7 @@ export default function App() {
     const byType: Record<ItemType, { count: number; mb: number }> = {
       video: { count: 0, mb: 0 },
       image: { count: 0, mb: 0 },
+      audio: { count: 0, mb: 0 },
       file: { count: 0, mb: 0 },
       link: { count: 0, mb: 0 },
       note: { count: 0, mb: 0 },
@@ -2565,6 +2601,12 @@ export default function App() {
     const q = searchQuery.trim().toLowerCase();
     const results: { board: Board; item?: SavedItem; task?: ChecklistItem }[] = [];
 
+    const matchesQuickType = (item: SavedItem) => {
+      if (quickFilter === 'audio') return isAudioItem(item);
+      if (quickFilter === 'file') return item.type === 'file' && !isAudioItem(item);
+      return item.type === quickFilter;
+    };
+
     activeBoards.forEach((board) => {
       if (quickFilter === 'task') {
         board.checklist.forEach((task) => {
@@ -2574,7 +2616,7 @@ export default function App() {
         });
       } else {
         board.items.forEach((item) => {
-          if (item.type === quickFilter) {
+          if (matchesQuickType(item)) {
             const matchQ =
               !q ||
               item.title.toLowerCase().includes(q) ||
@@ -2589,7 +2631,7 @@ export default function App() {
     });
     if (quickFilter !== 'task') {
       looseItems.forEach((item) => {
-        if (item.type === quickFilter) {
+        if (matchesQuickType(item)) {
           const matchQ =
             !q ||
             item.title.toLowerCase().includes(q) ||
@@ -4727,6 +4769,77 @@ export default function App() {
     setEditItemTags((item.tags || []).join(', '));
     setEditItemUrlOrContent(item.type === 'note' ? item.content || '' : item.url || '');
     setEditItemTargetBoardId(boardId);
+    setEditItemSectionId(item.sectionId || '');
+  };
+
+  const addBoardSection = (boardId: string, rawName: string) => {
+    const clean = rawName.trim();
+    if (!clean) return;
+    const newSec: BoardSection = {
+      id: uid('sec'),
+      name: clean,
+      createdAt: 'เมื่อสักครู่',
+    };
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => {
+        if (b.id !== boardId) return b;
+        const existing = b.sections ?? [];
+        if (existing.some((s) => s.name.toLowerCase() === clean.toLowerCase())) return b;
+        return {
+          ...b,
+          updatedAt: 'อัปเดตเมื่อสักครู่',
+          sections: [...existing, newSec],
+        };
+      }),
+    }));
+    setDetailSectionId(newSec.id);
+    setNewSectionName('');
+    setShowAddSectionInput(false);
+    showToast(`สร้างหมวดย่อย "${clean}" แล้ว`);
+  };
+
+  const deleteBoardSection = (boardId: string, sectionId: string) => {
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => {
+        if (b.id !== boardId) return b;
+        return {
+          ...b,
+          updatedAt: 'อัปเดตเมื่อสักครู่',
+          sections: (b.sections ?? []).filter((s) => s.id !== sectionId),
+          items: b.items.map((it) =>
+            it.sectionId === sectionId ? { ...it, sectionId: undefined } : it
+          ),
+        };
+      }),
+    }));
+    if (detailSectionId === sectionId) setDetailSectionId('all');
+    showToast('ลบหมวดย่อยแล้ว (รายการด้านในยังอยู่ครบ)');
+  };
+
+  const assignItemsToSection = (boardId: string, itemIds: string[], sectionId?: string) => {
+    if (itemIds.length === 0) return;
+    const idSet = new Set(itemIds);
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) =>
+        b.id !== boardId
+          ? b
+          : {
+              ...b,
+              updatedAt: 'อัปเดตเมื่อสักครู่',
+              items: b.items.map((it) =>
+                idSet.has(it.id) ? { ...it, sectionId: sectionId || undefined } : it
+              ),
+            }
+      ),
+    }));
+    showToast(
+      sectionId
+        ? `จัด ${itemIds.length} รายการเข้าหมวดย่อยแล้ว`
+        : `นำ ${itemIds.length} รายการออกจากหมวดย่อยแล้ว`
+    );
   };
 
   const handleSaveEditedItem = (e: React.FormEvent) => {
@@ -4753,6 +4866,12 @@ export default function App() {
           ? undefined
           : item.privateOriginBoardId
         : undefined;
+    const validTargetSectionId =
+      toBoardObj &&
+      editItemSectionId &&
+      (toBoardObj.sections ?? []).some((s) => s.id === editItemSectionId)
+        ? editItemSectionId
+        : undefined;
     const updatedItem: SavedItem = {
       ...item,
       title: editItemTitle.trim() || item.title,
@@ -4760,6 +4879,7 @@ export default function App() {
       url: item.type === 'link' || item.type === 'video' ? editItemUrlOrContent.trim() || item.url : item.url,
       content: item.type === 'note' ? editItemUrlOrContent : item.content,
       privateOriginBoardId: nextPrivateOrigin,
+      sectionId: validTargetSectionId,
     };
 
     updateState((prev) => {
@@ -5003,6 +5123,14 @@ export default function App() {
     const target =
       prefillBoardId || (nav === 'private' && privateUnlocked ? PRIVATE_LOOSE_BOARD_ID : LOOSE_BOARD_ID);
     setSaveTargetBoardId(target);
+    setSaveTargetSectionId(
+      prefillBoardId &&
+        prefillBoardId === selectedBoardId &&
+        detailSectionId !== 'all' &&
+        detailSectionId !== '__unsectioned__'
+        ? detailSectionId
+        : ''
+    );
     setInlineNewBoardName('');
     setSaveType('link');
     setSaveTitle('');
@@ -5188,73 +5316,58 @@ export default function App() {
       }
 
       const total = queuedFiles.length;
-      const createdItems: SavedItem[] = [];
-      let gdriveCount = 0;
-      let localOnlyCount = 0;
+      const batchSnapshot = [...queuedFiles];
+      const snapshotTargetBoardId = saveTargetBoardId;
+      const snapshotNewBoardName = inlineNewBoardName.trim();
+      const snapshotSaveTitle = saveTitle.trim();
+      const snapshotUserId = authUser?.id;
+
       const existingTargetBoard =
-        saveTargetBoardId !== LOOSE_BOARD_ID &&
-        saveTargetBoardId !== PRIVATE_LOOSE_BOARD_ID &&
-        saveTargetBoardId !== '__new__' &&
-        saveTargetBoardId !== '__auto__'
-          ? state.boards.find((b) => b.id === saveTargetBoardId)
+        snapshotTargetBoardId !== LOOSE_BOARD_ID &&
+        snapshotTargetBoardId !== PRIVATE_LOOSE_BOARD_ID &&
+        snapshotTargetBoardId !== '__new__' &&
+        snapshotTargetBoardId !== '__auto__'
+          ? state.boards.find((b) => b.id === snapshotTargetBoardId)
           : undefined;
+
+      const targetSectionObj =
+        existingTargetBoard && saveTargetSectionId
+          ? (existingTargetBoard.sections ?? []).find((s) => s.id === saveTargetSectionId)
+          : undefined;
+
       const targetDriveFolderName =
-        saveTargetBoardId === LOOSE_BOARD_ID || saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID
+        snapshotTargetBoardId === LOOSE_BOARD_ID || snapshotTargetBoardId === PRIVATE_LOOSE_BOARD_ID
           ? undefined
           : existingTargetBoard
           ? existingTargetBoard.title
-          : saveTargetBoardId === '__new__' && inlineNewBoardName.trim()
-          ? inlineNewBoardName.trim()
+          : snapshotTargetBoardId === '__new__' && snapshotNewBoardName
+          ? snapshotNewBoardName
           : 'กล่องเก็บด่วน';
       const targetDriveIsPrivate =
-        saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID ||
+        snapshotTargetBoardId === PRIVATE_LOOSE_BOARD_ID ||
         Boolean(existingTargetBoard?.isPrivate) ||
-        (saveTargetBoardId === '__new__' && nav === 'private' && privateUnlocked);
-      let resolvedDriveFolderId: string | undefined = existingTargetBoard?.driveFolderId;
+        (snapshotTargetBoardId === '__new__' && nav === 'private' && privateUnlocked);
 
+      const willSyncCloud = Boolean(snapshotUserId && (driveConnected || supabase));
+      const newBoardIdIfCreating =
+        snapshotTargetBoardId === '__new__' ||
+        snapshotTargetBoardId === '__auto__' ||
+        !snapshotTargetBoardId ||
+        (snapshotTargetBoardId !== LOOSE_BOARD_ID &&
+          snapshotTargetBoardId !== PRIVATE_LOOSE_BOARD_ID &&
+          !existingTargetBoard)
+          ? uid('board')
+          : undefined;
+
+      // 1. Save all files locally to IndexedDB immediately so playback is 0ms & offline-ready!
+      const createdItems: SavedItem[] = [];
+      const jobs: { itemId: string; q: (typeof batchSnapshot)[number] }[] = [];
       for (let i = 0; i < total; i++) {
-        const q = queuedFiles[i];
-        setUploadProgress({
-          active: true,
-          current: i + 1,
-          total,
-          percent: Math.round((i / total) * 100),
-          label: `กำลังบันทึก (${i + 1}/${total}): ${q.file.name}`,
-        });
-        setQueuedFiles((prev) =>
-          prev.map((item) => (item.id === q.id ? { ...item, status: 'uploading' } : item))
-        );
-
+        const q = batchSnapshot[i];
         const itemId = uid('item');
-        const res = await uploadMediaFile(
-          q.file,
-          itemId,
-          authUser?.id,
-          (pct, loadedMB, totalMB) => {
-            const overallPct = Math.round(((i + pct / 100) / total) * 100);
-            setUploadProgress({
-              active: true,
-              current: i + 1,
-              total,
-              percent: overallPct,
-              label: `อัปโหลดขึ้น Google Drive (${i + 1}/${total}): ${loadedMB}/${totalMB} MB`,
-            });
-          },
-          { folderName: targetDriveFolderName, folderId: resolvedDriveFolderId, isPrivate: targetDriveIsPrivate }
-        );
-        if (res.driveFolderId) {
-          resolvedDriveFolderId = res.driveFolderId;
-        }
-        if (res.provider === 'gdrive') {
-          gdriveCount += 1;
-        }
-        if (!res.cloudUploaded) {
-          localOnlyCount += 1;
-        }
-
+        await saveLocalBlob(itemId, q.file);
         const finalTitle =
-          total === 1 && saveTitle.trim() ? saveTitle.trim() : q.title || q.file.name;
-
+          total === 1 && snapshotSaveTitle ? snapshotSaveTitle : q.title || q.file.name;
         createdItems.push({
           id: itemId,
           type: q.type,
@@ -5266,40 +5379,255 @@ export default function App() {
           duration: q.duration,
           mimeType: q.file.type || undefined,
           fileName: q.file.name,
-          driveFileId: res.driveFileId,
-          storagePath: res.storagePath,
-          localMediaId: res.localMediaId,
-          localOnlyReason: res.localOnlyReason,
-          isEncrypted: res.isEncrypted,
+          localMediaId: itemId,
+          sectionId: targetSectionObj?.id,
+          uploadStatus: willSyncCloud ? 'uploading' : undefined,
+          localOnlyReason: willSyncCloud ? undefined : 'เก็บในเครื่อง (ยังไม่ได้ล็อกอิน)',
           createdAt: 'เมื่อสักครู่',
         });
+        jobs.push({ itemId, q });
+      }
 
-        setQueuedFiles((prev) =>
-          prev.map((item) => (item.id === q.id ? { ...item, status: 'done' } : item))
+      // 2. Append items to board immediately and close modal — user can continue working right away!
+      if (newBoardIdIfCreating) {
+        const firstThumb = createdItems.find((it) => it.thumbnail)?.thumbnail;
+        const isPrivateNew = nav === 'private' && privateUnlocked;
+        const boardTitle =
+          snapshotTargetBoardId === '__new__' && snapshotNewBoardName
+            ? snapshotNewBoardName
+            : 'กล่องเก็บด่วน';
+        const quickBoard: Board = {
+          id: newBoardIdIfCreating,
+          title: boardTitle,
+          iconKey: snapshotTargetBoardId === '__new__' ? 'folder' : 'bulb',
+          layout: 'cover-simple',
+          updatedAt: 'อัปเดตเมื่อสักครู่',
+          coverImage: firstThumb,
+          isPrivate: isPrivateNew || undefined,
+          items: createdItems,
+          checklist: [],
+        };
+        updateState((prev) => ({
+          ...prev,
+          boards: [quickBoard, ...prev.boards],
+          notifications: isPrivateNew
+            ? prev.notifications
+            : [
+                {
+                  id: uid('n'),
+                  text: `บันทึก ${createdItems.length} ไฟล์เรียบร้อย (${boardTitle})`,
+                  time: 'เมื่อสักครู่',
+                  read: false,
+                },
+                ...prev.notifications.slice(0, 19),
+              ],
+        }));
+      } else {
+        appendItemsToBoard(
+          createdItems,
+          snapshotTargetBoardId,
+          snapshotNewBoardName,
+          snapshotTargetBoardId === LOOSE_BOARD_ID ? undefined : existingTargetBoard?.driveFolderId
         );
       }
 
-      appendItemsToBoard(
-        createdItems,
-        saveTargetBoardId,
-        inlineNewBoardName,
-        saveTargetBoardId === LOOSE_BOARD_ID ? undefined : resolvedDriveFolderId
-      );
-      if (gdriveCount > 0 && authUser?.id) {
-        void refreshDriveStatus(authUser.id);
-      }
+      const actualBoardId = newBoardIdIfCreating || snapshotTargetBoardId;
       setUploadProgress(null);
       setQueuedFiles([]);
       setInlineNewBoardName('');
       setSaveTagsInput('');
+      setSaveTargetSectionId('');
       setUniversalSaveOpen(false);
+
+      if (!willSyncCloud || !snapshotUserId) {
+        showToast(
+          `บันทึก ${createdItems.length} ไฟล์เรียบร้อย (เก็บในเครื่อง — เชื่อมต่อ Google Drive เพื่อซิงค์ข้ามเครื่อง)`
+        );
+        return;
+      }
+
       showToast(
-        gdriveCount === createdItems.length
-          ? `อัปโหลด ${createdItems.length} ไฟล์ขึ้น Google Drive เรียบร้อย! (เปิดดูได้ทุกเครื่อง)`
-          : localOnlyCount > 0
-          ? `บันทึก ${createdItems.length} ไฟล์เรียบร้อย (เก็บในเครื่อง — เชื่อมต่อ Google Drive เพื่อซิงค์ข้ามเครื่อง)`
-          : `บันทึกและซิงค์ ${createdItems.length} ไฟล์ขึ้นคลาวด์เรียบร้อย!`
+        `บันทึก ${createdItems.length} ไฟล์เข้าบอร์ดแล้ว — กำลังอัปโหลดขึ้น Google Drive เบื้องหลัง`
       );
+
+      // 3. Background Parallel Upload (up to 2 files concurrently + 8 MB chunked resumable!)
+      void (async () => {
+        const totalBytes = jobs.reduce((sum, j) => sum + Math.max(1, j.q.file.size), 0);
+        const totalMBAll = +(totalBytes / (1024 * 1024)).toFixed(1);
+        const loadedByIdx = new Array<number>(jobs.length).fill(0);
+        let doneCount = 0;
+        let gdriveCount = 0;
+        let resolvedBoardFolderId = existingTargetBoard?.driveFolderId;
+        let resolvedSectionFolderId = targetSectionObj?.driveFolderId;
+
+        setBgUploadState({
+          active: true,
+          total: jobs.length,
+          done: 0,
+          pct: 2,
+          loadedMB: 0,
+          totalMB: totalMBAll,
+          label:
+            jobs.length > 1
+              ? `กำลังอัปโหลดพร้อมกัน (${jobs.length} ไฟล์)...`
+              : jobs[0].q.file.name,
+        });
+
+        // Pre-resolve board folder & optional section subfolder once before parallel workers start
+        const driveToken = getDriveToken(snapshotUserId);
+        if (driveToken && targetDriveFolderName) {
+          try {
+            resolvedBoardFolderId = await getOrCreatePinoraSubfolder(
+              driveToken,
+              snapshotUserId,
+              targetDriveFolderName,
+              resolvedBoardFolderId,
+              targetDriveIsPrivate
+            );
+            if (resolvedBoardFolderId && targetSectionObj) {
+              resolvedSectionFolderId = await getOrCreateChildFolder(
+                driveToken,
+                resolvedBoardFolderId,
+                targetSectionObj.name,
+                resolvedSectionFolderId
+              );
+            }
+          } catch {
+            // Let uploadMediaFile handle auth/fallback gracefully
+          }
+        }
+
+        const updateUploadedItemInState = (
+          itemId: string,
+          patch: Partial<SavedItem>,
+          boardFolderId?: string,
+          secFolderId?: string
+        ) => {
+          updateState((prev) => {
+            if (actualBoardId === LOOSE_BOARD_ID) {
+              return {
+                ...prev,
+                looseItems: (prev.looseItems ?? []).map((it) =>
+                  it.id === itemId ? { ...it, ...patch } : it
+                ),
+              };
+            }
+            if (actualBoardId === PRIVATE_LOOSE_BOARD_ID) {
+              return {
+                ...prev,
+                privateLooseItems: (prev.privateLooseItems ?? []).map((it) =>
+                  it.id === itemId ? { ...it, ...patch } : it
+                ),
+              };
+            }
+            return {
+              ...prev,
+              boards: prev.boards.map((b) => {
+                if (b.id !== actualBoardId) return b;
+                const nextSections =
+                  secFolderId && targetSectionObj
+                    ? (b.sections ?? []).map((s) =>
+                        s.id === targetSectionObj.id && !s.driveFolderId
+                          ? { ...s, driveFolderId: secFolderId }
+                          : s
+                      )
+                    : b.sections;
+                return {
+                  ...b,
+                  driveFolderId: boardFolderId || b.driveFolderId,
+                  sections: nextSections,
+                  items: b.items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
+                };
+              }),
+            };
+          });
+        };
+
+        const CONCURRENCY = Math.min(2, jobs.length);
+        let cursor = 0;
+
+        const runWorker = async () => {
+          while (cursor < jobs.length) {
+            const idx = cursor++;
+            const { itemId, q } = jobs[idx];
+            const res = await uploadMediaFile(
+              q.file,
+              itemId,
+              snapshotUserId,
+              (pct) => {
+                loadedByIdx[idx] = Math.round((pct / 100) * q.file.size);
+                const sumLoaded = loadedByIdx.reduce((a, b) => a + b, 0);
+                const overallPct = Math.min(99, Math.round((sumLoaded / totalBytes) * 100));
+                const loadedMBAll = +(sumLoaded / (1024 * 1024)).toFixed(1);
+                setBgUploadState({
+                  active: true,
+                  total: jobs.length,
+                  done: doneCount,
+                  pct: Math.max(2, overallPct),
+                  loadedMB: loadedMBAll,
+                  totalMB: totalMBAll,
+                  label:
+                    jobs.length > 1
+                      ? `อัปโหลดขนาน (${doneCount}/${jobs.length} เสร็จ)`
+                      : q.file.name,
+                });
+              },
+              {
+                folderName: targetDriveFolderName,
+                folderId: resolvedBoardFolderId,
+                isPrivate: targetDriveIsPrivate,
+                explicitParentFolderId: resolvedSectionFolderId,
+              }
+            );
+
+            loadedByIdx[idx] = q.file.size;
+            doneCount += 1;
+            if (res.driveFolderId && !resolvedBoardFolderId && !resolvedSectionFolderId) {
+              resolvedBoardFolderId = res.driveFolderId;
+            }
+            if (res.provider === 'gdrive') gdriveCount += 1;
+
+            updateUploadedItemInState(
+              itemId,
+              {
+                driveFileId: res.driveFileId,
+                storagePath: res.storagePath,
+                localOnlyReason: res.localOnlyReason,
+                isEncrypted: res.isEncrypted,
+                uploadStatus: res.cloudUploaded ? undefined : 'error',
+              },
+              resolvedBoardFolderId,
+              resolvedSectionFolderId
+            );
+
+            const sumLoaded = loadedByIdx.reduce((a, b) => a + b, 0);
+            setBgUploadState({
+              active: true,
+              total: jobs.length,
+              done: doneCount,
+              pct: Math.min(100, Math.round((sumLoaded / totalBytes) * 100)),
+              loadedMB: +(sumLoaded / (1024 * 1024)).toFixed(1),
+              totalMB: totalMBAll,
+              label:
+                doneCount === jobs.length
+                  ? 'อัปโหลดเสร็จสมบูรณ์!'
+                  : `อัปโหลดขนาน (${doneCount}/${jobs.length} เสร็จ)`,
+            });
+          }
+        };
+
+        await Promise.all(Array.from({ length: CONCURRENCY }, () => runWorker()));
+
+        setBgUploadState(null);
+        if (gdriveCount > 0) {
+          void refreshDriveStatus(snapshotUserId);
+        }
+        showToast(
+          gdriveCount === jobs.length
+            ? `อัปโหลด ${jobs.length} ไฟล์ขึ้น Google Drive เรียบร้อย! (เปิดดูได้ทุกเครื่อง)`
+            : `ซิงค์เสร็จ ${gdriveCount}/${jobs.length} ไฟล์ (ไฟล์ที่เหลือเก็บไว้ในเครื่องแล้ว)`
+        );
+      })();
       return;
     }
 
@@ -5954,6 +6282,8 @@ export default function App() {
           const poster = await generateVideoPoster(file);
           thumbnail = poster.thumbnail;
           duration = poster.duration;
+        } else if (type === 'audio') {
+          duration = await extractAudioDuration(file);
         }
 
         prepared.push({
@@ -6703,6 +7033,7 @@ export default function App() {
             { id: 'all' as QuickFilterType, label: 'ทั้งหมด', icon: CheckCircle2, count: filterCounts.all },
             { id: 'image' as QuickFilterType, label: 'รูปภาพ', icon: ImageIcon, count: filterCounts.image },
             { id: 'video' as QuickFilterType, label: 'วิดีโอ', icon: Video, count: filterCounts.video },
+            { id: 'audio' as QuickFilterType, label: 'เสียง', icon: Music, count: filterCounts.audio },
             { id: 'file' as QuickFilterType, label: 'ไฟล์เอกสาร', icon: FileText, count: filterCounts.file },
             { id: 'link' as QuickFilterType, label: 'ลิงก์', icon: Link2, count: filterCounts.link },
             { id: 'task' as QuickFilterType, label: 'รายการงาน', icon: CheckSquare, count: filterCounts.task },
@@ -7461,7 +7792,7 @@ export default function App() {
                 <h2 className="text-xl font-bold text-zinc-100 flex items-center gap-2">
                   {nav === 'private' && quickFilter === 'all' && <Lock className="w-5 h-5 text-zinc-300" />}
                   {quickFilter !== 'all'
-                    ? `ตัวกรอง: ${{ image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์เอกสาร', link: 'ลิงก์', task: 'รายการงาน', all: 'ทั้งหมด' }[quickFilter]}`
+                    ? `ตัวกรอง: ${{ image: 'รูปภาพ', video: 'วิดีโอ', audio: 'เสียง', file: 'ไฟล์เอกสาร', link: 'ลิงก์', task: 'รายการงาน', all: 'ทั้งหมด' }[quickFilter]}`
                     : nav === 'private'
                     ? 'พื้นที่ส่วนตัว'
                     : nav === 'boards'
@@ -8353,6 +8684,8 @@ export default function App() {
                                 <Link2 className="w-6 h-6" />
                               ) : item.type === 'note' ? (
                                 <StickyNote className="w-6 h-6" />
+                              ) : isAudioItem(item) ? (
+                                <Music className="w-6 h-6 text-sky-300" />
                               ) : (
                                 <FileText className="w-6 h-6" />
                               )}
@@ -8362,16 +8695,30 @@ export default function App() {
                             </button>
                           )}
                           <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="text-[10.5px] font-medium px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-300">
-                              {{
-                                image: 'รูปภาพ',
-                                video: 'วิดีโอ',
-                                file: 'ไฟล์',
-                                link: 'ลิงก์',
-                                note: 'โน้ต',
-                              }[item.type]}
+                            <span
+                              className={`inline-flex items-center gap-1 text-[10.5px] font-medium px-2 py-0.5 rounded-full ${
+                                isAudioItem(item)
+                                  ? 'bg-sky-500/15 text-sky-300'
+                                  : 'bg-white/[0.07] text-zinc-300'
+                              }`}
+                            >
+                              {isAudioItem(item)
+                                ? 'เสียง'
+                                : {
+                                    image: 'รูปภาพ',
+                                    video: 'วิดีโอ',
+                                    audio: 'เสียง',
+                                    file: 'ไฟล์',
+                                    link: 'ลิงก์',
+                                    note: 'โน้ต',
+                                  }[item.type]}
                             </span>
-                            {driveBgProgress?.active && driveBgProgress.itemId === item.id ? (
+                            {item.uploadStatus === 'uploading' ? (
+                              <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-300 shrink-0">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                กำลังซิงค์ Drive...
+                              </span>
+                            ) : driveBgProgress?.active && driveBgProgress.itemId === item.id ? (
                               <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-300 tabular-nums shrink-0">
                                 <Loader2 className="w-3 h-3 animate-spin" />
                                 {driveBgProgress.phase === 'downloading'
@@ -8700,10 +9047,197 @@ export default function App() {
               </div>
               )}
 
+              {(() => {
+                const boardSections = selectedBoard.sections ?? [];
+                const sectionNameById = new Map(boardSections.map((s) => [s.id, s.name]));
+                const validSectionIdSet = new Set(boardSections.map((s) => s.id));
+                const unsectionedCount = selectedBoard.items.filter(
+                  (it) => !it.sectionId || !validSectionIdSet.has(it.sectionId)
+                ).length;
+
+                const boardAllTags = Array.from(
+                  new Set(selectedBoard.items.flatMap((it) => it.tags ?? []))
+                );
+
+                const matchesBoardFilters = (it: SavedItem) => {
+                  if (detailSectionId === '__unsectioned__') {
+                    if (it.sectionId && validSectionIdSet.has(it.sectionId)) return false;
+                  } else if (detailSectionId !== 'all') {
+                    if (it.sectionId !== detailSectionId) return false;
+                  }
+                  if (detailTagFilter && !(it.tags ?? []).includes(detailTagFilter)) {
+                    return false;
+                  }
+                  if (detailFilter === 'all') return true;
+                  if (detailFilter === 'audio') return isAudioItem(it);
+                  if (detailFilter === 'file') return it.type === 'file' && !isAudioItem(it);
+                  return it.type === detailFilter;
+                };
+
+                const boardVisibleItems = selectedBoard.items.filter(matchesBoardFilters);
+
+                return (
               <div>
+                {/* Board Subfolders / Sections Bar */}
+                <div className="mb-3 space-y-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDetailSectionId('all')}
+                      className={`px-3 py-1.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 border transition-all ${
+                        detailSectionId === 'all'
+                          ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
+                          : 'bg-white/[0.04] border-white/10 text-zinc-300 hover:bg-white/10'
+                      }`}
+                    >
+                      <Folder className="w-3.5 h-3.5" />
+                      ทุกหมวด
+                      <span className="text-[10.5px] opacity-75 tabular-nums">
+                        {selectedBoard.items.length}
+                      </span>
+                    </button>
+
+                    {boardSections.map((sec) => {
+                      const secCount = selectedBoard.items.filter((it) => it.sectionId === sec.id).length;
+                      const isActive = detailSectionId === sec.id;
+                      return (
+                        <div
+                          key={sec.id}
+                          className={`inline-flex items-center rounded-xl border transition-all ${
+                            isActive
+                              ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
+                              : 'bg-white/[0.04] border-white/10 text-zinc-300 hover:bg-white/10'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setDetailSectionId(sec.id)}
+                            className="px-3 py-1.5 text-[12px] font-medium inline-flex items-center gap-1.5"
+                          >
+                            <Folder className="w-3.5 h-3.5 shrink-0" />
+                            <span className="max-w-[140px] truncate">{sec.name}</span>
+                            <span className="text-[10.5px] opacity-75 tabular-nums">{secCount}</span>
+                          </button>
+                          {isActive && (
+                            <button
+                              type="button"
+                              aria-label={`ลบหมวด ${sec.name}`}
+                              title="ลบหมวดย่อยนี้ (รายการข้างในไม่หาย)"
+                              onClick={() =>
+                                setConfirmDelete({
+                                  title: `ลบหมวดย่อย "${sec.name}"?`,
+                                  description:
+                                    'รายการในหมวดนี้จะไม่ถูกลบ แต่จะถูกย้ายกลับไปอยู่ที่ระดับหลักของบอร์ด',
+                                  confirmLabel: 'ลบหมวดย่อย',
+                                  onConfirm: () => deleteBoardSection(selectedBoard.id, sec.id),
+                                })
+                              }
+                              className="pr-2 pl-0.5 py-1.5 text-sky-200/70 hover:text-rose-300 transition-colors"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {boardSections.length > 0 && unsectionedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDetailSectionId('__unsectioned__')}
+                        className={`px-3 py-1.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 border transition-all ${
+                          detailSectionId === '__unsectioned__'
+                            ? 'bg-white/15 border-white/30 text-white'
+                            : 'bg-white/[0.04] border-white/10 text-zinc-400 hover:bg-white/10 hover:text-zinc-200'
+                        }`}
+                      >
+                        ไม่มีหมวด
+                        <span className="text-[10.5px] opacity-75 tabular-nums">{unsectionedCount}</span>
+                      </button>
+                    )}
+
+                    {showAddSectionInput ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          addBoardSection(selectedBoard.id, newSectionName);
+                        }}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={newSectionName}
+                          onChange={(e) => setNewSectionName(e.target.value)}
+                          placeholder="ชื่อหมวดย่อย..."
+                          className="w-36 px-2.5 py-1 rounded-xl bg-zinc-950 border border-white/25 text-[12px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-sky-400"
+                        />
+                        <button
+                          type="submit"
+                          className="px-2.5 py-1 rounded-xl bg-white text-zinc-950 text-[11.5px] font-semibold hover:bg-zinc-200"
+                        >
+                          สร้าง
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowAddSectionInput(false);
+                            setNewSectionName('');
+                          }}
+                          className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setShowAddSectionInput(true)}
+                        className="px-2.5 py-1.5 rounded-xl border border-dashed border-white/20 text-[12px] text-zinc-400 hover:text-white hover:border-white/40 hover:bg-white/[0.05] inline-flex items-center gap-1 transition-colors"
+                      >
+                        <FolderPlus className="w-3.5 h-3.5" />
+                        เพิ่มหมวดย่อย
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Tag Filter Chips inside Board */}
+                  {boardAllTags.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-zinc-500 mr-0.5">แท็ก:</span>
+                      {detailTagFilter && (
+                        <button
+                          type="button"
+                          onClick={() => setDetailTagFilter(null)}
+                          className="px-2 py-0.5 rounded-full bg-rose-500/15 border border-rose-400/30 text-rose-300 text-[11px] inline-flex items-center gap-1 hover:bg-rose-500/25"
+                        >
+                          <X className="w-3 h-3" /> ล้างแท็ก
+                        </button>
+                      )}
+                      {boardAllTags.map((tag) => {
+                        const active = detailTagFilter === tag;
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setDetailTagFilter(active ? null : tag)}
+                            className={`px-2.5 py-0.5 rounded-full text-[11px] border transition-colors ${
+                              active
+                                ? 'bg-white text-zinc-950 border-white font-semibold'
+                                : 'bg-white/[0.05] border-white/10 text-zinc-300 hover:bg-white/10'
+                            }`}
+                          >
+                            #{tag}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {(['all', 'link', 'image', 'video', 'file', 'note'] as const).map((t) => (
+                    {(['all', 'link', 'image', 'video', 'audio', 'file', 'note'] as const).map((t) => (
                       <button
                         key={t}
                         type="button"
@@ -8716,7 +9250,14 @@ export default function App() {
                       >
                         {t === 'all'
                           ? 'ทั้งหมด'
-                          : { link: 'ลิงก์', image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์', note: 'โน้ต' }[t]}
+                          : {
+                              link: 'ลิงก์',
+                              image: 'รูปภาพ',
+                              video: 'วิดีโอ',
+                              audio: 'เสียง',
+                              file: 'ไฟล์',
+                              note: 'โน้ต',
+                            }[t]}
                       </button>
                     ))}
                   </div>
@@ -8746,9 +9287,6 @@ export default function App() {
                 </div>
 
                 {selectMode && (() => {
-                  const boardVisibleItems = selectedBoard.items.filter(
-                    (it) => detailFilter === 'all' || it.type === detailFilter
-                  );
                   const selectedObjects = selectedBoard.items.filter((it) =>
                     selectedItemIds.includes(it.id)
                   );
@@ -8907,6 +9445,38 @@ export default function App() {
                           </button>
                         </div>
                       </div>
+                      {boardSections.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-white/10">
+                          <span className="text-[11.5px] text-zinc-400 shrink-0">จัดเข้าหมวดย่อย:</span>
+                          {boardSections.map((sec) => (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              disabled={selectedObjects.length === 0}
+                              onClick={() => {
+                                assignItemsToSection(selectedBoard.id, selectedItemIds, sec.id);
+                                setSelectedItemIds([]);
+                                setSelectMode(false);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-[11.5px] font-medium disabled:opacity-40"
+                            >
+                              {sec.name}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            disabled={selectedObjects.length === 0}
+                            onClick={() => {
+                              assignItemsToSection(selectedBoard.id, selectedItemIds, undefined);
+                              setSelectedItemIds([]);
+                              setSelectMode(false);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/15 text-zinc-300 text-[11.5px] disabled:opacity-40"
+                          >
+                            นำออกจากหมวด
+                          </button>
+                        </div>
+                      )}
                       {boardMoveOptions.length > 0 && (
                         <div className="flex items-center gap-2 pt-2 border-t border-white/10">
                           <span className="text-[11.5px] text-zinc-400 shrink-0">ย้ายไปที่:</span>
@@ -8937,10 +9507,11 @@ export default function App() {
                   );
                 })()}
 
-                {selectedBoard.items.filter((it) => detailFilter === 'all' || it.type === detailFilter)
-                  .length === 0 ? (
+                {boardVisibleItems.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-white/15 p-8 text-center text-[13px] text-zinc-500">
-                    ยังไม่มีรายการในบอร์ดนี้ กดปุ่ม "+ เพิ่มรายการ" ด้านบนได้เลย
+                    {selectedBoard.items.length === 0
+                      ? 'ยังไม่มีรายการในบอร์ดนี้ กดปุ่ม "+ เพิ่มรายการ" ด้านบนได้เลย'
+                      : 'ไม่พบรายการที่ตรงกับหมวดย่อย / ตัวกรองที่เลือก'}
                   </div>
                 ) : (
                   <div
@@ -8951,14 +9522,12 @@ export default function App() {
                         : 'grid grid-cols-1 sm:grid-cols-2 gap-3.5'
                     } ${marqueeBox?.zone === 'detail' ? 'select-none' : ''}`}
                   >
-                    {(() => {
-                      const boardVisibleItems = selectedBoard.items.filter(
-                        (it) => detailFilter === 'all' || it.type === detailFilter
-                      );
-                      return boardVisibleItems.map((item) => {
+                    {boardVisibleItems.map((item) => {
                         const isSelected = selectedItemIds.includes(item.id);
                         const canDownload = itemHasRealFile(item);
                         const studioSend = getItemStudioSendInfo(item);
+                        const audioCard = isAudioItem(item);
+                        const sectionLabel = item.sectionId ? sectionNameById.get(item.sectionId) : undefined;
                         return (
                         <div
                           key={item.id}
@@ -9084,15 +9653,44 @@ export default function App() {
                             )}
                             <div className={itemViewMode === 'list' ? 'min-w-0 flex-1' : ''}>
                             <div className="flex items-center justify-between gap-2 mb-1">
-                              <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.08] text-zinc-100">
-                                {item.type === 'link' && <Link2 className="w-3 h-3" />}
-                                {item.type === 'image' && <ImageIcon className="w-3 h-3" />}
-                                {item.type === 'video' && <Video className="w-3 h-3" />}
-                                {item.type === 'file' && <FileText className="w-3 h-3" />}
-                                {item.type === 'note' && <StickyNote className="w-3 h-3" />}
-                                {{ link: 'ลิงก์', image: 'รูปภาพ', video: 'วิดีโอ', file: 'ไฟล์', note: 'โน้ต' }[item.type]}
-                              </span>
-                              {driveBgProgress?.active && driveBgProgress.itemId === item.id ? (
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                <span
+                                  className={`inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full ${
+                                    audioCard
+                                      ? 'bg-sky-500/15 text-sky-300'
+                                      : 'bg-white/[0.08] text-zinc-100'
+                                  }`}
+                                >
+                                  {item.type === 'link' && <Link2 className="w-3 h-3" />}
+                                  {item.type === 'image' && <ImageIcon className="w-3 h-3" />}
+                                  {item.type === 'video' && <Video className="w-3 h-3" />}
+                                  {audioCard && <Music className="w-3 h-3" />}
+                                  {!audioCard && item.type === 'file' && <FileText className="w-3 h-3" />}
+                                  {item.type === 'note' && <StickyNote className="w-3 h-3" />}
+                                  {audioCard
+                                    ? 'เสียง'
+                                    : {
+                                        link: 'ลิงก์',
+                                        image: 'รูปภาพ',
+                                        video: 'วิดีโอ',
+                                        audio: 'เสียง',
+                                        file: 'ไฟล์',
+                                        note: 'โน้ต',
+                                      }[item.type]}
+                                </span>
+                                {sectionLabel && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-medium px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-zinc-300 max-w-[120px] truncate">
+                                    <Folder className="w-2.5 h-2.5 shrink-0 text-sky-300" />
+                                    <span className="truncate">{sectionLabel}</span>
+                                  </span>
+                                )}
+                              </div>
+                              {item.uploadStatus === 'uploading' ? (
+                                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-300 shrink-0">
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                  กำลังซิงค์ Drive...
+                                </span>
+                              ) : driveBgProgress?.active && driveBgProgress.itemId === item.id ? (
                                 <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-300 tabular-nums shrink-0">
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                   {driveBgProgress.phase === 'downloading'
@@ -9127,12 +9725,21 @@ export default function App() {
                             {item.tags && item.tags.length > 0 && itemViewMode !== 'list' && (
                               <div className="flex flex-wrap gap-1 mt-2">
                                 {item.tags.map((tag) => (
-                                  <span
+                                  <button
                                     key={tag}
-                                    className="px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-300 text-[10.5px]"
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setDetailTagFilter((prev) => (prev === tag ? null : tag));
+                                    }}
+                                    className={`px-2 py-0.5 rounded-full text-[10.5px] transition-colors ${
+                                      detailTagFilter === tag
+                                        ? 'bg-white text-zinc-950 font-semibold'
+                                        : 'bg-white/[0.07] text-zinc-300 hover:bg-white/15'
+                                    }`}
                                   >
                                     #{tag}
-                                  </span>
+                                  </button>
                                 ))}
                               </div>
                             )}
@@ -9169,11 +9776,12 @@ export default function App() {
                           />
                         </div>
                       );
-                      });
-                    })()}
+                    })}
                   </div>
                 )}
               </div>
+                );
+              })()}
             </div>
             {/* Smart Drop Dock — appears automatically while dragging an item inside a board */}
             {draggingItemId && (
@@ -9484,12 +10092,13 @@ export default function App() {
             </div>
 
             {queuedFiles.length === 0 && (
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                 {(
                   [
                     { id: 'link', label: 'ลิงก์', icon: Link2 },
                     { id: 'image', label: 'รูปภาพ', icon: ImageIcon },
                     { id: 'video', label: 'วิดีโอ', icon: Video },
+                    { id: 'audio', label: 'เสียง', icon: Music },
                     { id: 'file', label: 'ไฟล์', icon: FileText },
                     { id: 'note', label: 'โน้ต', icon: StickyNote },
                   ] as const
@@ -9527,6 +10136,7 @@ export default function App() {
                     return;
                   }
                   setSaveTargetBoardId(val);
+                  setSaveTargetSectionId('');
                 }}
                 options={[
                   {
@@ -9581,6 +10191,30 @@ export default function App() {
                   className="mt-2 w-full px-3.5 py-2.5 rounded-2xl bg-zinc-950/90 border border-white/25 text-zinc-100 placeholder:text-zinc-500 text-[13px] focus:outline-none focus:ring-2 focus:ring-white/30"
                 />
               )}
+              {(() => {
+                const targetBoardForSec = state.boards.find((b) => b.id === saveTargetBoardId);
+                const secs = targetBoardForSec?.sections ?? [];
+                if (secs.length === 0) return null;
+                return (
+                  <div className="mt-2.5">
+                    <label className="block text-[12px] font-medium text-zinc-400 mb-1">
+                      หมวดหมู่ย่อยในบอร์ด (ไม่บังคับ)
+                    </label>
+                    <CustomSelect
+                      value={saveTargetSectionId}
+                      onChange={setSaveTargetSectionId}
+                      options={[
+                        { value: '', label: 'ระดับหลักของบอร์ด (ไม่ระบุหมวด)' },
+                        ...secs.map((s) => ({
+                          value: s.id,
+                          label: s.name,
+                          sublabel: 'หมวดหมู่ย่อย',
+                        })),
+                      ]}
+                    />
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Hidden File Inputs placed OUTSIDE clickable dropzone so mobile buttons never bubble */}
@@ -10326,6 +10960,7 @@ export default function App() {
                     return;
                   }
                   setEditItemTargetBoardId(val);
+                  setEditItemSectionId('');
                 }}
                 options={[
                   {
@@ -10365,6 +11000,30 @@ export default function App() {
                     : []),
                 ]}
               />
+              {(() => {
+                const editBoardObj = state.boards.find((b) => b.id === editItemTargetBoardId);
+                const editSecs = editBoardObj?.sections ?? [];
+                if (editSecs.length === 0) return null;
+                return (
+                  <div className="mt-2.5">
+                    <label className="block text-[12px] font-medium text-zinc-400 mb-1">
+                      หมวดหมู่ย่อยในบอร์ด
+                    </label>
+                    <CustomSelect
+                      value={editItemSectionId}
+                      onChange={setEditItemSectionId}
+                      options={[
+                        { value: '', label: 'ระดับหลักของบอร์ด (ไม่ระบุหมวด)' },
+                        ...editSecs.map((s) => ({
+                          value: s.id,
+                          label: s.name,
+                          sublabel: 'หมวดหมู่ย่อย',
+                        })),
+                      ]}
+                    />
+                  </div>
+                );
+              })()}
             </div>
 
             <div>
@@ -11022,6 +11681,36 @@ export default function App() {
               style={{
                 width: `${Math.round((bulkDownload.current / Math.max(1, bulkDownload.total)) * 100)}%`,
               }}
+            />
+          </div>
+        </div>
+      )}
+
+      {bgUploadState?.active && !bulkDownload && (
+        <div
+          className={`fixed right-4 sm:right-6 z-[79] w-[calc(100vw-2rem)] sm:w-80 px-4 py-3 rounded-2xl bg-[#121318]/95 border border-emerald-400/30 shadow-2xl backdrop-blur-md space-y-2 ${
+            driveBgProgress?.active ? 'bottom-28' : 'bottom-5'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 text-[12px]">
+            <span className="flex items-center gap-2 text-emerald-200 font-semibold truncate">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-emerald-400" />
+              กำลังอัปโหลดเบื้องหลัง
+            </span>
+            <span className="text-[12px] font-bold text-white tabular-nums shrink-0">
+              {bgUploadState.pct}%
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
+            <span className="truncate">{bgUploadState.label}</span>
+            <span className="shrink-0 tabular-nums text-zinc-500">
+              {bgUploadState.loadedMB} / {bgUploadState.totalMB} MB
+            </span>
+          </div>
+          <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald-400 transition-all duration-200"
+              style={{ width: `${Math.max(4, bgUploadState.pct)}%` }}
             />
           </div>
         </div>

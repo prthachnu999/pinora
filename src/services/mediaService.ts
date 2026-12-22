@@ -117,13 +117,83 @@ export function getYouTubeThumbnail(url: string): string | null {
   return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;
 }
 
+const AUDIO_EXTENSIONS = new Set([
+  'mp3', 'wav', 'm4a', 'ogg', 'aac', 'flac', 'opus', 'wma', 'aiff', 'aif', 'weba', 'amr', 'mid', 'midi',
+]);
+
+const TEXT_PREVIEW_EXTENSIONS = new Set([
+  'txt', 'md', 'markdown', 'json', 'csv', 'tsv', 'log', 'xml', 'yaml', 'yml',
+  'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'css', 'scss', 'html', 'htm',
+  'py', 'sql', 'sh', 'bat', 'ini', 'env', 'toml',
+]);
+
 export function classifyFile(file: File): ItemType {
   if (file.type.startsWith('image/')) return 'image';
   if (file.type.startsWith('video/')) return 'video';
+  if (file.type.startsWith('audio/')) return 'audio';
   const ext = file.name.split('.').pop()?.toLowerCase() || '';
   if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'avif'].includes(ext)) return 'image';
   if (['mp4', 'webm', 'mov', 'mkv', 'm4v', 'avi'].includes(ext)) return 'video';
+  if (AUDIO_EXTENSIONS.has(ext)) return 'audio';
   return 'file';
+}
+
+export function isAudioItem(item?: Pick<SavedItem, 'type' | 'mimeType' | 'fileName' | 'title'> | null): boolean {
+  if (!item) return false;
+  if (item.type === 'audio') return true;
+  if (item.mimeType?.toLowerCase().startsWith('audio/')) return true;
+  const nameToCheck = (item.fileName || item.title || '').toLowerCase();
+  const ext = nameToCheck.includes('.') ? nameToCheck.split('.').pop() || '' : '';
+  return AUDIO_EXTENSIONS.has(ext);
+}
+
+export function isTextPreviewableItem(item?: Pick<SavedItem, 'type' | 'mimeType' | 'fileName' | 'title'> | null): boolean {
+  if (!item) return false;
+  if (item.type === 'image' || item.type === 'video' || isAudioItem(item)) return false;
+  const mime = (item.mimeType || '').toLowerCase();
+  if (mime.startsWith('text/') || mime === 'application/json' || mime === 'application/xml') return true;
+  const nameToCheck = (item.fileName || item.title || '').toLowerCase();
+  const ext = nameToCheck.includes('.') ? nameToCheck.split('.').pop() || '' : '';
+  return TEXT_PREVIEW_EXTENSIONS.has(ext);
+}
+
+export function extractAudioDuration(file: File): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const audio = document.createElement('audio');
+    audio.preload = 'metadata';
+    let done = false;
+    const finish = (dur?: string) => {
+      if (done) return;
+      done = true;
+      audio.removeAttribute('src');
+      audio.load();
+      URL.revokeObjectURL(url);
+      resolve(dur);
+    };
+    const timer = window.setTimeout(() => finish(undefined), 5000);
+    audio.onloadedmetadata = () => {
+      window.clearTimeout(timer);
+      const secs = audio.duration;
+      if (Number.isFinite(secs) && secs > 0) {
+        const hrs = Math.floor(secs / 3600);
+        const mins = Math.floor((secs % 3600) / 60);
+        const rem = Math.floor(secs % 60);
+        finish(
+          hrs > 0
+            ? `${hrs}:${mins.toString().padStart(2, '0')}:${rem.toString().padStart(2, '0')}`
+            : `${mins}:${rem.toString().padStart(2, '0')}`
+        );
+      } else {
+        finish(undefined);
+      }
+    };
+    audio.onerror = () => {
+      window.clearTimeout(timer);
+      finish(undefined);
+    };
+    audio.src = url;
+  });
 }
 
 function formatDuration(seconds: number): string {
@@ -269,7 +339,12 @@ export async function uploadMediaFile(
   itemId: string,
   userId?: string | null,
   onProgress?: (pct: number, loadedMB: number, totalMB: number) => void,
-  driveFolder?: { folderName?: string; folderId?: string; isPrivate?: boolean }
+  driveFolder?: {
+    folderName?: string;
+    folderId?: string;
+    isPrivate?: boolean;
+    explicitParentFolderId?: string;
+  }
 ): Promise<{
   driveFileId?: string;
   driveFolderId?: string;
@@ -309,7 +384,8 @@ export async function uploadMediaFile(
         onProgress,
         driveFolder?.folderName,
         driveFolder?.folderId,
-        driveFolder?.isPrivate
+        driveFolder?.isPrivate,
+        driveFolder?.explicitParentFolderId
       );
       return {
         driveFileId: fileId,
@@ -980,7 +1056,7 @@ export async function appendStudioFilesToItem(
                 ? 'video'
                 : item.type === 'image'
                 ? 'image'
-                : item.mimeType?.startsWith('audio/')
+                : isAudioItem(item)
                 ? 'audio'
                 : 'file',
             thumb: item.thumbnail,
@@ -1039,7 +1115,7 @@ export async function appendStudioFilesToItem(
           ? 'video'
           : kindInfo === 'image'
           ? 'image'
-          : file.type.startsWith('audio/')
+          : kindInfo === 'audio' || file.type.startsWith('audio/')
           ? 'audio'
           : 'file',
       ext: extMatch?.[1]?.toLowerCase(),
