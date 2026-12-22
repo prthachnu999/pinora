@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { VersionChangelogModal, PINORA_VERSION } from './components/VersionChangelogModal';
+import { AiSettingsModal } from './components/AiSettingsModal';
+import { getGeminiApiKey } from './services/geminiAiService';
 import { CloudShareModal, type ShareDraftTarget } from './components/CloudShareModal';
 import { SharedLinkViewerModal } from './components/SharedLinkViewerModal';
 import { ItemCardActions, ViewModeToggle, BoardHeaderActionsMenu } from './components/ItemCardActions';
@@ -486,6 +488,8 @@ export default function App() {
   }, [selectedBoardId]);
   const [universalSaveOpen, setUniversalSaveOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() => Boolean(getGeminiApiKey()));
   const [storageModalOpen, setStorageModalOpen] = useState(false);
   const [authInitialized, setAuthInitialized] = useState(!supabase);
   const driveAutoSyncedRef = useRef<string | null>(null);
@@ -7126,6 +7130,30 @@ export default function App() {
       <button
         type="button"
         onClick={() => {
+          setAiSettingsOpen(true);
+          setMobileMenuOpen(false);
+        }}
+        className="mt-2 w-full px-3 py-2 rounded-xl bg-sky-500/[0.08] hover:bg-sky-500/15 border border-sky-400/25 flex items-center justify-between text-left transition-colors"
+        title="ตั้งค่า Gemini API Key สำหรับถอดเสียง สรุปคลิป OCR และสรุปเอกสาร"
+      >
+        <span className="flex items-center gap-2 text-[11.5px] font-medium text-sky-200">
+          <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span>Pinora AI (Gemini)</span>
+        </span>
+        <span
+          className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
+            hasGeminiKey
+              ? 'bg-emerald-500/20 text-emerald-300'
+              : 'bg-white/10 text-zinc-300'
+          }`}
+        >
+          {hasGeminiKey ? 'พร้อมใช้' : 'ใส่ Key'}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => {
           setVersionModalOpen(true);
           setMobileMenuOpen(false);
         }}
@@ -11439,6 +11467,12 @@ export default function App() {
         onClose={() => setVersionModalOpen(false)}
       />
 
+      <AiSettingsModal
+        open={aiSettingsOpen}
+        onClose={() => setAiSettingsOpen(false)}
+        onSaved={() => setHasGeminiKey(Boolean(getGeminiApiKey()))}
+      />
+
       <CloudShareModal
         open={cloudShareModal.open}
         initialTab={cloudShareModal.tab}
@@ -11642,6 +11676,105 @@ export default function App() {
                   x.id === updated.id ? updated : x
                 ),
               }));
+            }}
+            onOpenAiSettings={() => setAiSettingsOpen(true)}
+            onSaveAiMarkdown={async (mdFileName, markdownText, sourceItem) => {
+              const ownerBoard = stateRef.current.boards.find((b) =>
+                b.items.some((x) => x.id === sourceItem.id)
+              );
+              const targetBoardId = ownerBoard
+                ? ownerBoard.id
+                : (stateRef.current.privateLooseItems ?? []).some((x) => x.id === sourceItem.id)
+                ? PRIVATE_LOOSE_BOARD_ID
+                : LOOSE_BOARD_ID;
+              const mdBlob = new Blob([markdownText], { type: 'text/markdown;charset=utf-8' });
+              const mdFile = new File([mdBlob], mdFileName, { type: 'text/markdown' });
+              const newItemId = uid('item');
+              await saveLocalBlob(newItemId, mdFile);
+              const sizeMB = Math.max(0.01, +(mdFile.size / (1024 * 1024)).toFixed(2));
+              const titleWithoutExt = mdFileName.replace(/\.md$/i, '');
+              const targetSectionObj =
+                ownerBoard && sourceItem.sectionId
+                  ? (ownerBoard.sections ?? []).find((s) => s.id === sourceItem.sectionId)
+                  : undefined;
+
+              const newMdItem: SavedItem = {
+                id: newItemId,
+                type: 'file',
+                title: titleWithoutExt,
+                subtitle: `${sizeMB.toFixed(2)} MB • สรุปโดย Pinora AI`,
+                tags: Array.from(new Set([...(sourceItem.tags ?? []), 'AI'])),
+                fileSizeMB: sizeMB,
+                mimeType: 'text/markdown',
+                fileName: mdFileName,
+                localMediaId: newItemId,
+                sectionId: targetSectionObj?.id,
+                uploadStatus: authUser?.id && (driveConnected || supabase) ? 'uploading' : undefined,
+                createdAt: 'เมื่อสักครู่',
+              };
+
+              appendItemsToBoard([newMdItem], targetBoardId, undefined, ownerBoard?.driveFolderId);
+              showToast(`บันทึก "${mdFileName}" ลงบอร์ดแล้ว!`);
+
+              if (authUser?.id && (driveConnected || supabase)) {
+                void (async () => {
+                  let explicitParentFolderId = targetSectionObj?.driveFolderId;
+                  const token = getDriveToken(authUser.id);
+                  if (token && ownerBoard && targetSectionObj && !explicitParentFolderId) {
+                    try {
+                      const boardFolderId = await getOrCreatePinoraSubfolder(
+                        token,
+                        authUser.id,
+                        ownerBoard.title,
+                        ownerBoard.driveFolderId,
+                        Boolean(ownerBoard.isPrivate)
+                      );
+                      explicitParentFolderId = await getOrCreateChildFolder(
+                        token,
+                        boardFolderId,
+                        targetSectionObj.name
+                      );
+                    } catch {
+                      // fallback to board folder
+                    }
+                  }
+                  const res = await uploadMediaFile(mdFile, newItemId, authUser.id, undefined, {
+                    folderName: ownerBoard?.title,
+                    folderId: ownerBoard?.driveFolderId,
+                    isPrivate:
+                      targetBoardId === PRIVATE_LOOSE_BOARD_ID || Boolean(ownerBoard?.isPrivate),
+                    explicitParentFolderId,
+                  });
+                  updateState((prev) => {
+                    const patchItem = (it: SavedItem) =>
+                      it.id === newItemId
+                        ? {
+                            ...it,
+                            driveFileId: res.driveFileId,
+                            storagePath: res.storagePath,
+                            localOnlyReason: res.localOnlyReason,
+                            isEncrypted: res.isEncrypted,
+                            uploadStatus: undefined,
+                          }
+                        : it;
+                    if (targetBoardId === LOOSE_BOARD_ID) {
+                      return { ...prev, looseItems: (prev.looseItems ?? []).map(patchItem) };
+                    }
+                    if (targetBoardId === PRIVATE_LOOSE_BOARD_ID) {
+                      return {
+                        ...prev,
+                        privateLooseItems: (prev.privateLooseItems ?? []).map(patchItem),
+                      };
+                    }
+                    return {
+                      ...prev,
+                      boards: prev.boards.map((b) =>
+                        b.id === targetBoardId ? { ...b, items: b.items.map(patchItem) } : b
+                      ),
+                    };
+                  });
+                })();
+              }
             }}
             hasPrev={hasPrev}
             hasNext={hasNext}

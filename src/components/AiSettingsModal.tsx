@@ -1,0 +1,235 @@
+import React, { useEffect, useState } from 'react';
+import {
+  X,
+  Sparkles,
+  KeyRound,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  ExternalLink,
+  Trash2,
+} from 'lucide-react';
+import {
+  GEMINI_MODELS,
+  getGeminiApiKey,
+  getGeminiModel,
+  saveGeminiApiKey,
+  saveGeminiModel,
+  testGeminiConnection,
+} from '../services/geminiAiService';
+
+interface AiSettingsModalProps {
+  open: boolean;
+  onClose: () => void;
+  onSaved?: () => void;
+}
+
+export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
+  open,
+  onClose,
+  onSaved,
+}) => {
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState('gemini-2.5-flash');
+  const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setApiKey(getGeminiApiKey());
+    setModel(getGeminiModel());
+    setShowKey(false);
+    setTestResult(null);
+  }, [open]);
+
+  if (!open) return null;
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveGeminiApiKey(apiKey);
+    saveGeminiModel(model);
+    onSaved?.();
+    onClose();
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    const res = await testGeminiConnection(apiKey, model);
+    setTestResult(res);
+    setTesting(false);
+  };
+
+  const handleClear = () => {
+    setApiKey('');
+    saveGeminiApiKey('');
+    setTestResult(null);
+    onSaved?.();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[110] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overscroll-none"
+      role="dialog"
+      aria-modal="true"
+      aria-label="ตั้งค่า Pinora AI"
+      onClick={onClose}
+    >
+      <form
+        onSubmit={handleSave}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-3xl bg-[#121318] border border-white/15 shadow-2xl p-6 space-y-4"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-300 flex items-center justify-center">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-[16px] font-bold text-white">ตั้งค่า Pinora AI (BYOK)</h3>
+              <p className="text-[11.5px] text-zinc-400">
+                ใช้ Gemini API Key ของคุณเอง ถอดเสียง สรุปคลิป OCR และสรุปเอกสาร
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="rounded-2xl bg-sky-500/[0.08] border border-sky-400/20 p-3 text-[12px] text-sky-100/90 space-y-1.5">
+          <p>
+            API Key จะถูกเก็บไว้เฉพาะในเบราว์เซอร์เครื่องนี้เท่านั้น (ไม่ส่งขึ้นฐานข้อมูลกลาง และไม่ติดไปกับลิงก์แชร์)
+          </p>
+          <a
+            href="https://aistudio.google.com/apikey"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 font-semibold underline underline-offset-2"
+          >
+            สร้าง Gemini API Key ฟรีที่ Google AI Studio
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        </div>
+
+        <div>
+          <label className="block text-[12.5px] font-medium text-zinc-300 mb-1.5">
+            Gemini API Key
+          </label>
+          <div className="relative">
+            <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type={showKey ? 'text' : 'password'}
+              value={apiKey}
+              onChange={(e) => {
+                setApiKey(e.target.value);
+                setTestResult(null);
+              }}
+              placeholder="AIzaSy..."
+              autoComplete="off"
+              className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-zinc-950/90 border border-white/15 text-zinc-100 placeholder:text-zinc-600 text-[13px] font-mono focus:outline-none focus:ring-2 focus:ring-sky-400/40"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((s) => !s)}
+              aria-label={showKey ? 'ซ่อน API Key' : 'แสดง API Key'}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-white"
+            >
+              {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[12.5px] font-medium text-zinc-300 mb-1.5">
+            รุ่นโมเดล Gemini
+          </label>
+          <div className="space-y-1.5">
+            {GEMINI_MODELS.map((m) => {
+              const selected = model === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setModel(m.id)}
+                  className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-all ${
+                    selected
+                      ? 'bg-sky-500/15 border-sky-400/45 text-white'
+                      : 'bg-white/[0.03] border-white/10 text-zinc-300 hover:bg-white/[0.07]'
+                  }`}
+                >
+                  <div className="text-[12.5px] font-semibold">{m.label}</div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5">{m.desc}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {testResult && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-[12px] flex items-start gap-2 border ${
+              testResult.ok
+                ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                : 'bg-rose-500/15 border-rose-400/30 text-rose-200'
+            }`}
+          >
+            {testResult.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <span className="break-words">{testResult.message}</span>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={testing || !apiKey.trim()}
+              onClick={() => void handleTest()}
+              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-45"
+            >
+              {testing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              ทดสอบคีย์
+            </button>
+            {apiKey.trim() && (
+              <button
+                type="button"
+                onClick={handleClear}
+                title="ลบ API Key ออกจากเครื่องนี้"
+                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-xl text-[12.5px] text-zinc-300 hover:bg-white/10"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12.5px] font-semibold"
+            >
+              บันทึก
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+};

@@ -1,7 +1,7 @@
 import React from 'react';
 import { X, Sparkles, ShieldCheck, Layers, Cloud, Lock, Send } from 'lucide-react';
 
-export const PINORA_VERSION = 'v2.5.1';
+export const PINORA_VERSION = 'v2.6.0';
 export const PINORA_RELEASE_DATE = '22 ธ.ค. 2026';
 
 interface ChangelogEntry {
@@ -37,9 +37,20 @@ const PINORA_CAPABILITIES = [
 
 const PINORA_CHANGELOG: ChangelogEntry[] = [
   {
-    version: 'v2.5.1',
+    version: 'v2.6.0',
     date: '22 ธ.ค. 2026',
     badge: 'ล่าสุด',
+    title: 'Pinora AI (BYOK Gemini): ถอดเสียง สรุปประชุม OCR และสรุปไฟล์เป็น .md',
+    items: [
+      'เพิ่มระบบ Pinora AI แบบ BYOK (ใส่ Gemini API Key ของคุณเอง เก็บเฉพาะในเบราว์เซอร์เครื่องนี้ ไม่ส่งขึ้นฐานข้อมูลกลาง)',
+      'รองรับครบทุกสื่อ: ถอดเสียง/สรุปการประชุมจากไฟล์เสียง (รองรับไฟล์ใหญ่ 85 MB+ ผ่าน Gemini Files API), สรุปคลิปวิดีโอ, อ่านข้อความ OCR จากรูป/PDF, และสรุป/จัดระเบียบ/แปลงเป็น Checklist จากไฟล์ .md และโน้ต',
+      'กด "บันทึกเป็นไฟล์ .md ลงบอร์ด" ได้ทันทีจากผลลัพธ์ AI พร้อมซิงค์ขึ้น Google Drive และจัดเข้าหมวดย่อยเดียวกับไฟล์ต้นฉบับอัตโนมัติ',
+      'รองรับเลือกรุ่นโมเดล (Gemini 2.5 Flash / 2.5 Pro / 2.0 Flash) และปุ่มทดสอบการเชื่อมต่อ API Key ในหน้าตั้งค่า',
+    ],
+  },
+  {
+    version: 'v2.5.1',
+    date: '22 ธ.ค. 2026',
     title: 'อัปเกรดตัวเล่นเสียงเป็น Scrolling Timeline Waveform + ปักธง & Clear Voice',
     items: [
       'เปลี่ยนตัวเล่นเสียงเป็นสไตล์ Voice Recorder Pro: ตัวเลขเวลาใหญ่ระดับเสี้ยววินาที, ไม้บรรทัดเวลา, เส้น Playhead สีแดงตรงกลาง และลากคลื่นซ้าย-ขวาเพื่อกรอละเอียดได้',

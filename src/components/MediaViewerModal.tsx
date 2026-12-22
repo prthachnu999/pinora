@@ -37,6 +37,7 @@ import {
 } from '../services/mediaService';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { MarkdownPreview } from './MarkdownPreview';
+import { AiAssistantModal } from './AiAssistantModal';
 import {
   buildMediaProxyUrl,
   detectPlatformFromUrl,
@@ -62,6 +63,8 @@ interface MediaViewerModalProps {
   onCopy: (text: string) => void;
   onEdit?: (item: SavedItem) => void;
   onUpdateItem?: (updated: SavedItem) => void;
+  onOpenAiSettings?: () => void;
+  onSaveAiMarkdown?: (title: string, markdown: string, sourceItem: SavedItem) => Promise<void> | void;
   onPrev?: () => void;
   onNext?: () => void;
   hasPrev?: boolean;
@@ -83,6 +86,8 @@ export function MediaViewerModal({
   onCopy,
   onEdit,
   onUpdateItem,
+  onOpenAiSettings,
+  onSaveAiMarkdown,
   onPrev,
   onNext,
   hasPrev,
@@ -100,6 +105,7 @@ export function MediaViewerModal({
   const [textPreviewContent, setTextPreviewContent] = useState<string | null>(null);
   const [textPreviewTruncated, setTextPreviewTruncated] = useState(false);
   const [markdownViewMode, setMarkdownViewMode] = useState<'preview' | 'raw'>('preview');
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [ambientEnabled, setAmbientEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem(AMBIENT_STORAGE_KEY);
     return saved === null ? true : saved === 'true';
@@ -291,6 +297,7 @@ export function MediaViewerModal({
     setLiveMediaItems(null);
     setExtractingLive(false);
     setExtractNotice(null);
+    setAiModalOpen(false);
 
     if (previewFile) {
       const objUrl = URL.createObjectURL(previewFile);
@@ -692,6 +699,21 @@ export function MediaViewerModal({
   const isMarkdown = !isPdf && !isAudio && isMarkdownItem(item);
   const isTextPreviewable = !isPdf && !isAudio && isTextPreviewableItem(item);
 
+  const aiMediaKind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note' | null =
+    item.type === 'note'
+      ? 'note'
+      : isAudio && mediaUrl && isHostedLocalOrCloudFile
+      ? 'audio'
+      : item.type === 'video' && mediaUrl && !ytId && isHostedLocalOrCloudFile
+      ? 'video'
+      : item.type === 'image' && mediaUrl && isHostedLocalOrCloudFile
+      ? 'image'
+      : isPdf && mediaUrl && isHostedLocalOrCloudFile
+      ? 'pdf'
+      : isTextPreviewable && textPreviewContent !== null
+      ? 'text'
+      : null;
+
   const refererUrl = item.mediaReferer || item.url;
   const activeSlideProxySrc = activeSlide
     ? slideResolvedUrl ||
@@ -920,6 +942,19 @@ export function MediaViewerModal({
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span className="hidden md:inline">แสงรอบจอ</span>
+            </button>
+          )}
+
+          {aiMediaKind && !previewFile && onOpenAiSettings && (
+            <button
+              type="button"
+              onClick={() => setAiModalOpen(true)}
+              title="ใช้ Pinora AI วิเคราะห์ / ถอดเสียง / สรุปไฟล์นี้"
+              aria-label="Pinora AI"
+              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">AI</span>
             </button>
           )}
 
@@ -1829,6 +1864,20 @@ export function MediaViewerModal({
           </div>
         )}
       </div>
+
+      {aiModalOpen && aiMediaKind && onOpenAiSettings && (
+        <AiAssistantModal
+          open={aiModalOpen}
+          item={item}
+          mediaKind={aiMediaKind}
+          mediaUrl={mediaUrl}
+          textContent={textPreviewContent}
+          onClose={() => setAiModalOpen(false)}
+          onCopy={onCopy}
+          onOpenSettings={onOpenAiSettings}
+          onSaveMarkdownResult={onSaveAiMarkdown}
+        />
+      )}
     </div>
   );
 }
