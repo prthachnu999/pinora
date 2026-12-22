@@ -363,6 +363,7 @@ export interface RunGeminiInput {
   mimeType?: string;
   displayName?: string;
   textContent?: string;
+  youtubeUrl?: string | null;
   apiKey?: string;
   model?: string;
   onStatus?: (msg: string, pct?: number) => void;
@@ -382,7 +383,14 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
   let uploadedGeminiFileName: string | null = null;
 
   try {
-    if (input.blob && input.blob.size > 0) {
+    if (input.youtubeUrl) {
+      input.onStatus?.('กำลังส่งลิงก์ YouTube ให้ Gemini วิเคราะห์...', 40);
+      parts.push({
+        file_data: {
+          file_uri: input.youtubeUrl,
+        },
+      });
+    } else if (input.blob && input.blob.size > 0) {
       const mime = input.mimeType || input.blob.type || 'application/octet-stream';
       if (input.blob.size <= INLINE_MAX_BYTES) {
         input.onStatus?.('กำลังเตรียมข้อมูลไฟล์...', 35);
@@ -437,15 +445,18 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
 
     let res = await callModel(model);
 
-    // Auto-fallback to a lighter/less busy model if primary hits 503 high demand
+    // Auto-fallback through available Flash models if primary hits 503 high demand
     if (res.status === 503) {
-      const fallbackModel =
-        model === 'gemini-3.5-flash-lite' ? 'gemini-3.6-flash' : 'gemini-3.5-flash-lite';
-      input.onStatus?.(
-        `${model} กำลังมีคนใช้งานหนาแน่น กำลังสลับไป ${fallbackModel} อัตโนมัติ...`,
-        92
+      const fallbacks = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(
+        (m) => m !== model
       );
-      res = await callModel(fallbackModel);
+      for (const fb of fallbacks) {
+        if (input.signal?.aborted) break;
+        input.onStatus?.(`${model} กำลังหนาแน่น สลับไปใช้ ${fb} อัตโนมัติ...`, 92);
+        await new Promise((r) => window.setTimeout(r, 1000));
+        res = await callModel(fb);
+        if (res.status !== 503) break;
+      }
     }
 
     if (!res.ok) {

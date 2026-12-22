@@ -716,7 +716,9 @@ export function MediaViewerModal({
     activeMediaItems.length > 0 && activeMediaItems.every((m) => Boolean(m.driveFileId));
 
   const aiMediaKind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note' | null =
-    activeSlide
+    ytId
+      ? 'video'
+      : activeSlide
       ? activeSlide.kind === 'video' && activeSlideProxySrc && !slideVideoError
         ? 'video'
         : activeSlide.kind === 'image' && activeSlideImageSrc && !slideImgError
@@ -728,7 +730,7 @@ export function MediaViewerModal({
       ? 'note'
       : isAudio && mediaUrl && isHostedLocalOrCloudFile
       ? 'audio'
-      : item.type === 'video' && mediaUrl && !ytId && isHostedLocalOrCloudFile
+      : item.type === 'video' && mediaUrl && isHostedLocalOrCloudFile
       ? 'video'
       : item.type === 'image' && mediaUrl && isHostedLocalOrCloudFile
       ? 'image'
@@ -1886,6 +1888,7 @@ export function MediaViewerModal({
           item={item}
           mediaKind={aiMediaKind}
           mediaUrl={aiTargetUrl}
+          youtubeUrl={ytId ? `https://www.youtube.com/watch?v=${ytId}` : null}
           textContent={textPreviewContent}
           onClose={() => setAiModalOpen(false)}
           onCopy={onCopy}

@@ -25,6 +25,7 @@ interface AiAssistantModalProps {
   item: SavedItem;
   mediaKind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note';
   mediaUrl: string | null;
+  youtubeUrl?: string | null;
   textContent?: string | null;
   onClose: () => void;
   onCopy: (text: string) => void;
@@ -37,6 +38,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
   item,
   mediaKind,
   mediaUrl,
+  youtubeUrl,
   textContent,
   onClose,
   onCopy,
@@ -95,7 +97,9 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
       let blob: Blob | null = null;
       let resolvedText: string | undefined;
 
-      if (mediaKind === 'note') {
+      if (youtubeUrl) {
+        // Direct YouTube URL analysis via Gemini native YouTube support (no download needed!)
+      } else if (mediaKind === 'note') {
         resolvedText = item.content || item.subtitle || item.title;
       } else if (mediaKind === 'text' && textContent) {
         resolvedText = textContent;
@@ -114,6 +118,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
         mimeType: item.mimeType || blob?.type || undefined,
         displayName: item.fileName || item.title,
         textContent: resolvedText,
+        youtubeUrl,
         apiKey: key,
         model: currentModel,
         signal: controller.signal,
