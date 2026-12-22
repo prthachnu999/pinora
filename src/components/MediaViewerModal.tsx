@@ -30,11 +30,13 @@ import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
 import {
   extractYouTubeId,
   isAudioItem,
+  isMarkdownItem,
   isTextPreviewableItem,
   resolvePlayableMediaUrl,
   resolveSlideMediaUrl,
 } from '../services/mediaService';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
+import { MarkdownPreview } from './MarkdownPreview';
 import {
   buildMediaProxyUrl,
   detectPlatformFromUrl,
@@ -97,6 +99,7 @@ export function MediaViewerModal({
   const [videoError, setVideoError] = useState(false);
   const [textPreviewContent, setTextPreviewContent] = useState<string | null>(null);
   const [textPreviewTruncated, setTextPreviewTruncated] = useState(false);
+  const [markdownViewMode, setMarkdownViewMode] = useState<'preview' | 'raw'>('preview');
   const [ambientEnabled, setAmbientEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem(AMBIENT_STORAGE_KEY);
     return saved === null ? true : saved === 'true';
@@ -384,6 +387,7 @@ export function MediaViewerModal({
   useEffect(() => {
     setTextPreviewContent(null);
     setTextPreviewTruncated(false);
+    setMarkdownViewMode('preview');
     if (!item || !mediaUrl || !isHostedLocalOrCloudFile) return;
     if (!isTextPreviewableItem(item)) return;
     let cancelled = false;
@@ -685,6 +689,7 @@ export function MediaViewerModal({
     item.fileName?.toLowerCase().endsWith('.pdf') ||
     item.title.toLowerCase().endsWith('.pdf');
   const isAudio = isAudioItem(item);
+  const isMarkdown = !isPdf && !isAudio && isMarkdownItem(item);
   const isTextPreviewable = !isPdf && !isAudio && isTextPreviewableItem(item);
 
   const refererUrl = item.mediaReferer || item.url;
@@ -1616,23 +1621,64 @@ export function MediaViewerModal({
             onClick={(e) => e.stopPropagation()}
             className="relative z-10 w-full max-w-4xl max-h-[82vh] bg-[#121318] border border-white/15 rounded-2xl shadow-2xl flex flex-col overflow-hidden select-text"
           >
-            <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-black/30">
-              <span className="text-[12.5px] font-medium text-zinc-300 truncate">
-                {item.fileName || item.title}
-                {textPreviewTruncated ? ' (แสดง 200 KB แรก)' : ''}
-              </span>
-              <button
-                type="button"
-                onClick={() => onCopy(textPreviewContent)}
-                className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 text-[11.5px] font-medium inline-flex items-center gap-1.5"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                คัดลอกข้อความ
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-black/35">
+              <div className="flex items-center gap-2 min-w-0">
+                {isMarkdown && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-sky-500/15 border border-sky-400/30 text-sky-300 text-[10.5px] font-bold tracking-wide shrink-0">
+                    MD
+                  </span>
+                )}
+                <span className="text-[12.5px] font-medium text-zinc-200 truncate">
+                  {item.fileName || item.title}
+                  {textPreviewTruncated ? ' (แสดง 200 KB แรก)' : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {isMarkdown && (
+                  <div className="inline-flex items-center rounded-xl bg-white/[0.06] border border-white/10 p-0.5 text-[11.5px]">
+                    <button
+                      type="button"
+                      onClick={() => setMarkdownViewMode('preview')}
+                      className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                        markdownViewMode === 'preview'
+                          ? 'bg-white text-zinc-950 font-semibold'
+                          : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMarkdownViewMode('raw')}
+                      className={`px-2.5 py-1 rounded-lg font-medium transition-colors ${
+                        markdownViewMode === 'raw'
+                          ? 'bg-white text-zinc-950 font-semibold'
+                          : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      Raw
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onCopy(textPreviewContent)}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 text-[11.5px] font-medium inline-flex items-center gap-1.5"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  คัดลอกข้อความ
+                </button>
+              </div>
             </div>
-            <pre className="flex-1 overflow-auto p-4 sm:p-5 text-[12.5px] sm:text-[13px] text-zinc-200 font-mono whitespace-pre-wrap break-words leading-relaxed">
-              {textPreviewContent}
-            </pre>
+            {isMarkdown && markdownViewMode === 'preview' ? (
+              <div className="flex-1 overflow-auto p-5 sm:p-7">
+                <MarkdownPreview content={textPreviewContent} onCopy={onCopy} />
+              </div>
+            ) : (
+              <pre className="flex-1 overflow-auto p-4 sm:p-5 text-[12.5px] sm:text-[13px] text-zinc-200 font-mono whitespace-pre-wrap break-words leading-relaxed">
+                {textPreviewContent}
+              </pre>
+            )}
           </div>
         ) : item.type === 'note' ? (
           <div className="w-full max-w-2xl bg-[#121318] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-3 select-text">

@@ -147,6 +147,14 @@ export function isAudioItem(item?: Pick<SavedItem, 'type' | 'mimeType' | 'fileNa
   return AUDIO_EXTENSIONS.has(ext);
 }
 
+export function isMarkdownItem(item?: Pick<SavedItem, 'mimeType' | 'fileName' | 'title'> | null): boolean {
+  if (!item) return false;
+  const mime = (item.mimeType || '').toLowerCase();
+  if (mime === 'text/markdown' || mime === 'text/x-markdown') return true;
+  const nameToCheck = (item.fileName || item.title || '').toLowerCase();
+  return nameToCheck.endsWith('.md') || nameToCheck.endsWith('.markdown');
+}
+
 export function isTextPreviewableItem(item?: Pick<SavedItem, 'type' | 'mimeType' | 'fileName' | 'title'> | null): boolean {
   if (!item) return false;
   if (item.type === 'image' || item.type === 'video' || isAudioItem(item)) return false;

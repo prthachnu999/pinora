@@ -26,6 +26,83 @@ import {
   accessCloudShare,
   type AccessShareResponse,
 } from '../services/cloudShareService';
+import { MarkdownPreview } from './MarkdownPreview';
+
+const SharedTextAttachmentPreview: React.FC<{
+  url: string;
+  name: string;
+  isMarkdown: boolean;
+}> = ({ url, name, isMarkdown }) => {
+  const [text, setText] = useState<string | null>(null);
+  const [mode, setMode] = useState<'preview' | 'raw'>('preview');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(url)
+      .then((res) => (res.ok ? res.blob() : null))
+      .then(async (blob) => {
+        if (!blob || cancelled) return;
+        const slice = blob.size > 200 * 1024 ? blob.slice(0, 200 * 1024) : blob;
+        const content = await slice.text();
+        if (!cancelled) setText(content);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+
+  if (text === null) {
+    return (
+      <div className="rounded-xl bg-black/30 border border-white/10 p-3 text-[12px] text-zinc-400 inline-flex items-center gap-2">
+        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        กำลังโหลดพรีวิว {name}...
+      </div>
+    );
+  }
+
+  return (
+    <div className="rounded-xl bg-black/35 border border-white/10 overflow-hidden">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-white/10 bg-white/[0.03]">
+        <span className="text-[11.5px] text-zinc-300 font-medium truncate">
+          {isMarkdown ? 'MD • ' : ''}
+          {name}
+        </span>
+        {isMarkdown && (
+          <div className="inline-flex items-center rounded-lg bg-white/[0.06] border border-white/10 p-0.5 text-[11px] shrink-0">
+            <button
+              type="button"
+              onClick={() => setMode('preview')}
+              className={`px-2 py-0.5 rounded-md ${
+                mode === 'preview' ? 'bg-white text-zinc-950 font-semibold' : 'text-zinc-300'
+              }`}
+            >
+              Preview
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('raw')}
+              className={`px-2 py-0.5 rounded-md ${
+                mode === 'raw' ? 'bg-white text-zinc-950 font-semibold' : 'text-zinc-300'
+              }`}
+            >
+              Raw
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="max-h-96 overflow-auto p-3.5 allow-select">
+        {isMarkdown && mode === 'preview' ? (
+          <MarkdownPreview content={text} />
+        ) : (
+          <pre className="text-[12px] text-zinc-200 font-mono whitespace-pre-wrap break-words leading-relaxed">
+            {text}
+          </pre>
+        )}
+      </div>
+    </div>
+  );
+};
 
 interface SharedLinkViewerModalProps {
   token: string | null;
@@ -397,6 +474,18 @@ export const SharedLinkViewerModal: React.FC<SharedLinkViewerModalProps> = ({
                                   <ExternalLink className="w-3 h-3" /> เปิด PDF
                                 </a>
                               </div>
+                            ) : att.mimeType === 'text/markdown' ||
+                              att.mimeType === 'text/plain' ||
+                              /\.(md|markdown|txt|json|csv)$/i.test(att.name) ? (
+                              <SharedTextAttachmentPreview
+                                key={idx}
+                                url={att.publicUrl}
+                                name={att.name}
+                                isMarkdown={
+                                  att.mimeType === 'text/markdown' ||
+                                  /\.(md|markdown)$/i.test(att.name)
+                                }
+                              />
                             ) : null
                           )}
 
