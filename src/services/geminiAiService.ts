@@ -5,25 +5,41 @@
 const GEMINI_KEY_STORAGE = 'pinora_gemini_api_key_v1';
 const GEMINI_MODEL_STORAGE = 'pinora_gemini_model_v1';
 
-export const GEMINI_MODELS = [
+export interface GeminiModelOption {
+  id: string;
+  label: string;
+  desc: string;
+}
+
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+
+export const GEMINI_MODELS: GeminiModelOption[] = [
   {
-    id: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash (แนะนำ)',
-    desc: 'เร็ว ฉลาด รองรับเสียง วิดีโอ PDF รูป และข้อความครบ',
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (แนะนำ)',
+    desc: 'รุ่นหลักเสถียร เร็ว รองรับเสียง วิดีโอ PDF รูป และข้อความครบ',
   },
   {
-    id: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro',
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite',
+    desc: 'รุ่นประหยัด ตอบเร็วมาก เหมาะกับสรุปสั้น/OCR',
+  },
+  {
+    id: 'gemini-3.1-pro-preview',
+    label: 'Gemini 3.1 Pro (Preview)',
     desc: 'วิเคราะห์ลึก เหมาะกับสรุปประชุม/เอกสารยาวละเอียด',
   },
-  {
-    id: 'gemini-2.0-flash',
-    label: 'Gemini 2.0 Flash',
-    desc: 'รุ่นประหยัด รวดเร็วมาก',
-  },
-] as const;
+];
 
-export type GeminiModelId = (typeof GEMINI_MODELS)[number]['id'] | string;
+const RETIRED_MODELS = new Set([
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-001',
+  'gemini-2.0-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+]);
+
+export type GeminiModelId = string;
 
 export function getGeminiApiKey(): string {
   try {
@@ -48,17 +64,73 @@ export function saveGeminiApiKey(key: string): void {
 
 export function getGeminiModel(): string {
   try {
-    return window.localStorage.getItem(GEMINI_MODEL_STORAGE)?.trim() || 'gemini-2.5-flash';
+    const saved = window.localStorage.getItem(GEMINI_MODEL_STORAGE)?.trim();
+    if (!saved || RETIRED_MODELS.has(saved)) {
+      return DEFAULT_GEMINI_MODEL;
+    }
+    return saved;
   } catch {
-    return 'gemini-2.5-flash';
+    return DEFAULT_GEMINI_MODEL;
   }
 }
 
 export function saveGeminiModel(model: string): void {
   try {
-    window.localStorage.setItem(GEMINI_MODEL_STORAGE, model.trim() || 'gemini-2.5-flash');
+    window.localStorage.setItem(GEMINI_MODEL_STORAGE, model.trim() || DEFAULT_GEMINI_MODEL);
   } catch {
     // Ignore
+  }
+}
+
+export async function fetchAvailableGeminiModels(
+  apiKey: string
+): Promise<{ ok: boolean; models: GeminiModelOption[]; error?: string }> {
+  const cleanKey = apiKey.trim();
+  if (!cleanKey) {
+    return { ok: false, models: [], error: 'กรุณากรอก API Key ก่อนดึงรายชื่อโมเดล' };
+  }
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}&pageSize=100`
+    );
+    if (!res.ok) {
+      const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+      return {
+        ok: false,
+        models: [],
+        error: errData.error?.message || `ดึงรายชื่อโมเดลไม่สำเร็จ (HTTP ${res.status})`,
+      };
+    }
+    const data = (await res.json()) as {
+      models?: {
+        name?: string;
+        displayName?: string;
+        description?: string;
+        supportedGenerationMethods?: string[];
+      }[];
+    };
+    const list: GeminiModelOption[] = (data.models || [])
+      .filter(
+        (m) =>
+          m.name &&
+          m.name.includes('gemini') &&
+          !m.name.includes('embedding') &&
+          !m.name.includes('aqa') &&
+          (m.supportedGenerationMethods || []).includes('generateContent')
+      )
+      .map((m) => {
+        const id = (m.name || '').replace(/^models\//, '');
+        return {
+          id,
+          label: m.displayName || id,
+          desc: m.description ? m.description.slice(0, 95) : id,
+        };
+      })
+      .sort((a, b) => b.id.localeCompare(a.id));
+
+    return { ok: true, models: list };
+  } catch {
+    return { ok: false, models: [], error: 'เชื่อมต่อ Gemini API ไม่ได้ กรุณาเช็คอินเทอร์เน็ต' };
   }
 }
 
@@ -266,7 +338,7 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
   if (!apiKey) {
     throw new Error('NO_GEMINI_KEY');
   }
-  const model = (input.model || getGeminiModel()).trim() || 'gemini-2.5-flash';
+  const model = (input.model || getGeminiModel()).trim() || DEFAULT_GEMINI_MODEL;
 
   const parts: Record<string, unknown>[] = [];
   let uploadedGeminiFileName: string | null = null;

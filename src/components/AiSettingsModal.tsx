@@ -10,14 +10,18 @@ import {
   Loader2,
   ExternalLink,
   Trash2,
+  RefreshCw,
 } from 'lucide-react';
 import {
+  DEFAULT_GEMINI_MODEL,
   GEMINI_MODELS,
+  fetchAvailableGeminiModels,
   getGeminiApiKey,
   getGeminiModel,
   saveGeminiApiKey,
   saveGeminiModel,
   testGeminiConnection,
+  type GeminiModelOption,
 } from '../services/geminiAiService';
 
 interface AiSettingsModalProps {
@@ -32,7 +36,9 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
   onSaved,
 }) => {
   const [apiKey, setApiKey] = useState('');
-  const [model, setModel] = useState('gemini-2.5-flash');
+  const [model, setModel] = useState(DEFAULT_GEMINI_MODEL);
+  const [liveModels, setLiveModels] = useState<GeminiModelOption[] | null>(null);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -41,11 +47,38 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
     if (!open) return;
     setApiKey(getGeminiApiKey());
     setModel(getGeminiModel());
+    setLiveModels(null);
     setShowKey(false);
     setTestResult(null);
   }, [open]);
 
   if (!open) return null;
+
+  const modelChoices = liveModels && liveModels.length > 0 ? liveModels : GEMINI_MODELS;
+
+  const handleFetchModels = async () => {
+    setLoadingModels(true);
+    setTestResult(null);
+    const res = await fetchAvailableGeminiModels(apiKey);
+    setLoadingModels(false);
+    if (res.ok && res.models.length > 0) {
+      setLiveModels(res.models);
+      if (!res.models.some((m) => m.id === model)) {
+        const preferred =
+          res.models.find((m) => m.id.includes('flash') && !m.id.includes('lite')) || res.models[0];
+        setModel(preferred.id);
+      }
+      setTestResult({
+        ok: true,
+        message: `ดึงรายชื่อโมเดลจริงจากคีย์ของคุณได้ ${res.models.length} รุ่นแล้ว`,
+      });
+    } else {
+      setTestResult({
+        ok: false,
+        message: res.error || 'ไม่พบโมเดลที่รองรับในคีย์นี้',
+      });
+    }
+  };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,29 +181,51 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
         </div>
 
         <div>
-          <label className="block text-[12.5px] font-medium text-zinc-300 mb-1.5">
-            รุ่นโมเดล Gemini
-          </label>
-          <div className="space-y-1.5">
-            {GEMINI_MODELS.map((m) => {
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <label className="text-[12.5px] font-medium text-zinc-300">
+              รุ่นโมเดล Gemini {liveModels ? `(${liveModels.length} รุ่นจากคีย์จริง)` : ''}
+            </label>
+            <button
+              type="button"
+              disabled={loadingModels || !apiKey.trim()}
+              onClick={() => void handleFetchModels()}
+              className="text-[11px] text-sky-300 hover:text-sky-200 inline-flex items-center gap-1 disabled:opacity-40"
+              title="ดึงรายชื่อโมเดลจริงที่ใช้งานได้จาก API Key ของคุณ"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingModels ? 'animate-spin' : ''}`} />
+              ดึงรุ่นจริงจากคีย์
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+            {modelChoices.map((m) => {
               const selected = model === m.id;
               return (
                 <button
                   key={m.id}
                   type="button"
                   onClick={() => setModel(m.id)}
-                  className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-all ${
+                  className={`w-full text-left px-3.5 py-2 rounded-xl border transition-all ${
                     selected
                       ? 'bg-sky-500/15 border-sky-400/45 text-white'
                       : 'bg-white/[0.03] border-white/10 text-zinc-300 hover:bg-white/[0.07]'
                   }`}
                 >
-                  <div className="text-[12.5px] font-semibold">{m.label}</div>
-                  <div className="text-[11px] text-zinc-400 mt-0.5">{m.desc}</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold truncate">{m.label}</span>
+                    <span className="text-[10px] font-mono text-zinc-400 shrink-0">{m.id}</span>
+                  </div>
+                  <div className="text-[11px] text-zinc-400 mt-0.5 line-clamp-1">{m.desc}</div>
                 </button>
               );
             })}
           </div>
+          <input
+            type="text"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="หรือพิมพ์รหัสโมเดลเอง เช่น gemini-3.8-flash"
+            className="mt-2 w-full px-3 py-1.5 rounded-xl bg-zinc-950/90 border border-white/10 text-zinc-200 placeholder:text-zinc-600 text-[11.5px] font-mono focus:outline-none focus:ring-2 focus:ring-sky-400/40"
+          />
         </div>
 
         {testResult && (

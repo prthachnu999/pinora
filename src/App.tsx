@@ -7109,65 +7109,54 @@ export default function App() {
         </div>
       )}
 
-      {/* Share Manager & Version Triggers */}
-      <button
-        type="button"
-        onClick={() => {
-          setCloudShareModal({ open: true, tab: 'manage', target: null });
-          setMobileMenuOpen(false);
-        }}
-        className="mt-3 w-full px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex items-center justify-between text-left transition-colors"
-        title="จัดการลิงก์ที่แชร์ ปิดสิทธิ์ และดูประวัติคนเปิดดู"
-      >
-        <span className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-300">
-          <Share2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-          <span>จัดการลิงก์แชร์</span>
-        </span>
-        <span className="text-[10.5px] text-zinc-400">คุมสิทธิ์</span>
-      </button>
-
-      {/* Version & Changelog Trigger */}
-      <button
-        type="button"
-        onClick={() => {
-          setAiSettingsOpen(true);
-          setMobileMenuOpen(false);
-        }}
-        className="mt-2 w-full px-3 py-2 rounded-xl bg-sky-500/[0.08] hover:bg-sky-500/15 border border-sky-400/25 flex items-center justify-between text-left transition-colors"
-        title="ตั้งค่า Gemini API Key สำหรับถอดเสียง สรุปคลิป OCR และสรุปเอกสาร"
-      >
-        <span className="flex items-center gap-2 text-[11.5px] font-medium text-sky-200">
-          <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span>Pinora AI (Gemini)</span>
-        </span>
-        <span
-          className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold ${
-            hasGeminiKey
-              ? 'bg-emerald-500/20 text-emerald-300'
-              : 'bg-white/10 text-zinc-300'
-          }`}
+      {/* Compact single-row Sidebar Footer (keeps Quick Filters uncluttered) */}
+      <div className="mt-3 pt-2.5 border-t border-white/[0.08] flex items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            setVersionModalOpen(true);
+            setMobileMenuOpen(false);
+          }}
+          title="ดูรายละเอียดเวอร์ชั่นและประวัติการอัปเดต"
+          className="px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-[11px] font-semibold text-zinc-300 inline-flex items-center gap-1.5 transition-colors"
         >
-          {hasGeminiKey ? 'พร้อมใช้' : 'ใส่ Key'}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => {
-          setVersionModalOpen(true);
-          setMobileMenuOpen(false);
-        }}
-        className="mt-2 w-full px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 flex items-center justify-between text-left transition-colors"
-        title="ดูรายละเอียดเวอร์ชั่น ความสามารถ และประวัติการอัปเดต"
-      >
-        <span className="flex items-center gap-2 text-[11.5px] font-medium text-zinc-300">
-          <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-          <span>รายละเอียดเวอร์ชั่น</span>
-        </span>
-        <span className="px-1.5 py-0.5 rounded-md bg-white/10 text-[10.5px] font-semibold text-zinc-200">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
           {PINORA_VERSION}
-        </span>
-      </button>
+        </button>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setCloudShareModal({ open: true, tab: 'manage', target: null });
+              setMobileMenuOpen(false);
+            }}
+            title="จัดการลิงก์ที่แชร์"
+            aria-label="จัดการลิงก์ที่แชร์"
+            className="px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-[11px] text-zinc-300 inline-flex items-center gap-1 transition-colors"
+          >
+            <Share2 className="w-3.5 h-3.5 text-cyan-400" />
+            <span>แชร์</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAiSettingsOpen(true);
+              setMobileMenuOpen(false);
+            }}
+            title="ตั้งค่า Pinora AI (Gemini)"
+            aria-label="ตั้งค่า Pinora AI"
+            className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+              hasGeminiKey
+                ? 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/30 text-sky-200'
+                : 'bg-white/[0.04] hover:bg-white/[0.1] border-white/10 text-zinc-300'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+            <span>AI</span>
+          </button>
+        </div>
+      </div>
     </div>
   );
 
@@ -7556,6 +7545,53 @@ export default function App() {
                       {privateUnlocked ? <Unlock className="w-4 h-4 text-zinc-400" /> : <Lock className="w-4 h-4 text-zinc-400" />}
                       พื้นที่ส่วนตัว
                     </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setAiSettingsOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Sparkles className="w-4 h-4 text-sky-400" /> ตั้งค่า Pinora AI (Gemini)
+                    </span>
+                    <span
+                      className={`text-[10.5px] font-semibold ${
+                        hasGeminiKey ? 'text-emerald-400' : 'text-zinc-500'
+                      }`}
+                    >
+                      {hasGeminiKey ? 'พร้อมใช้' : 'ใส่ Key'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setCloudShareModal({ open: true, tab: 'manage', target: null });
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Share2 className="w-4 h-4 text-cyan-400" /> จัดการลิงก์แชร์
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setVersionModalOpen(true);
+                    }}
+                    className="w-full px-3.5 py-2 text-left flex items-center justify-between gap-2 text-zinc-200 hover:bg-white/[0.07] hover:text-zinc-100"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Sparkles className="w-4 h-4 text-emerald-400" /> รายละเอียดเวอร์ชั่น
+                    </span>
+                    <span className="text-[11px] text-zinc-500">{PINORA_VERSION}</span>
                   </button>
 
                   <button

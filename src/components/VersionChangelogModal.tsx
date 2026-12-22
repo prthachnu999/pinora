@@ -1,7 +1,7 @@
 import React from 'react';
 import { X, Sparkles, ShieldCheck, Layers, Cloud, Lock, Send } from 'lucide-react';
 
-export const PINORA_VERSION = 'v2.6.0';
+export const PINORA_VERSION = 'v2.6.1';
 export const PINORA_RELEASE_DATE = '22 ธ.ค. 2026';
 
 interface ChangelogEntry {
@@ -37,9 +37,19 @@ const PINORA_CAPABILITIES = [
 
 const PINORA_CHANGELOG: ChangelogEntry[] = [
   {
-    version: 'v2.6.0',
+    version: 'v2.6.1',
     date: '22 ธ.ค. 2026',
     badge: 'ล่าสุด',
+    title: 'อัปเดตโมเดล Gemini ล่าสุด (ดึงรุ่นจริงจาก API Key) & ปรับ Sidebar ให้โล่งขึ้น',
+    items: [
+      'อัปเดตรายชื่อโมเดลเริ่มต้นเป็นรุ่นล่าสุดที่ยังใช้งานได้จริง (Gemini 3.8 Flash, Gemini 3.5 Flash-Lite, Gemini 3.1 Pro Preview) แทนรุ่น 2.0/2.5 ที่ปลดระวางแล้ว',
+      'เพิ่มปุ่ม "ดึงรุ่นจริงจากคีย์" เพื่อดึงรายชื่อโมเดลที่ API Key ของคุณเรียกใช้ได้จริงแบบสดๆ พร้อมช่องพิมพ์รหัสโมเดลเอง',
+      'ยุบปุ่มด้านล่าง Sidebar (เวอร์ชัน / แชร์ / AI) ให้เหลือแถบเดียวกะทัดรัด และย้ายเมนูตั้งค่าเต็มไปไว้ในเมนูโปรไฟล์มุมขวาบน เพื่อให้แถบตัวกรองด่วนใน Sidebar โล่งไม่อึดอัด',
+    ],
+  },
+  {
+    version: 'v2.6.0',
+    date: '22 ธ.ค. 2026',
     title: 'Pinora AI (BYOK Gemini): ถอดเสียง สรุปประชุม OCR และสรุปไฟล์เป็น .md',
     items: [
       'เพิ่มระบบ Pinora AI แบบ BYOK (ใส่ Gemini API Key ของคุณเอง เก็บเฉพาะในเบราว์เซอร์เครื่องนี้ ไม่ส่งขึ้นฐานข้อมูลกลาง)',
