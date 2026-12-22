@@ -137,37 +137,75 @@ export async function fetchAvailableGeminiModels(
 export async function testGeminiConnection(
   apiKey: string,
   model = getGeminiModel()
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ ok: boolean; message: string; models?: GeminiModelOption[] }> {
   const cleanKey = apiKey.trim();
   if (!cleanKey) {
     return { ok: false, message: 'กรุณากรอก Gemini API Key ก่อน' };
   }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 12000);
   try {
+    // Verify API key instantly via /models endpoint (<1s, zero token cost, never blocked by 503 model spikes)
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent?key=${encodeURIComponent(cleanKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: 'ตอบสั้นๆ ว่า OK' }] }],
-          generationConfig: { maxOutputTokens: 16 },
-        }),
-      }
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+        cleanKey
+      )}&pageSize=100`,
+      { signal: controller.signal }
     );
+    window.clearTimeout(timer);
     if (!res.ok) {
       const errData = (await res.json().catch(() => ({}))) as {
         error?: { message?: string };
       };
       return {
         ok: false,
-        message: errData.error?.message || `เชื่อมต่อไม่สำเร็จ (HTTP ${res.status})`,
+        message: errData.error?.message || `คีย์ไม่ถูกต้องหรือเชื่อมต่อไม่สำเร็จ (HTTP ${res.status})`,
       };
     }
-    return { ok: true, message: `เชื่อมต่อ ${model} สำเร็จ! พร้อมใช้งาน` };
-  } catch {
-    return { ok: false, message: 'ไม่สามารถเชื่อมต่อ Gemini API ได้ กรุณาเช็คอินเทอร์เน็ต' };
+    const data = (await res.json()) as {
+      models?: {
+        name?: string;
+        displayName?: string;
+        description?: string;
+        supportedGenerationMethods?: string[];
+      }[];
+    };
+    const list: GeminiModelOption[] = (data.models || [])
+      .filter(
+        (m) =>
+          m.name &&
+          m.name.includes('gemini') &&
+          !m.name.includes('embedding') &&
+          !m.name.includes('aqa') &&
+          (m.supportedGenerationMethods || []).includes('generateContent')
+      )
+      .map((m) => {
+        const id = (m.name || '').replace(/^models\//, '');
+        return {
+          id,
+          label: m.displayName || id,
+          desc: m.description ? m.description.slice(0, 95) : id,
+        };
+      })
+      .sort((a, b) => b.id.localeCompare(a.id));
+
+    const hasSelected = list.some((m) => m.id === model);
+    return {
+      ok: true,
+      models: list,
+      message: hasSelected
+        ? `คีย์ใช้งานได้! พบ ${list.length} โมเดล (พร้อมใช้ ${model})`
+        : `คีย์ใช้งานได้! พบ ${list.length} โมเดล — แนะนำเลือกรุ่นจากรายการด้านบน`,
+    };
+  } catch (err) {
+    window.clearTimeout(timer);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      message: isAbort
+        ? 'การเชื่อมต่อใช้เวลานานเกินไป (Timeout) กรุณาลองใหม่'
+        : 'ไม่สามารถเชื่อมต่อ Gemini API ได้ กรุณาเช็คอินเทอร์เน็ต',
+    };
   }
 }
 
@@ -380,27 +418,47 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
 
     parts.push({ text: input.prompt });
 
+    const callModel = async (targetModel: string) =>
+      fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          targetModel
+        )}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts }],
+          }),
+          signal: input.signal,
+        }
+      );
+
     input.onStatus?.(`กำลังให้ ${model} วิเคราะห์และเขียนผลลัพธ์...`, 88);
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts }],
-        }),
-        signal: input.signal,
-      }
-    );
+    let res = await callModel(model);
+
+    // Auto-fallback to a lighter/less busy model if primary hits 503 high demand
+    if (res.status === 503) {
+      const fallbackModel =
+        model === 'gemini-3.5-flash-lite' ? 'gemini-3.6-flash' : 'gemini-3.5-flash-lite';
+      input.onStatus?.(
+        `${model} กำลังมีคนใช้งานหนาแน่น กำลังสลับไป ${fallbackModel} อัตโนมัติ...`,
+        92
+      );
+      res = await callModel(fallbackModel);
+    }
 
     if (!res.ok) {
       const errJson = (await res.json().catch(() => ({}))) as {
         error?: { message?: string };
       };
-      throw new Error(errJson.error?.message || `Gemini API ผิดพลาด (HTTP ${res.status})`);
+      const rawMsg = errJson.error?.message || `Gemini API ผิดพลาด (HTTP ${res.status})`;
+      if (res.status === 503) {
+        throw new Error(
+          `เซิร์ฟเวอร์ Gemini กำลังมีผู้ใช้งานหนาแน่นชั่วคราว ลองเปลี่ยนไปใช้รุ่นอื่น (เช่น Flash-Lite) หรือลองใหม่ในอีกสักครู่ (${rawMsg})`
+        );
+      }
+      throw new Error(rawMsg);
     }
 
     const data = (await res.json()) as {

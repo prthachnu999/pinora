@@ -92,7 +92,15 @@ export const AiSettingsModal: React.FC<AiSettingsModalProps> = ({
     setTesting(true);
     setTestResult(null);
     const res = await testGeminiConnection(apiKey, model);
-    setTestResult(res);
+    if (res.ok && res.models && res.models.length > 0) {
+      setLiveModels(res.models);
+      if (!res.models.some((m) => m.id === model)) {
+        const preferred =
+          res.models.find((m) => m.id.includes('flash') && !m.id.includes('lite')) || res.models[0];
+        setModel(preferred.id);
+      }
+    }
+    setTestResult({ ok: res.ok, message: res.message });
     setTesting(false);
   };
 
