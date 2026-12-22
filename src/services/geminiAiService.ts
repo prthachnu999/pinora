@@ -357,37 +357,70 @@ async function deleteGeminiFileQuietly(fileName: string, apiKey: string): Promis
   }
 }
 
+export interface GeminiChatMessage {
+  role: 'user' | 'model';
+  text: string;
+}
+
 export interface RunGeminiInput {
   prompt: string;
+  history?: GeminiChatMessage[];
   blob?: Blob | null;
   mimeType?: string;
   displayName?: string;
   textContent?: string;
   youtubeUrl?: string | null;
+  webUrl?: string | null;
+  reusableFile?: { uri: string; name: string; mimeType: string } | null;
+  keepUploadedFile?: boolean;
   apiKey?: string;
   model?: string;
   onStatus?: (msg: string, pct?: number) => void;
   signal?: AbortSignal;
 }
 
+export interface RunGeminiResult {
+  text: string;
+  usedModel: string;
+  uploadedFile?: { uri: string; name: string; mimeType: string };
+}
+
+export async function cleanupGeminiUploadedFile(
+  fileName: string,
+  apiKey = getGeminiApiKey()
+): Promise<void> {
+  if (!fileName || !apiKey) return;
+  await deleteGeminiFileQuietly(fileName, apiKey);
+}
+
 const INLINE_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
-export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> {
+export async function runGeminiAnalysis(input: RunGeminiInput): Promise<RunGeminiResult> {
   const apiKey = (input.apiKey || getGeminiApiKey()).trim();
   if (!apiKey) {
     throw new Error('NO_GEMINI_KEY');
   }
   const model = (input.model || getGeminiModel()).trim() || DEFAULT_GEMINI_MODEL;
 
-  const parts: Record<string, unknown>[] = [];
-  let uploadedGeminiFileName: string | null = null;
+  const mediaParts: Record<string, unknown>[] = [];
+  let uploadedFileMeta: { uri: string; name: string; mimeType: string } | undefined =
+    input.reusableFile || undefined;
+  let newlyUploadedName: string | null = null;
 
   try {
     if (input.youtubeUrl) {
       input.onStatus?.('กำลังส่งลิงก์ YouTube ให้ Gemini วิเคราะห์...', 40);
-      parts.push({
+      mediaParts.push({
         file_data: {
           file_uri: input.youtubeUrl,
+        },
+      });
+    } else if (uploadedFileMeta) {
+      input.onStatus?.('กำลังใช้ไฟล์ที่อัปโหลดไว้แล้วเพื่อตอบคำถามต่อ...', 45);
+      mediaParts.push({
+        file_data: {
+          mime_type: uploadedFileMeta.mimeType,
+          file_uri: uploadedFileMeta.uri,
         },
       });
     } else if (input.blob && input.blob.size > 0) {
@@ -395,7 +428,7 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
       if (input.blob.size <= INLINE_MAX_BYTES) {
         input.onStatus?.('กำลังเตรียมข้อมูลไฟล์...', 35);
         const b64 = await blobToBase64(input.blob);
-        parts.push({
+        mediaParts.push({
           inline_data: {
             mime_type: mime,
             data: b64,
@@ -410,8 +443,9 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
           input.onStatus,
           input.signal
         );
-        uploadedGeminiFileName = uploaded.name;
-        parts.push({
+        newlyUploadedName = uploaded.name;
+        uploadedFileMeta = { uri: uploaded.uri, name: uploaded.name, mimeType: mime };
+        mediaParts.push({
           file_data: {
             mime_type: mime,
             file_uri: uploaded.uri,
@@ -420,11 +454,41 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
       }
     }
 
+    if (input.webUrl) {
+      mediaParts.push({ text: `ลิงก์อ้างอิง: ${input.webUrl}` });
+    }
     if (input.textContent) {
-      parts.push({ text: `เนื้อหาต้นฉบับ:\n\n${input.textContent}` });
+      mediaParts.push({ text: `เนื้อหาต้นฉบับ:\n\n${input.textContent}` });
     }
 
-    parts.push({ text: input.prompt });
+    // Build multi-turn contents array (attach media context on the first user turn)
+    const contents: { role: 'user' | 'model'; parts: Record<string, unknown>[] }[] = [];
+    const history = input.history || [];
+
+    if (history.length === 0) {
+      contents.push({
+        role: 'user',
+        parts: [...mediaParts, { text: input.prompt }],
+      });
+    } else {
+      history.forEach((msg, idx) => {
+        if (idx === 0 && msg.role === 'user') {
+          contents.push({
+            role: 'user',
+            parts: [...mediaParts, { text: msg.text }],
+          });
+        } else {
+          contents.push({
+            role: msg.role,
+            parts: [{ text: msg.text }],
+          });
+        }
+      });
+      contents.push({
+        role: 'user',
+        parts: [{ text: input.prompt }],
+      });
+    }
 
     const callModel = async (targetModel: string) =>
       fetch(
@@ -434,15 +498,14 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts }],
-          }),
+          body: JSON.stringify({ contents }),
           signal: input.signal,
         }
       );
 
     input.onStatus?.(`กำลังให้ ${model} วิเคราะห์และเขียนผลลัพธ์...`, 88);
 
+    let usedModel = model;
     let res = await callModel(model);
 
     // Auto-fallback through available Flash models if primary hits 503 high demand
@@ -455,7 +518,10 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
         input.onStatus?.(`${model} กำลังหนาแน่น สลับไปใช้ ${fb} อัตโนมัติ...`, 92);
         await new Promise((r) => window.setTimeout(r, 1000));
         res = await callModel(fb);
-        if (res.status !== 503) break;
+        if (res.status !== 503) {
+          usedModel = fb;
+          break;
+        }
       }
     }
 
@@ -466,7 +532,7 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
       const rawMsg = errJson.error?.message || `Gemini API ผิดพลาด (HTTP ${res.status})`;
       if (res.status === 503) {
         throw new Error(
-          `เซิร์ฟเวอร์ Gemini กำลังมีผู้ใช้งานหนาแน่นชั่วคราว ลองเปลี่ยนไปใช้รุ่นอื่น (เช่น Flash-Lite) หรือลองใหม่ในอีกสักครู่ (${rawMsg})`
+          `เซิร์ฟเวอร์ Gemini กำลังมีผู้ใช้งานหนาแน่นชั่วคราว ลองกด "ลองใหม่" หรือเปลี่ยนไปใช้รุ่น Flash-Lite (${rawMsg})`
         );
       }
       throw new Error(rawMsg);
@@ -488,10 +554,14 @@ export async function runGeminiAnalysis(input: RunGeminiInput): Promise<string> 
     }
 
     input.onStatus?.('เสร็จสมบูรณ์!', 100);
-    return outputText;
+    return {
+      text: outputText,
+      usedModel,
+      uploadedFile: uploadedFileMeta,
+    };
   } finally {
-    if (uploadedGeminiFileName) {
-      void deleteGeminiFileQuietly(uploadedGeminiFileName, apiKey);
+    if (newlyUploadedName && !input.keepUploadedFile) {
+      void deleteGeminiFileQuietly(newlyUploadedName, apiKey);
     }
   }
 }
@@ -504,7 +574,7 @@ export interface AiPresetOption {
 }
 
 export function getAiPresetsForMedia(
-  kind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note'
+  kind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note' | 'link'
 ): AiPresetOption[] {
   if (kind === 'audio') {
     return [

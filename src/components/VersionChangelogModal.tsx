@@ -1,7 +1,7 @@
 import React from 'react';
 import { X, Sparkles, ShieldCheck, Layers, Cloud, Lock, Send } from 'lucide-react';
 
-export const PINORA_VERSION = 'v2.6.1';
+export const PINORA_VERSION = 'v2.6.2';
 export const PINORA_RELEASE_DATE = '22 ธ.ค. 2026';
 
 interface ChangelogEntry {
@@ -37,9 +37,19 @@ const PINORA_CAPABILITIES = [
 
 const PINORA_CHANGELOG: ChangelogEntry[] = [
   {
-    version: 'v2.6.1',
+    version: 'v2.6.2',
     date: '22 ธ.ค. 2026',
     badge: 'ล่าสุด',
+    title: 'Pinora AI ถาม-ตอบต่อเนื่อง (Multi-turn Chat) & รองรับ YouTube / คลิปโซเชียลครบ',
+    items: [
+      'อัปเกรดหน้าต่าง Pinora AI ให้ถาม-ตอบต่อเนื่องแบบแชทได้ไม่จำกัดรอบ (จำบริบทคำตอบก่อนหน้าและใช้ไฟล์ที่อัปโหลดไว้แล้วซ้ำโดยไม่ต้องส่งไฟล์ใหญ่ใหม่)',
+      'เพิ่มปุ่ม AI ให้ครบทุกประเภท: คลิป YouTube (วิเคราะห์ตรงจากลิงก์ไม่ต้องโหลด), คลิปโซเชียล/อัลบั้ม (Facebook/TikTok/IG), ไฟล์เสียง (พร้อมปุ่มลัดข้าง Clear Voice), PDF, รูป, .md, โน้ต และลิงก์เว็บ',
+      'ปรับปุ่มทดสอบคีย์ให้เร็วใน < 1 วินาทีพร้อมดึงรายชื่อโมเดลจริง และเพิ่มระบบ Auto-Fallback + ปุ่ม "ลองใหม่" เมื่อเซิร์ฟเวอร์ Gemini หนาแน่นชั่วคราว (503)',
+    ],
+  },
+  {
+    version: 'v2.6.1',
+    date: '22 ธ.ค. 2026',
     title: 'อัปเดตโมเดล Gemini ล่าสุด (ดึงรุ่นจริงจาก API Key) & ปรับ Sidebar ให้โล่งขึ้น',
     items: [
       'อัปเดตรายชื่อโมเดลเริ่มต้นเป็นรุ่นล่าสุดที่ยังใช้งานได้จริง (Gemini 3.8 Flash, Gemini 3.5 Flash-Lite, Gemini 3.1 Pro Preview) แทนรุ่น 2.0/2.5 ที่ปลดระวางแล้ว',

@@ -715,7 +715,7 @@ export function MediaViewerModal({
   const allSlidesArchivedToDrive =
     activeMediaItems.length > 0 && activeMediaItems.every((m) => Boolean(m.driveFileId));
 
-  const aiMediaKind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note' | null =
+  const aiMediaKind: 'audio' | 'video' | 'image' | 'pdf' | 'text' | 'note' | 'link' | null =
     ytId
       ? 'video'
       : activeSlide
@@ -738,6 +738,8 @@ export function MediaViewerModal({
       ? 'pdf'
       : isTextPreviewable && textPreviewContent !== null
       ? 'text'
+      : isExternalWebItem
+      ? 'link'
       : null;
 
   const aiTargetUrl = activeSlide
@@ -1889,6 +1891,7 @@ export function MediaViewerModal({
           mediaKind={aiMediaKind}
           mediaUrl={aiTargetUrl}
           youtubeUrl={ytId ? `https://www.youtube.com/watch?v=${ytId}` : null}
+          webUrl={isExternalWebItem ? item.url : null}
           textContent={textPreviewContent}
           onClose={() => setAiModalOpen(false)}
           onCopy={onCopy}
