@@ -188,7 +188,9 @@ export const ItemCardActions: React.FC<ItemCardActionsProps> = ({
                 className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-zinc-200 hover:bg-white/[0.08] flex items-center gap-2 transition-colors"
               >
                 <Copy className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                <span>คัดลอกลิงก์ / ข้อความ</span>
+                <span>
+                  {item.url ? 'คัดลอกลิงก์' : item.content ? 'คัดลอกเนื้อหา' : 'คัดลอกชื่อรายการ'}
+                </span>
               </button>
             )}
 

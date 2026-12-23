@@ -32,7 +32,7 @@ interface AiAssistantModalProps {
   webUrl?: string | null;
   textContent?: string | null;
   onClose: () => void;
-  onCopy: (text: string) => void;
+  onCopy: (text: string, label?: string) => void;
   onOpenSettings: () => void;
   onSaveMarkdownResult?: (title: string, markdown: string, sourceItem: SavedItem) => Promise<void> | void;
 }
@@ -395,7 +395,7 @@ export const AiAssistantModal: React.FC<AiAssistantModalProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => onCopy(turn.text)}
+                          onClick={() => onCopy(turn.text, 'คัดลอกคำตอบ AI แล้ว')}
                           className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 text-[11px] font-medium inline-flex items-center gap-1"
                         >
                           <Copy className="w-3 h-3" />

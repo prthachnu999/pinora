@@ -74,6 +74,7 @@
     font-family: 'Noto Sans Thai', 'Inter', system-ui, -apple-system, sans-serif;
     background-color: var(--pinora-bg);
     color: var(--pinora-text);
+    /* Prevent native bounce/pull-to-refresh so custom PullToRefresh works cleanly in PWA & mobile */
     overscroll-behavior-y: none;
     -webkit-user-select: none;
     user-select: none;

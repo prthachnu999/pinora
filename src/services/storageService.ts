@@ -147,3 +147,33 @@ export async function pushCloudState(userId: string, state: PinoraState): Promis
   );
   return !error;
 }
+
+export function subscribeToCloudState(
+  userId: string,
+  onRemoteUpdate: (remote: PinoraState) => void
+): () => void {
+  if (!supabase) return () => {};
+  const client = supabase;
+  const channel = client
+    .channel(`pinora_workspaces:${userId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'pinora_workspaces',
+        filter: `user_id=eq.${userId}`,
+      },
+      (payload) => {
+        const record = payload.new as { data?: Partial<PinoraState> } | null | undefined;
+        const remote = record?.data;
+        if (!remote || !Array.isArray(remote.boards)) return;
+        onRemoteUpdate(normalizePinoraState(remote));
+      }
+    )
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(channel);
+  };
+}

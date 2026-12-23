@@ -3,7 +3,7 @@ import { Check, Copy } from 'lucide-react';
 
 interface MarkdownPreviewProps {
   content: string;
-  onCopy?: (text: string) => void;
+  onCopy?: (text: string, label?: string) => void;
   className?: string;
 }
 
@@ -146,7 +146,7 @@ export const MarkdownPreview: React.FC<MarkdownPreviewProps> = ({
             {onCopy && (
               <button
                 type="button"
-                onClick={() => onCopy(codeText)}
+                onClick={() => onCopy(codeText, lang ? `คัดลอกโค้ด ${lang} แล้ว` : 'คัดลอกโค้ดแล้ว')}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.07] hover:bg-white/15 text-zinc-200 transition-colors"
               >
                 <Copy className="w-3 h-3" /> คัดลอก

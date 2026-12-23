@@ -25,6 +25,8 @@ import {
   RefreshCw,
   CloudUpload,
   CheckCircle2,
+  Trash2,
+  MoreHorizontal,
 } from 'lucide-react';
 import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
 import {
@@ -60,8 +62,9 @@ interface MediaViewerModalProps {
   } | null;
   onArchiveToDrive?: (item: SavedItem) => Promise<SavedItem | null>;
   onClose: () => void;
-  onCopy: (text: string) => void;
+  onCopy: (text: string, label?: string) => void;
   onEdit?: (item: SavedItem) => void;
+  onDelete?: (item: SavedItem) => void;
   onUpdateItem?: (updated: SavedItem) => void;
   onOpenAiSettings?: () => void;
   onSaveAiMarkdown?: (title: string, markdown: string, sourceItem: SavedItem) => Promise<void> | void;
@@ -85,6 +88,7 @@ export function MediaViewerModal({
   onClose,
   onCopy,
   onEdit,
+  onDelete,
   onUpdateItem,
   onOpenAiSettings,
   onSaveAiMarkdown,
@@ -106,6 +110,8 @@ export function MediaViewerModal({
   const [textPreviewTruncated, setTextPreviewTruncated] = useState(false);
   const [markdownViewMode, setMarkdownViewMode] = useState<'preview' | 'raw'>('preview');
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
   const [ambientEnabled, setAmbientEnabled] = useState<boolean>(() => {
     const saved = localStorage.getItem(AMBIENT_STORAGE_KEY);
     return saved === null ? true : saved === 'true';
@@ -169,6 +175,7 @@ export function MediaViewerModal({
     item && !isHostedLocalOrCloudFile && item.url && /^https?:\/\//i.test(item.url)
   );
   const ytId = item?.url ? extractYouTubeId(item.url) : null;
+  const isYouTubeShorts = Boolean(item?.url && /youtube\.com\/shorts\//i.test(item.url));
 
   const activeMediaItems = useMemo<ExtractedMediaItem[]>(() => {
     if (!item || ytId || previewFile) return [];
@@ -298,6 +305,7 @@ export function MediaViewerModal({
     setExtractingLive(false);
     setExtractNotice(null);
     setAiModalOpen(false);
+    setMobileMenuOpen(false);
 
     if (previewFile) {
       const objUrl = URL.createObjectURL(previewFile);
@@ -689,6 +697,17 @@ export function MediaViewerModal({
     };
   }, [itemId]);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [mobileMenuOpen]);
+
   if (!item) return null;
 
   const isPdf =
@@ -873,6 +892,17 @@ export function MediaViewerModal({
         (item.type === 'image' || item.type === 'video' || item.type === 'audio' || item.type === 'file'))
   );
 
+  const currentDriveFileId =
+    activeSlide?.driveFileId ||
+    item.driveFileId ||
+    activeMediaItems.find((m) => m.driveFileId)?.driveFileId;
+
+  const handleSmartCopy = () => {
+    if (item.url) onCopy(item.url);
+    else if (item.content) onCopy(item.content, 'คัดลอกเนื้อหาแล้ว');
+    else onCopy(item.title, 'คัดลอกชื่อรายการแล้ว');
+  };
+
   return (
     <div
       data-keep-dark="true"
@@ -914,9 +944,10 @@ export function MediaViewerModal({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Desktop Toolbar */}
+        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
           {canZoomCurrentView && (
-            <div className="hidden sm:flex items-center gap-1 bg-white/10 rounded-xl px-1.5 py-1 border border-white/10 mr-1">
+            <div className="flex items-center gap-1 bg-white/10 rounded-xl px-1.5 py-1 border border-white/10 mr-1">
               <button
                 type="button"
                 aria-label="ซูมออก"
@@ -952,7 +983,7 @@ export function MediaViewerModal({
               type="button"
               onClick={toggleAmbient}
               title={ambientEnabled ? 'ปิดแสงบรรยากาศรอบจอ (Ambient Light)' : 'เปิดแสงบรรยากาศรอบจอ (Ambient Light)'}
-              className={`hidden sm:inline-flex px-3 py-1.5 rounded-xl text-[12px] font-medium items-center gap-1.5 border transition-colors ${
+              className={`inline-flex px-3 py-1.5 rounded-xl text-[12px] font-medium items-center gap-1.5 border transition-colors ${
                 ambientEnabled
                   ? 'bg-amber-400/15 border-amber-300/35 text-amber-200 hover:bg-amber-400/25'
                   : 'bg-white/10 border-transparent text-zinc-400 hover:bg-white/15 hover:text-zinc-200'
@@ -969,10 +1000,10 @@ export function MediaViewerModal({
               onClick={() => setAiModalOpen(true)}
               title="ใช้ Pinora AI วิเคราะห์ / ถอดเสียง / สรุปไฟล์นี้"
               aria-label="Pinora AI"
-              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">AI</span>
+              <span>AI</span>
             </button>
           )}
 
@@ -981,10 +1012,10 @@ export function MediaViewerModal({
               type="button"
               aria-label="แก้ไขหรือย้าย"
               onClick={() => onEdit(item)}
-              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <Pencil className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">แก้ไข / ย้าย</span>
+              <span>แก้ไข / ย้าย</span>
             </button>
           )}
 
@@ -992,20 +1023,15 @@ export function MediaViewerModal({
             <button
               type="button"
               aria-label="คัดลอก"
-              onClick={() => onCopy(item.url || item.content || item.title)}
-              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
+              onClick={handleSmartCopy}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <Copy className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">คัดลอก</span>
+              <span>คัดลอก</span>
             </button>
           )}
 
           {!previewFile && (() => {
-            const currentDriveFileId =
-              activeSlide?.driveFileId ||
-              item.driveFileId ||
-              activeMediaItems.find((m) => m.driveFileId)?.driveFileId;
-
             if (activeMediaItems.length > 0 && !allSlidesArchivedToDrive) {
               if (!onArchiveToDrive) return null;
               return (
@@ -1028,12 +1054,12 @@ export function MediaViewerModal({
                       setLiveMediaItems(updated.mediaItems);
                     }
                   }}
-                  className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
+                  className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
                 >
                   {archivingProgress ? (
                     <>
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span className="hidden sm:inline tabular-nums">
+                      <span className="tabular-nums">
                         {archivingProgress.phase === 'downloading'
                           ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
                           : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`}
@@ -1042,7 +1068,7 @@ export function MediaViewerModal({
                   ) : (
                     <>
                       <CloudUpload className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">เก็บลง Drive</span>
+                      <span>เก็บลง Drive</span>
                     </>
                   )}
                 </button>
@@ -1057,7 +1083,7 @@ export function MediaViewerModal({
                   rel="noopener noreferrer"
                   title="เก็บลง Google Drive แล้ว — คลิกเพื่อเปิดไฟล์ใน Google Drive"
                   aria-label="เปิดใน Google Drive"
-                  className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-300 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-300 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span className="hidden md:inline">เปิดใน Drive</span>
@@ -1073,10 +1099,10 @@ export function MediaViewerModal({
               type="button"
               aria-label="ดาวน์โหลด"
               onClick={handleDownload}
-              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">
+              <span>
                 {activeMediaItems.length > 1 ? 'ดาวน์โหลดหน้านี้' : 'ดาวน์โหลด'}
               </span>
             </button>
@@ -1088,18 +1114,192 @@ export function MediaViewerModal({
               target="_blank"
               rel="noopener noreferrer"
               aria-label="เปิดต้นฉบับ"
-              className="p-2 sm:px-3 sm:py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">เปิดต้นฉบับ</span>
+              <span>เปิดต้นฉบับ</span>
             </a>
+          )}
+
+          {onDelete && !previewFile && (
+            <button
+              type="button"
+              aria-label="ย้ายไปถังขยะ"
+              title="ย้ายไปถังขยะ"
+              onClick={() => onDelete(item)}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-rose-500/20 border border-transparent hover:border-rose-400/30 text-zinc-200 hover:text-rose-300 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>ลบ</span>
+            </button>
           )}
 
           <button
             type="button"
             aria-label="ปิดหน้าต่างดูสื่อ"
             onClick={onClose}
-            className="p-1.5 sm:p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white ml-0.5 sm:ml-1"
+            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white ml-1"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Mobile Toolbar: AI + Overflow Menu + Close */}
+        <div className="flex sm:hidden items-center gap-1 shrink-0">
+          {aiMediaKind && !previewFile && onOpenAiSettings && (
+            <button
+              type="button"
+              onClick={() => setAiModalOpen(true)}
+              title="ใช้ Pinora AI วิเคราะห์ / ถอดเสียง / สรุปไฟล์นี้"
+              aria-label="Pinora AI"
+              className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-[12px] font-semibold inline-flex items-center gap-1 transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>AI</span>
+            </button>
+          )}
+
+          <div className="relative" ref={mobileMenuRef}>
+            <button
+              type="button"
+              aria-label="ตัวเลือกเพิ่มเติม"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className={`p-2 rounded-xl border transition-colors ${
+                mobileMenuOpen
+                  ? 'bg-white/20 border-white/25 text-white'
+                  : 'bg-white/10 border-transparent text-zinc-200 hover:bg-white/20'
+              }`}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {mobileMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-52 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl py-1.5 z-50">
+                {onEdit && !previewFile && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onEdit(item);
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Pencil className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span>แก้ไข / ย้าย</span>
+                  </button>
+                )}
+
+                {(item.url || item.content || item.title) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handleSmartCopy();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Copy className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span>{item.url ? 'คัดลอกลิงก์' : 'คัดลอกเนื้อหา'}</span>
+                  </button>
+                )}
+
+                {!previewFile && activeMediaItems.length > 0 && !allSlidesArchivedToDrive && onArchiveToDrive && (
+                  <button
+                    type="button"
+                    disabled={Boolean(archivingProgress)}
+                    onClick={async () => {
+                      setMobileMenuOpen(false);
+                      const targetItem: SavedItem =
+                        liveMediaItems && liveMediaItems.length > 0
+                          ? { ...item, mediaItems: liveMediaItems }
+                          : item;
+                      const updated = await onArchiveToDrive(targetItem);
+                      if (updated?.mediaItems) {
+                        setLiveMediaItems(updated.mediaItems);
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-sky-200 hover:bg-sky-500/15 flex items-center gap-2.5 disabled:opacity-60 transition-colors"
+                  >
+                    {archivingProgress ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <CloudUpload className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>
+                      {archivingProgress
+                        ? archivingProgress.phase === 'downloading'
+                          ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
+                          : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`
+                        : 'เก็บลง Drive'}
+                    </span>
+                  </button>
+                )}
+
+                {!previewFile && !(activeMediaItems.length > 0 && !allSlidesArchivedToDrive) && currentDriveFileId && (
+                  <a
+                    href={`https://drive.google.com/file/d/${currentDriveFileId}/view`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2.5 transition-colors"
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>เปิดใน Google Drive</span>
+                  </a>
+                )}
+
+                {canDownloadCurrent && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handleDownload();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Download className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span>{activeMediaItems.length > 1 ? 'ดาวน์โหลดหน้านี้' : 'ดาวน์โหลด'}</span>
+                  </button>
+                )}
+
+                {item.url && /^https?:\/\//i.test(item.url) && (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4 text-zinc-400 shrink-0" />
+                    <span>เปิดต้นฉบับ</span>
+                  </a>
+                )}
+
+                {onDelete && !previewFile && (
+                  <>
+                    <div className="my-1 border-t border-white/10" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onDelete(item);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-rose-400 hover:bg-rose-500/15 flex items-center gap-2.5 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>ย้ายไปถังขยะ</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            aria-label="ปิดหน้าต่างดูสื่อ"
+            onClick={onClose}
+            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1301,7 +1501,13 @@ export function MediaViewerModal({
             )}
           </div>
         ) : ytId ? (
-          <div className="relative z-10 w-full max-w-4xl aspect-video rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-black">
+          <div
+            className={
+              isYouTubeShorts
+                ? 'relative z-10 h-[76vh] max-h-[780px] aspect-[9/16] max-w-full rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-black'
+                : 'relative z-10 w-full max-w-4xl aspect-video rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-black'
+            }
+          >
             <iframe
               src={`https://www.youtube.com/embed/${ytId}?autoplay=1`}
               title={item.title}
@@ -1723,7 +1929,7 @@ export function MediaViewerModal({
                 )}
                 <button
                   type="button"
-                  onClick={() => onCopy(textPreviewContent)}
+                  onClick={() => onCopy(textPreviewContent, 'คัดลอกเนื้อหาไฟล์แล้ว')}
                   className="shrink-0 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 text-[11.5px] font-medium inline-flex items-center gap-1.5"
                 >
                   <Copy className="w-3.5 h-3.5" />

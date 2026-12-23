@@ -83,6 +83,7 @@ import {
   saveLocalState,
   pullCloudState,
   pushCloudState,
+  subscribeToCloudState,
 } from './services/storageService';
 import {
   appendStudioFilesToItem,
@@ -152,6 +153,8 @@ import {
   type MpsTargetModule,
 } from './services/crossAppBridge';
 import { MediaViewerModal } from './components/MediaViewerModal';
+import { PullToRefresh } from './components/PullToRefresh';
+import { UpdateBanner } from './components/UpdateBanner';
 import { BoardWorkspaceModal, type WorkspaceLayoutMode } from './components/BoardWorkspaceModal';
 import {
   FloatingBoardWindows,
@@ -493,6 +496,8 @@ export default function App() {
   const [storageModalOpen, setStorageModalOpen] = useState(false);
   const [authInitialized, setAuthInitialized] = useState(!supabase);
   const driveAutoSyncedRef = useRef<string | null>(null);
+  const [driveSyncTick, setDriveSyncTick] = useState(0);
+  const lastPushedAtRef = useRef<number>(0);
   const [migratingDrive, setMigratingDrive] = useState<{
     active: boolean;
     current: number;
@@ -1129,6 +1134,7 @@ export default function App() {
           ...nextState,
           updatedAt: nextState.updatedAt > 0 ? nextState.updatedAt : Date.now(),
         };
+        lastPushedAtRef.current = stateToPush.updatedAt;
         pushCloudState(authUser.id, stateToPush).then((ok) => {
           if (!cancelled) setSyncStatus(ok ? 'synced' : 'error');
         });
@@ -1187,10 +1193,37 @@ export default function App() {
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', onFocus);
     window.addEventListener('storage', onStorage);
+
+    const unsubscribeRealtime = subscribeToCloudState(authUser.id, (remote) => {
+      if (hydratedAccountRef.current !== authUser.id || isHydratingCloud.current) return;
+      // Ignore echoes of our own recent push
+      if (remote.updatedAt > 0 && remote.updatedAt === lastPushedAtRef.current) return;
+      const current = stateRef.current;
+      const remoteHasNewVaultKey = Boolean(remote.privateVaultCrypto && !current.privateVaultCrypto);
+      if (
+        remote.updatedAt > current.updatedAt ||
+        remoteHasNewVaultKey ||
+        (hasPinoraContent(remote) && !hasPinoraContent(current) && current.updatedAt === 0)
+      ) {
+        const mergedRemote = preserveVaultMetadata(remote, current);
+        isHydratingCloud.current = true;
+        setState(mergedRemote);
+        saveLocalState(mergedRemote, authUser.id);
+        setSyncStatus('synced');
+        window.setTimeout(() => {
+          isHydratingCloud.current = false;
+        }, 300);
+        if (remote.updatedAt > current.updatedAt) {
+          showToast('อัปเดตข้อมูลจากอุปกรณ์อื่นเรียบร้อย');
+        }
+      }
+    });
+
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('storage', onStorage);
+      unsubscribeRealtime();
     };
   }, [authUser?.id]);
 
@@ -1204,6 +1237,7 @@ export default function App() {
     setSyncStatus('syncing');
     if (syncTimer.current) window.clearTimeout(syncTimer.current);
     syncTimer.current = window.setTimeout(async () => {
+      lastPushedAtRef.current = state.updatedAt || Date.now();
       const ok = await pushCloudState(authUser.id, state);
       setSyncStatus(ok ? 'synced' : 'error');
     }, 800);
@@ -1562,6 +1596,10 @@ export default function App() {
   const handleManualSync = async () => {
     if (!authUser || !supabase) return;
     setSyncStatus('syncing');
+    if (driveConnected) {
+      driveAutoSyncedRef.current = null;
+      setDriveSyncTick((t) => t + 1);
+    }
     const remote = await pullCloudState(authUser.id);
     const localHasData = hasPinoraContent(state);
     const remoteHasData = Boolean(remote && hasPinoraContent(remote));
@@ -1580,6 +1618,7 @@ export default function App() {
     }
 
     const stamped: PinoraState = { ...state, updatedAt: Date.now() };
+    lastPushedAtRef.current = stamped.updatedAt;
     const ok = await pushCloudState(authUser.id, stamped);
     if (ok) {
       isHydratingCloud.current = true;
@@ -2205,7 +2244,7 @@ export default function App() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authUser?.id, driveConnected, syncStatus]);
+  }, [authUser?.id, driveConnected, syncStatus, driveSyncTick]);
 
   // Dedicated background auto-archive for unarchived social/web link media into Google Drive.
   // Runs independently so calling updateState() (which flips syncStatus to 'syncing') NEVER aborts the queue!
@@ -6035,7 +6074,7 @@ export default function App() {
     if (result.status === 'shared') {
       showToast(result.kind === 'files' ? 'แชร์ไฟล์เรียบร้อย' : 'แชร์รายการเรียบร้อย');
     } else if (result.status === 'copied') {
-      showToast('คัดลอกรายการสำหรับแชร์แล้ว');
+      showToast(`คัดลอก ${items.length} รายการสำหรับแชร์แล้ว`);
     } else if (result.status === 'unsupported') {
       showToast(result.reason);
     }
@@ -6076,7 +6115,7 @@ export default function App() {
     if (result.status === 'shared') {
       showToast(result.kind === 'files' ? 'แชร์ไฟล์เรียบร้อย' : 'แชร์รายการเรียบร้อย');
     } else if (result.status === 'copied') {
-      showToast('คัดลอกลิงก์/ข้อความสำหรับแชร์แล้ว');
+      showToast(formatCopySuccessToast(item.url || item.content || item.title));
     } else if (result.status === 'unsupported') {
       showToast(result.reason);
     }
@@ -6342,9 +6381,73 @@ export default function App() {
     processDroppedFilesOrText(files, text);
   };
 
-  const handleCopyText = (text: string) => {
+  const formatCopySuccessToast = (text: string, customLabel?: string): string => {
+    if (customLabel) return customLabel;
+    const trimmed = text.trim();
+    if (/^https?:\/\//i.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed);
+        const host = parsed.hostname.toLowerCase();
+        const path = parsed.pathname.toLowerCase();
+        if (host.includes('youtube.com') && path.startsWith('/shorts/')) {
+          return 'คัดลอกลิงก์ YouTube Shorts แล้ว';
+        }
+        if (host.includes('youtube.com') || host === 'youtu.be' || host.endsWith('.youtu.be')) {
+          return 'คัดลอกลิงก์ YouTube แล้ว';
+        }
+        if (host.includes('tiktok.com')) {
+          return 'คัดลอกลิงก์ TikTok แล้ว';
+        }
+        if (
+          host.includes('facebook.com') ||
+          host === 'fb.watch' ||
+          host.endsWith('.fb.watch') ||
+          host === 'fb.com' ||
+          host.endsWith('.fb.com')
+        ) {
+          return 'คัดลอกลิงก์ Facebook แล้ว';
+        }
+        if (host.includes('instagram.com')) {
+          return 'คัดลอกลิงก์ Instagram แล้ว';
+        }
+        if (host === 'x.com' || host.endsWith('.x.com') || host.includes('twitter.com')) {
+          return 'คัดลอกลิงก์ X แล้ว';
+        }
+        if (host === 'drive.google.com') {
+          return 'คัดลอกลิงก์ Google Drive แล้ว';
+        }
+        if (host === 'github.com' || host.endsWith('.github.com')) {
+          return 'คัดลอกลิงก์ GitHub แล้ว';
+        }
+        return `คัดลอกลิงก์ (${host.replace(/^www\./, '')}) แล้ว`;
+      } catch {
+        // Fall through to generic copy toast
+      }
+    }
+    return 'คัดลอกเนื้อหาแล้ว';
+  };
+
+  const handleCopyText = (text: string, customLabel?: string) => {
     if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).then(() => showToast('คัดลอกแล้ว!'));
+      navigator.clipboard
+        .writeText(text)
+        .then(() => showToast(formatCopySuccessToast(text, customLabel)))
+        .catch(() => showToast('ไม่สามารถคัดลอกได้'));
+      return;
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      showToast(copied ? formatCopySuccessToast(text, customLabel) : 'ไม่สามารถคัดลอกได้');
+    } catch {
+      showToast('ไม่สามารถคัดลอกได้');
     }
   };
 
@@ -7686,7 +7789,7 @@ export default function App() {
               handleBulkMoveBoardItems(payload.sourceBoardId, [payload.itemId], targetLooseId);
             }
           }}
-          className="flex-1 px-4 sm:px-6 lg:px-8 pb-10 space-y-6"
+          className="flex-1 px-4 sm:px-6 lg:px-8 pb-[calc(7rem+env(safe-area-inset-bottom))] sm:pb-10 space-y-6"
         >
           {nav === 'home' && quickFilter === 'all' && !searchQuery.trim() && (
             <section
@@ -8838,7 +8941,15 @@ export default function App() {
                               })
                             }
                             onEdit={() => openEditItem(currentLooseBoardId, item)}
-                            onCopy={() => handleCopyText(item.url || item.content || item.title)}
+                            onCopy={() => {
+                              if (item.url) {
+                                handleCopyText(item.url);
+                              } else if (item.content) {
+                                handleCopyText(item.content, 'คัดลอกเนื้อหาแล้ว');
+                              } else {
+                                handleCopyText(item.title, 'คัดลอกชื่อรายการแล้ว');
+                              }
+                            }}
                             onDelete={() =>
                               setConfirmDelete({
                                 title: `ย้าย "${item.title}" ไปถังขยะ?`,
@@ -9827,7 +9938,15 @@ export default function App() {
                               })
                             }
                             onEdit={() => openEditItem(selectedBoard.id, item)}
-                            onCopy={() => handleCopyText(item.url || item.content || item.title)}
+                            onCopy={() => {
+                              if (item.url) {
+                                handleCopyText(item.url);
+                              } else if (item.content) {
+                                handleCopyText(item.content, 'คัดลอกเนื้อหาแล้ว');
+                              } else {
+                                handleCopyText(item.title, 'คัดลอกชื่อรายการแล้ว');
+                              }
+                            }}
                             onDelete={() =>
                               setConfirmDelete({
                                 title: `ย้าย "${item.title}" ไปถังขยะ?`,
@@ -11697,6 +11816,28 @@ export default function App() {
                 openEditItem(PRIVATE_LOOSE_BOARD_ID, it);
               }
             }}
+            onDelete={(it) => {
+              const ownerBoard = state.boards.find((b) => b.items.some((x) => x.id === it.id));
+              const inLoose = looseItems.some((x) => x.id === it.id);
+              const inPrivateLoose = privateLooseItems.some((x) => x.id === it.id);
+              if (!ownerBoard && !inLoose && !inPrivateLoose) return;
+              setConfirmDelete({
+                title: `ย้าย "${it.title}" ไปถังขยะ?`,
+                description:
+                  'รายการนี้จะถูกย้ายไปยังถังขยะก่อน คุณสามารถเข้าไปกู้คืนหรือลบถาวรได้ภายหลัง',
+                confirmLabel: 'ย้ายไปถังขยะ',
+                onConfirm: () => {
+                  if (ownerBoard) {
+                    deleteItemFromBoard(ownerBoard.id, it.id);
+                  } else if (inPrivateLoose) {
+                    deletePrivateLooseItem(it.id);
+                  } else {
+                    deleteLooseItem(it.id);
+                  }
+                  closeItemViewer();
+                },
+              });
+            }}
             onUpdateItem={(updated) => {
               setViewerItem(updated);
               setViewerList((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
@@ -11821,7 +11962,14 @@ export default function App() {
       })()}
 
       {/* Mobile Floating Action Button (Quick Upload / Save from anywhere) */}
-      {!selectedBoardId && !universalSaveOpen && !createBoardOpen && !viewerItem && !openMenuBoardId && !privateModalMode && (
+      {!selectedBoardId &&
+        !universalSaveOpen &&
+        !createBoardOpen &&
+        !viewerItem &&
+        !openMenuBoardId &&
+        !privateModalMode &&
+        !looseSelectMode &&
+        !boardSelectMode && (
         <button
           type="button"
           aria-label="อัปโหลดหรือบันทึกด่วน"
@@ -11831,6 +11979,46 @@ export default function App() {
           <Plus className="w-7 h-7 stroke-[2.5]" />
         </button>
       )}
+
+      <PullToRefresh
+        disabled={Boolean(
+          confirmDelete ||
+            privateModalMode ||
+            viewerItem ||
+            editingItem ||
+            editingBoard ||
+            universalSaveOpen ||
+            createBoardOpen ||
+            storageModalOpen ||
+            authModalOpen ||
+            profileEditOpen ||
+            selectedBoardId ||
+            mobileMenuOpen ||
+            notifOpen ||
+            themeMenuOpen ||
+            profileMenuOpen ||
+            openMenuBoardId ||
+            aiSettingsOpen
+        )}
+        onRefresh={async () => {
+          const swCheck =
+            'serviceWorker' in navigator
+              ? navigator.serviceWorker
+                  .getRegistration()
+                  .then((reg) => reg?.update())
+                  .catch(() => {})
+              : Promise.resolve();
+          if (authUser && supabase) {
+            await handleManualSync();
+          } else if (driveConnected) {
+            driveAutoSyncedRef.current = null;
+            setDriveSyncTick((t) => t + 1);
+          }
+          await swCheck;
+        }}
+      />
+
+      <UpdateBanner />
 
       {bulkDownload && (
         <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[80] w-[92vw] max-w-sm px-4 py-3 rounded-2xl bg-[#121318] border border-white/15 shadow-2xl space-y-2">
