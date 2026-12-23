@@ -1174,7 +1174,12 @@ export function MediaViewerModal({
             </button>
 
             {mobileMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-52 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl py-1.5 z-50">
+              <>
+                <div
+                  className="fixed inset-0 z-[90] bg-black/30"
+                  onClick={() => setMobileMenuOpen(false)}
+                />
+                <div className="fixed right-2.5 top-[56px] w-52 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl py-1.5 z-[95]">
                 {onEdit && !previewFile && (
                   <button
                     type="button"
@@ -1291,7 +1296,8 @@ export function MediaViewerModal({
                     </button>
                   </>
                 )}
-              </div>
+                </div>
+              </>
             )}
           </div>
 
