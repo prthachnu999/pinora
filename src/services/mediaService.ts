@@ -12,7 +12,15 @@ import {
   refreshDriveTokenFromServer,
   uploadFileToGoogleDrive,
 } from './googleDriveService';
-import { buildMediaProxyUrl, shouldProxyMediaUrl } from './linkPreviewService';
+import {
+  buildMediaProxyUrl,
+  downloadUrlBlobViaRailway,
+  downloadUrlToDriveViaRailway,
+  getRailwayMediaApiUrl,
+  isAudioPlatformUrl,
+  isCloudDownloadableMediaUrl,
+  shouldProxyMediaUrl,
+} from './linkPreviewService';
 import {
   decryptVaultBlobIfNeeded,
   encryptFileForVault,
@@ -720,13 +728,210 @@ export async function archiveItemMediaToDrive(
   driveFolderId?: string;
 }> {
   const slides = item.mediaItems ?? [];
-  if (slides.length === 0) {
+  const canUseRailwayCloud = Boolean(
+    item.url && isCloudDownloadableMediaUrl(item.url) && getRailwayMediaApiUrl() && !item.driveFileId
+  );
+  if (slides.length === 0 && !canUseRailwayCloud) {
     return { updatedItem: item, uploadedCount: 0, failedCount: 0 };
   }
 
   let driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
   if (!driveToken) {
     throw new Error('DRIVE_NOT_CONNECTED');
+  }
+
+  const baseTitle = sanitizeArchiveBaseName(item.title);
+  let resolvedFolderId = driveFolder?.folderId;
+
+  const runRailwayCloudArchive = async (): Promise<{
+    updatedItem: SavedItem;
+    uploadedCount: number;
+    failedCount: number;
+    driveFolderId?: string;
+  } | null> => {
+    if (!canUseRailwayCloud || !item.url) return null;
+    const isAudio = item.type === 'audio' || isAudioPlatformUrl(item.url);
+    const mode: 'mp4' | 'mp3' = isAudio ? 'mp3' : 'mp4';
+    const shouldEncrypt = Boolean(driveFolder?.isPrivate && hasActiveVaultKey());
+
+    onProgress?.({
+      current: 1,
+      total: 1,
+      fileName: baseTitle,
+      pct: 15,
+      phase: 'downloading',
+    });
+
+    if (shouldEncrypt) {
+      const fetched = await downloadUrlBlobViaRailway(item.url, { mode, quality: '1080' });
+      if (!fetched) return null;
+      const rawFile = new File([fetched.blob], fetched.filename, { type: fetched.mimeType });
+      const storageFile = await encryptFileForVault(rawFile);
+      const localId = `${item.id}_cloud_media`;
+      await saveLocalBlob(localId, storageFile);
+
+      onProgress?.({ current: 1, total: 1, fileName: fetched.filename, pct: 60, phase: 'uploading' });
+      const uploaded = await uploadFileToGoogleDrive(
+        storageFile,
+        driveToken!,
+        userId,
+        (filePct) =>
+          onProgress?.({
+            current: 1,
+            total: 1,
+            fileName: fetched.filename,
+            pct: Math.min(99, 60 + Math.round(filePct * 0.39)),
+            phase: 'uploading',
+          }),
+        driveFolder?.folderName,
+        resolvedFolderId,
+        true
+      );
+      if (uploaded.folderId && !resolvedFolderId) resolvedFolderId = uploaded.folderId;
+      const sizeMB = +(rawFile.size / (1024 * 1024)).toFixed(2);
+      const mediaEntry: ExtractedMediaItem = {
+        url: item.url,
+        kind: isAudio ? 'audio' : 'video',
+        ext: isAudio ? 'mp3' : 'mp4',
+        thumb: item.thumbnail,
+        title: item.title,
+        driveFileId: uploaded.fileId,
+        localMediaId: localId,
+        fileName: fetched.filename,
+        fileSizeMB: sizeMB,
+        mimeType: fetched.mimeType,
+        isEncrypted: true,
+      };
+      const nextMediaItems = slides.length > 0
+        ? slides.map((s, idx) => (idx === 0 ? { ...s, ...mediaEntry } : s))
+        : [mediaEntry];
+      return {
+        updatedItem: {
+          ...item,
+          type: isAudio ? 'audio' : 'video',
+          driveFileId: uploaded.fileId,
+          localMediaId: localId,
+          fileName: fetched.filename,
+          mimeType: fetched.mimeType,
+          fileSizeMB: sizeMB,
+          isEncrypted: true,
+          mediaItems: nextMediaItems,
+        },
+        uploadedCount: 1,
+        failedCount: 0,
+        driveFolderId: resolvedFolderId,
+      };
+    }
+
+    // Resolve exact target folder inside Pinora Media on Google Drive so Drive organization matches native uploads
+    let targetParentFolderId = resolvedFolderId;
+    try {
+      targetParentFolderId = driveFolder?.folderName
+        ? await getOrCreatePinoraSubfolder(
+            driveToken!,
+            userId,
+            driveFolder.folderName,
+            resolvedFolderId,
+            Boolean(driveFolder.isPrivate)
+          )
+        : driveFolder?.isPrivate
+        ? await getOrCreatePinoraVaultFolder(driveToken!, userId)
+        : await getOrCreatePinoraFolder(driveToken!, userId);
+      if (driveFolder?.folderName && !resolvedFolderId) {
+        resolvedFolderId = targetParentFolderId;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+        const renewed = await refreshDriveTokenFromServer(userId);
+        if (renewed) {
+          driveToken = renewed;
+          targetParentFolderId = driveFolder?.folderName
+            ? await getOrCreatePinoraSubfolder(driveToken, userId, driveFolder.folderName, resolvedFolderId, Boolean(driveFolder.isPrivate))
+            : await getOrCreatePinoraFolder(driveToken, userId);
+        }
+      }
+    }
+
+    const rcloneFolder = driveFolder?.folderName
+      ? `gdrive:Pinora Media/${driveFolder.folderName.replace(/[\\/]/g, '-').trim()}`
+      : 'gdrive:Pinora Media';
+
+    onProgress?.({
+      current: 1,
+      total: 1,
+      fileName: baseTitle,
+      pct: 45,
+      phase: 'uploading',
+    });
+
+    const rwResult = await downloadUrlToDriveViaRailway(item.url, {
+      folder: rcloneFolder,
+      mode,
+      quality: '1080',
+      driveAccessToken: driveToken || '',
+      driveFolderId: targetParentFolderId || '',
+    });
+    if (rwResult.driveFolderId && !resolvedFolderId && driveFolder?.folderName) {
+      resolvedFolderId = rwResult.driveFolderId;
+    }
+    const sizeMB = rwResult.fileSizeBytes > 0 ? +(rwResult.fileSizeBytes / (1024 * 1024)).toFixed(2) : item.fileSizeMB;
+    const mediaEntry: ExtractedMediaItem = {
+      url: item.url,
+      kind: isAudio ? 'audio' : 'video',
+      ext: isAudio ? 'mp3' : 'mp4',
+      thumb: item.thumbnail,
+      title: item.title,
+      driveFileId: rwResult.driveFileId,
+      fileName: rwResult.filename,
+      fileSizeMB: sizeMB,
+      mimeType: rwResult.mimeType,
+    };
+    const nextMediaItems = slides.length > 0
+      ? slides.map((s, idx) => (idx === 0 ? { ...s, ...mediaEntry } : s))
+      : [mediaEntry];
+
+    onProgress?.({
+      current: 1,
+      total: 1,
+      fileName: rwResult.filename,
+      pct: 100,
+      phase: 'uploading',
+    });
+
+    return {
+      updatedItem: {
+        ...item,
+        type: isAudio ? 'audio' : 'video',
+        driveFileId: rwResult.driveFileId,
+        fileName: rwResult.filename,
+        mimeType: rwResult.mimeType,
+        fileSizeMB: sizeMB,
+        mediaItems: nextMediaItems,
+      },
+      uploadedCount: 1,
+      failedCount: 0,
+      driveFolderId: resolvedFolderId,
+    };
+  };
+
+  // Fast-path: single video/audio link (YouTube, TikTok, FB, IG Reel, X, Reddit, SoundCloud, etc.)
+  // directly via Railway Cloud Downloader -> Google Drive (Pinora Media)
+  const isSingleCloudVideoOrAudio =
+    canUseRailwayCloud &&
+    (slides.length === 0 ||
+      (slides.length === 1 && (slides[0].kind === 'video' || slides[0].kind === 'audio')) ||
+      (slides.length === 1 && slides[0].kind === 'image' && item.type === 'video'));
+
+  if (isSingleCloudVideoOrAudio) {
+    try {
+      const rwArchived = await runRailwayCloudArchive();
+      if (rwArchived) return rwArchived;
+    } catch {
+      // Fall through to legacy browser-proxy slide archive if slides exist
+      if (slides.length === 0) {
+        return { updatedItem: item, uploadedCount: 0, failedCount: 1, driveFolderId: resolvedFolderId };
+      }
+    }
   }
 
   const pendingIndices = slides
@@ -739,11 +944,9 @@ export async function archiveItemMediaToDrive(
 
   const referer = item.mediaReferer || item.url;
   const nextSlides = [...slides];
-  let resolvedFolderId = driveFolder?.folderId;
   let itemSubfolderId = item.driveFolderId;
   let uploadedCount = 0;
   let failedCount = 0;
-  const baseTitle = sanitizeArchiveBaseName(item.title);
 
   // Multi-media albums (>1 file) get their own dedicated subfolder inside the board folder so Drive stays tidy
   if (slides.length > 1) {

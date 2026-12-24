@@ -33,6 +33,53 @@ export const KIRITO_MEDIA_API_URL =
   ((import.meta.env.VITE_KIRITO_MEDIA_API_URL as string | undefined) ||
     'https://kirito-media-api.kirito-studio.workers.dev').replace(/\/+$/, '');
 
+const RAILWAY_URL_STORAGE_KEY = 'pinora_railway_media_api_url';
+
+export function getRailwayMediaApiUrl(): string {
+  const envUrl = ((import.meta.env.VITE_RAILWAY_MEDIA_API_URL as string | undefined) || '').trim();
+  if (envUrl) return envUrl.replace(/\/+$/, '');
+  try {
+    const stored = (window.localStorage.getItem(RAILWAY_URL_STORAGE_KEY) || '').trim();
+    if (stored) return stored.replace(/\/+$/, '');
+  } catch {
+    // ignore storage errors
+  }
+  return '';
+}
+
+export interface RailwayMediaFormat {
+  quality: string;
+  mode: 'mp4' | 'mp3';
+  label: string;
+  height?: number | null;
+  ext: string;
+  filesize_mb?: number | null;
+}
+
+export interface RailwayMediaInfo {
+  title: string;
+  thumbnail?: string;
+  duration?: number | null;
+  duration_string?: string;
+  uploader?: string;
+  platform: string;
+  webpage_url: string;
+  description?: string;
+  is_audio_only?: boolean;
+  recommend_actions?: boolean;
+  formats: RailwayMediaFormat[];
+}
+
+export interface RailwayDriveDownloadResult {
+  filename: string;
+  savedTo: string;
+  driveFileId: string;
+  driveFolderId?: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  uploadMethod?: string;
+}
+
 const previewCache = new Map<string, LinkPreviewResult>();
 
 export function buildMediaProxyUrl(
@@ -85,6 +132,11 @@ export function detectPlatformFromUrl(urlStr: string): string {
     if (h === 'x.com' || h.endsWith('.x.com') || h.includes('twitter.com')) return 'x';
     if (h.includes('threads.net') || h.includes('threads.com')) return 'threads';
     if (h.includes('reddit.com') || h.includes('redd.it')) return 'reddit';
+    if (h.includes('soundcloud.com') || h.includes('on.soundcloud.com')) return 'soundcloud';
+    if (h.includes('vimeo.com')) return 'vimeo';
+    if (h.includes('twitch.tv') || h.includes('clips.twitch.tv')) return 'twitch';
+    if (h.includes('bilibili.com') || h.includes('b23.tv')) return 'bilibili';
+    if (h.includes('dailymotion.com') || h.includes('dai.ly')) return 'dailymotion';
     if (h.includes('github.com')) return 'github';
     if (h.includes('shopee.')) return 'shopee';
     if (h.includes('lazada.')) return 'lazada';
@@ -92,6 +144,157 @@ export function detectPlatformFromUrl(urlStr: string): string {
     return 'web';
   } catch {
     return 'web';
+  }
+}
+
+export function isAudioPlatformUrl(urlStr: string): boolean {
+  const p = detectPlatformFromUrl(urlStr);
+  return p === 'soundcloud' || /\.(mp3|m4a|wav|flac|ogg|aac)(\?.*)?$/i.test(urlStr);
+}
+
+export function isCloudDownloadableMediaUrl(urlStr: string): boolean {
+  if (!urlStr || !/^https?:\/\//i.test(urlStr)) return false;
+  const p = detectPlatformFromUrl(urlStr);
+  if (['youtube', 'tiktok', 'soundcloud', 'vimeo', 'twitch', 'bilibili', 'dailymotion', 'reddit'].includes(p)) {
+    return true;
+  }
+  if (p === 'facebook') {
+    return /\/(reel|reels|watch|videos?|share\/r|share\/v)/i.test(urlStr) || /fb\.watch/i.test(urlStr);
+  }
+  if (p === 'instagram') {
+    return /\/(reel|reels|tv|p)\//i.test(urlStr);
+  }
+  if (p === 'x') {
+    return /\/status\/\d+/i.test(urlStr);
+  }
+  return false;
+}
+
+export async function fetchRailwayMediaInfo(urlStr: string): Promise<RailwayMediaInfo | null> {
+  const baseUrl = getRailwayMediaApiUrl();
+  if (!baseUrl) return null;
+  try {
+    const res = await fetchJsonWithTimeout(
+      `${baseUrl}/info`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: urlStr }),
+      },
+      25000
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<RailwayMediaInfo> & { status?: string };
+    if (data.status !== 'ok' || !data.title) return null;
+    return {
+      title: data.title,
+      thumbnail: data.thumbnail,
+      duration: data.duration,
+      duration_string: data.duration_string,
+      uploader: data.uploader,
+      platform: data.platform || detectPlatformFromUrl(urlStr),
+      webpage_url: data.webpage_url || urlStr,
+      description: data.description,
+      is_audio_only: data.is_audio_only,
+      recommend_actions: data.recommend_actions,
+      formats: Array.isArray(data.formats) ? data.formats : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadUrlToDriveViaRailway(
+  urlStr: string,
+  options?: {
+    folder?: string;
+    mode?: 'mp4' | 'mp3' | 'mp4_subs';
+    quality?: string;
+    driveAccessToken?: string;
+    driveFolderId?: string;
+  }
+): Promise<RailwayDriveDownloadResult> {
+  const baseUrl = getRailwayMediaApiUrl();
+  if (!baseUrl) {
+    throw new Error('RAILWAY_API_NOT_CONFIGURED');
+  }
+  const mode = options?.mode || (isAudioPlatformUrl(urlStr) ? 'mp3' : 'mp4');
+  const res = await fetchJsonWithTimeout(
+    `${baseUrl}/download`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: urlStr,
+        mode,
+        quality: options?.quality || '1080',
+        target: 'drive',
+        folder: options?.folder || 'gdrive:Pinora Media',
+        drive_access_token: options?.driveAccessToken || '',
+        drive_folder_id: options?.driveFolderId || '',
+      }),
+    },
+    290000
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Railway download failed (${res.status})`);
+  }
+  const data = (await res.json()) as {
+    status?: string;
+    filename?: string;
+    saved_to?: string;
+    drive_file_id?: string;
+    drive_folder_id?: string;
+    mime_type?: string;
+    file_size_bytes?: number;
+    upload_method?: string;
+  };
+  if (!data.drive_file_id) {
+    throw new Error('Railway did not return drive_file_id');
+  }
+  return {
+    filename: data.filename || 'media.mp4',
+    savedTo: data.saved_to || options?.folder || 'gdrive:Pinora Media',
+    driveFileId: data.drive_file_id,
+    driveFolderId: data.drive_folder_id || undefined,
+    mimeType: data.mime_type || (mode === 'mp3' ? 'audio/mpeg' : 'video/mp4'),
+    fileSizeBytes: Number(data.file_size_bytes || 0),
+    uploadMethod: data.upload_method,
+  };
+}
+
+export async function downloadUrlBlobViaRailway(
+  urlStr: string,
+  options?: { mode?: 'mp4' | 'mp3'; quality?: string }
+): Promise<{ blob: Blob; filename: string; mimeType: string } | null> {
+  const baseUrl = getRailwayMediaApiUrl();
+  if (!baseUrl) return null;
+  try {
+    const mode = options?.mode || (isAudioPlatformUrl(urlStr) ? 'mp3' : 'mp4');
+    const res = await fetchJsonWithTimeout(
+      `${baseUrl}/download`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: urlStr,
+          mode,
+          quality: options?.quality || '1080',
+          target: 'device',
+        }),
+      },
+      290000
+    );
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return null;
+    const headerName = res.headers.get('X-Filename');
+    const filename = headerName ? decodeURIComponent(headerName) : mode === 'mp3' ? 'audio.mp3' : 'video.mp4';
+    const mimeType = res.headers.get('Content-Type') || blob.type || (mode === 'mp3' ? 'audio/mpeg' : 'video/mp4');
+    return { blob, filename, mimeType };
+  } catch {
+    return null;
   }
 }
 
@@ -112,6 +315,16 @@ export function getPlatformDisplayName(platform: string, urlStr?: string): strin
       return 'Threads';
     case 'reddit':
       return 'Reddit';
+    case 'soundcloud':
+      return 'SoundCloud';
+    case 'vimeo':
+      return 'Vimeo';
+    case 'twitch':
+      return 'Twitch';
+    case 'bilibili':
+      return 'Bilibili';
+    case 'dailymotion':
+      return 'Dailymotion';
     case 'github':
       return 'GitHub';
     case 'shopee':
@@ -563,6 +776,27 @@ export async function fetchLinkPreview(
     };
     previewCache.set(urlStr, merged);
     return merged;
+  }
+
+  // Layer 2.5: Railway Cloud Media Downloader (/info) fallback for SoundCloud, Reddit, Vimeo, Twitch, or blocked social clips
+  if (isCloudDownloadableMediaUrl(urlStr) && getRailwayMediaApiUrl()) {
+    const rwInfo = await fetchRailwayMediaInfo(urlStr);
+    if (rwInfo) {
+      const rwPreview: LinkPreviewResult = {
+        url: urlStr,
+        finalUrl: rwInfo.webpage_url || urlStr,
+        title: rwInfo.title,
+        description: rwInfo.description || rwInfo.uploader || getPlatformDisplayName(platform, urlStr),
+        image: rwInfo.thumbnail || undefined,
+        siteName: getPlatformDisplayName(platform, urlStr),
+        author: rwInfo.uploader || undefined,
+        platform,
+        mediaType: rwInfo.is_audio_only ? 'file' : 'video',
+        source: 'railway-cloud-api',
+      };
+      previewCache.set(urlStr, rwPreview);
+      return rwPreview;
+    }
   }
 
   // Layer 3: Microlink public API fallback

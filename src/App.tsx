@@ -142,6 +142,7 @@ import {
   extractFirstUrl,
   fetchLinkPreview,
   getPlatformDisplayName,
+  isCloudDownloadableMediaUrl,
   type LinkPreviewResult,
 } from './services/linkPreviewService';
 import { downloadItemsBundle, extractFilesFromItems } from './services/zipService';
@@ -5756,91 +5757,46 @@ export default function App() {
       ];
     }
 
-    let resolvedDriveFolderId: string | undefined;
-    let archivedFilesCount = 0;
-    let archivedFailedCount = 0;
-
-    if (
+    const shouldBackgroundArchive =
       saveArchiveLinkToDrive &&
       driveConnected &&
-      authUser?.id &&
-      itemsToSave.some((it) => it.mediaItems && it.mediaItems.length > 0)
-    ) {
-      const targetBoardObj =
-        saveTargetBoardId !== LOOSE_BOARD_ID &&
-        saveTargetBoardId !== PRIVATE_LOOSE_BOARD_ID &&
-        saveTargetBoardId !== '__new__' &&
-        saveTargetBoardId !== '__auto__'
-          ? state.boards.find((b) => b.id === saveTargetBoardId)
-          : undefined;
-      const targetFolderName =
-        saveTargetBoardId === LOOSE_BOARD_ID || saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID
-          ? undefined
-          : targetBoardObj
-          ? targetBoardObj.title
-          : saveTargetBoardId === '__new__' && inlineNewBoardName.trim()
-          ? inlineNewBoardName.trim()
-          : 'กล่องเก็บด่วน';
-      const targetIsPrivate =
-        saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID ||
-        Boolean(targetBoardObj?.isPrivate) ||
-        (saveTargetBoardId === '__new__' && nav === 'private' && privateUnlocked);
-      resolvedDriveFolderId = targetBoardObj?.driveFolderId;
+      Boolean(authUser?.id) &&
+      itemsToSave.some(
+        (it) =>
+          (it.mediaItems && it.mediaItems.length > 0) ||
+          (Boolean(it.url) && isCloudDownloadableMediaUrl(it.url!))
+      );
 
-      const updatedItems: SavedItem[] = [];
-      for (let i = 0; i < itemsToSave.length; i++) {
-        const currentItem = itemsToSave[i];
-        if (!currentItem.mediaItems || currentItem.mediaItems.length === 0) {
-          updatedItems.push(currentItem);
-          continue;
-        }
-        try {
-          const archived = await archiveItemMediaToDrive(
-            currentItem,
-            authUser.id,
-            {
-              folderName: targetFolderName,
-              folderId: resolvedDriveFolderId,
-              isPrivate: targetIsPrivate,
-            },
-            (info) => {
-              setUploadProgress({
-                active: true,
-                current: info.current,
-                total: info.total,
-                percent: info.pct,
-                label:
-                  info.phase === 'downloading'
-                    ? `กำลังดึงสื่อจากต้นทาง (${info.current}/${info.total}): ${info.fileName}`
-                    : `กำลังอัปขึ้น Google Drive (${info.current}/${info.total}): ${info.fileName}`,
-              });
-            }
-          );
-          if (archived.driveFolderId && !resolvedDriveFolderId) {
-            resolvedDriveFolderId = archived.driveFolderId;
-          }
-          archivedFilesCount += archived.uploadedCount;
-          archivedFailedCount += archived.failedCount;
-          updatedItems.push(archived.updatedItem);
-        } catch {
-          archivedFailedCount += currentItem.mediaItems.length;
-          updatedItems.push(currentItem);
-        }
-      }
-      itemsToSave = updatedItems;
-      setUploadProgress(null);
-      if (archivedFilesCount > 0) {
-        void refreshDriveStatus(authUser.id);
-      }
-    }
+    const targetBoardObj =
+      saveTargetBoardId !== LOOSE_BOARD_ID &&
+      saveTargetBoardId !== PRIVATE_LOOSE_BOARD_ID &&
+      saveTargetBoardId !== '__new__' &&
+      saveTargetBoardId !== '__auto__'
+        ? state.boards.find((b) => b.id === saveTargetBoardId)
+        : undefined;
+    const targetFolderName =
+      saveTargetBoardId === LOOSE_BOARD_ID || saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID
+        ? undefined
+        : targetBoardObj
+        ? targetBoardObj.title
+        : saveTargetBoardId === '__new__' && inlineNewBoardName.trim()
+        ? inlineNewBoardName.trim()
+        : 'กล่องเก็บด่วน';
+    const targetIsPrivate =
+      saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID ||
+      Boolean(targetBoardObj?.isPrivate) ||
+      (saveTargetBoardId === '__new__' && nav === 'private' && privateUnlocked);
+    const initialDriveFolderId = targetBoardObj?.driveFolderId;
+    const snapshotUserId = authUser?.id || '';
 
+    // Save card immediately so UX is seamless (no blocking modal or destination picker)
     appendItemsToBoard(
       itemsToSave,
       saveTargetBoardId,
       inlineNewBoardName,
       saveTargetBoardId === LOOSE_BOARD_ID || saveTargetBoardId === PRIVATE_LOOSE_BOARD_ID
         ? undefined
-        : resolvedDriveFolderId
+        : initialDriveFolderId
     );
     setInlineNewBoardName('');
     setSaveTagsInput('');
@@ -5852,12 +5808,110 @@ export default function App() {
     userEditedDescriptionRef.current = false;
     lastPreviewUrlRef.current = '';
     setUniversalSaveOpen(false);
+
+    if (shouldBackgroundArchive && snapshotUserId) {
+      const queuedItems = itemsToSave.filter(
+        (it) =>
+          (it.mediaItems && it.mediaItems.length > 0) ||
+          (Boolean(it.url) && isCloudDownloadableMediaUrl(it.url!))
+      );
+      queuedItems.forEach((it) => autoArchivedItemIdsRef.current.add(it.id));
+      showToast(`บันทึก "${title}" แล้ว — กำลังโหลดและเซฟลง Google Drive เบื้องหลัง...`);
+
+      void (async () => {
+        let resolvedDriveFolderId = initialDriveFolderId;
+        let archivedFilesCount = 0;
+        let archivedFailedCount = 0;
+        try {
+          for (let i = 0; i < queuedItems.length; i++) {
+            const currentItem = queuedItems[i];
+            setDriveBgProgress({
+              active: true,
+              itemId: currentItem.id,
+              itemTitle: currentItem.title || 'สื่อจากลิงก์',
+              isPrivate: targetIsPrivate,
+              itemIndex: i + 1,
+              itemTotal: queuedItems.length,
+              slideCurrent: 1,
+              slideTotal: Math.max(1, currentItem.mediaItems?.length || 1),
+              fileName: currentItem.title || 'สื่อจากลิงก์',
+              pct: 5,
+              phase: 'downloading',
+            });
+            try {
+              const archived = await archiveItemMediaToDrive(
+                currentItem,
+                snapshotUserId,
+                {
+                  folderName: targetFolderName,
+                  folderId: resolvedDriveFolderId,
+                  isPrivate: targetIsPrivate,
+                },
+                (info) => {
+                  setDriveBgProgress({
+                    active: true,
+                    itemId: currentItem.id,
+                    itemTitle: currentItem.title || 'สื่อจากลิงก์',
+                    isPrivate: targetIsPrivate,
+                    itemIndex: i + 1,
+                    itemTotal: queuedItems.length,
+                    slideCurrent: info.current,
+                    slideTotal: info.total,
+                    fileName: info.fileName,
+                    pct: info.pct,
+                    phase: info.phase,
+                  });
+                }
+              );
+              if (archived.driveFolderId && !resolvedDriveFolderId) {
+                resolvedDriveFolderId = archived.driveFolderId;
+              }
+              archivedFilesCount += archived.uploadedCount;
+              archivedFailedCount += archived.failedCount;
+              if (archived.uploadedCount > 0) {
+                const updated = archived.updatedItem;
+                setViewerItem((prev) => (prev?.id === updated.id ? updated : prev));
+                setViewerList((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+                updateState((prev) => ({
+                  ...prev,
+                  boards: prev.boards.map((b) =>
+                    b.items.some((x) => x.id === updated.id)
+                      ? {
+                          ...b,
+                          driveFolderId: b.driveFolderId || archived.driveFolderId,
+                          items: b.items.map((x) => (x.id === updated.id ? updated : x)),
+                        }
+                      : b
+                  ),
+                  looseItems: (prev.looseItems ?? []).map((x) =>
+                    x.id === updated.id ? updated : x
+                  ),
+                  privateLooseItems: (prev.privateLooseItems ?? []).map((x) =>
+                    x.id === updated.id ? updated : x
+                  ),
+                }));
+              }
+            } catch {
+              archivedFailedCount += Math.max(1, currentItem.mediaItems?.length || 1);
+            }
+          }
+        } finally {
+          setDriveBgProgress(null);
+          if (archivedFilesCount > 0) {
+            void refreshDriveStatus(snapshotUserId);
+            showToast(
+              archivedFailedCount > 0
+                ? `เซฟ ${archivedFilesCount} สื่อลง Google Drive เรียบร้อย (ข้าม ${archivedFailedCount} ไฟล์)`
+                : `เซฟ "${title}" ลง Google Drive (Pinora Media) เรียบร้อย! เปิดดูและโหลดได้ทุกเมื่อ`
+            );
+          }
+        }
+      })();
+      return;
+    }
+
     showToast(
-      archivedFilesCount > 0
-        ? archivedFailedCount > 0
-          ? `บันทึกและเก็บ ${archivedFilesCount} สื่อลง Google Drive แล้ว (ข้าม ${archivedFailedCount} ไฟล์)`
-          : `บันทึกและเก็บสำเนา ${archivedFilesCount} สื่อลง Google Drive เรียบร้อย!`
-        : itemsToSave.length > 1
+      itemsToSave.length > 1
         ? `บันทึกแยก ${itemsToSave.length} รายการจาก "${title}" เรียบร้อย!`
         : `บันทึก "${title}" เรียบร้อย!`
     );
@@ -5873,7 +5927,8 @@ export default function App() {
       showToast('กรุณาเชื่อมต่อ Google Drive ในหน้าตั้งค่าก่อนเก็บสำเนาสื่อถาวร');
       return null;
     }
-    if (!item.mediaItems || item.mediaItems.length === 0) {
+    const canCloudDownload = Boolean(item.url && isCloudDownloadableMediaUrl(item.url));
+    if ((!item.mediaItems || item.mediaItems.length === 0) && !canCloudDownload) {
       showToast('รายการนี้ยังไม่มีไฟล์สื่อที่ดึงออกมา');
       return null;
     }
@@ -5888,7 +5943,7 @@ export default function App() {
 
     setArchivingItemProgress({
       current: 1,
-      total: item.mediaItems.length,
+      total: Math.max(1, item.mediaItems?.length || 1),
       pct: 0,
       phase: 'downloading',
     });
