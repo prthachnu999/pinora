@@ -377,17 +377,27 @@ export function MediaViewerModal({
           setDownloadProgress({ pct, loadedMB, totalMB });
         }
       },
-    }).then(({ url, revoke, driveFallbackUrl: fb }) => {
-      if (cancelled) {
-        revoke?.();
-        return;
-      }
-      revokeFn = revoke;
-      setMediaUrl(url);
-      setDriveFallbackUrl(fb ?? null);
-      setDownloadProgress(null);
-      setLoading(false);
-    });
+    })
+      .then(({ url, revoke, driveFallbackUrl: fb }) => {
+        if (cancelled) {
+          revoke?.();
+          return;
+        }
+        revokeFn = revoke;
+        setMediaUrl(url);
+        setDriveFallbackUrl(fb ?? null);
+        setDownloadProgress(null);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMediaUrl(null);
+          setDriveFallbackUrl(null);
+          setDownloadProgress(null);
+          setLoading(false);
+          setVideoError(true);
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -1571,7 +1581,7 @@ export function MediaViewerModal({
                     autoPlay
                     playsInline
                     preload="auto"
-                    crossOrigin={slideResolvedUrl ? 'anonymous' : undefined}
+                    crossOrigin={slideResolvedUrl && !slideResolvedUrl.startsWith('blob:') ? 'anonymous' : undefined}
                     poster={
                       activeSlide.thumb
                         ? shouldProxyMediaUrl(activeSlide.thumb)
@@ -1637,7 +1647,9 @@ export function MediaViewerModal({
                   )}
                 </div>
                 <p className="text-[13px] text-zinc-300">
-                  {slideVideoError
+                  {activeSlide.driveFileId
+                    ? 'ไฟล์ถูกเก็บไว้ใน Google Drive แล้ว (หากเพิ่งอัปโหลด Google Drive อาจกำลังประมวลผลหน้า /view อยู่) สามารถกดดาวน์โหลดลงเครื่องได้ทันทีครับ'
+                    : slideVideoError
                     ? 'ลิงก์วิดีโอต้นทางหมดอายุหรือติดการป้องกัน สามารถกดดึงใหม่หรือเปิดโพสต์ต้นฉบับได้'
                     : 'พร้อมดาวน์โหลดหรือเปิดดูจากโพสต์ต้นฉบับ'}
                 </p>

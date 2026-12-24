@@ -8,6 +8,7 @@ import {
   ExternalLink,
   LayoutGrid,
   List,
+  Loader2,
   Maximize2,
   MoreHorizontal,
   Pencil,
@@ -29,12 +30,15 @@ export interface ItemStudioSendInfo {
 interface ItemCardActionsProps {
   item: SavedItem;
   canDownload: boolean;
+  canArchiveToDrive?: boolean;
+  isArchivingToDrive?: boolean;
   studioSend: ItemStudioSendInfo;
   disabledBusy?: boolean;
   compact?: boolean;
   onOpenViewer: () => void;
   onShare: () => void;
   onDownload: () => void;
+  onArchiveToDrive?: () => void;
   onSendStudioOs: () => void;
   onEdit: () => void;
   onCopy: () => void;
@@ -44,12 +48,15 @@ interface ItemCardActionsProps {
 export const ItemCardActions: React.FC<ItemCardActionsProps> = ({
   item,
   canDownload,
+  canArchiveToDrive,
+  isArchivingToDrive,
   studioSend,
   disabledBusy,
   compact,
   onOpenViewer,
   onShare,
   onDownload,
+  onArchiveToDrive,
   onSendStudioOs,
   onEdit,
   onCopy,
@@ -132,6 +139,26 @@ export const ItemCardActions: React.FC<ItemCardActionsProps> = ({
 
         {menuOpen && (
           <div className="absolute right-0 bottom-full mb-1.5 w-52 rounded-2xl bg-[#14161D] border border-white/15 shadow-2xl p-1.5 z-40 space-y-0.5">
+            {canArchiveToDrive && onArchiveToDrive && !item.driveFileId && (
+              <button
+                type="button"
+                disabled={disabledBusy || isArchivingToDrive}
+                onClick={() => {
+                  if (isArchivingToDrive) return;
+                  setMenuOpen(false);
+                  onArchiveToDrive();
+                }}
+                className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] font-medium text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2 disabled:opacity-40 transition-colors"
+              >
+                {isArchivingToDrive ? (
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-emerald-400" />
+                ) : (
+                  <CloudDownload className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+                )}
+                <span>{isArchivingToDrive ? 'กำลังเก็บลง Drive...' : 'เก็บไฟล์ลง Google Drive'}</span>
+              </button>
+            )}
+
             {studioSend.canSend && (
               <button
                 type="button"

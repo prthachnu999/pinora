@@ -738,6 +738,10 @@ export default function App() {
   } | null>(null);
   const autoArchivedItemIdsRef = useRef<Set<string>>(new Set());
   const autoArchiveRunningRef = useRef(false);
+  const [archivingIds, setArchivingIds] = useState<string[]>([]);
+  const archivingIdsRef = useRef<Set<string>>(new Set());
+  const [isSavingUniversal, setIsSavingUniversal] = useState(false);
+  const isSavingUniversalRef = useRef(false);
   const linkPreviewReqIdRef = useRef(0);
   const userEditedTitleRef = useRef(false);
   const userEditedDescriptionRef = useRef(false);
@@ -5344,6 +5348,19 @@ export default function App() {
 
   const handleUniversalSaveSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingUniversalRef.current || uploadProgress?.active) return;
+    isSavingUniversalRef.current = true;
+    setIsSavingUniversal(true);
+    try {
+      await runUniversalSaveSubmit(e);
+    } finally {
+      isSavingUniversalRef.current = false;
+      setIsSavingUniversal(false);
+    }
+  };
+
+  const runUniversalSaveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
     if (uploadProgress?.active) return;
 
     const tags = parseTags(saveTagsInput);
@@ -5918,7 +5935,13 @@ export default function App() {
   };
 
   const handleArchiveItemToDrive = async (item: SavedItem): Promise<SavedItem | null> => {
-    if (archivingItemProgress || (driveBgProgress?.active && driveBgProgress.itemId === item.id)) return null;
+    if (
+      archivingIdsRef.current.has(item.id) ||
+      archivingItemProgress ||
+      (driveBgProgress?.active && driveBgProgress.itemId === item.id)
+    ) {
+      return null;
+    }
     if (!authUser?.id) {
       showToast('กรุณาเข้าสู่ระบบก่อนเก็บไฟล์ลง Google Drive');
       return null;
@@ -5941,6 +5964,13 @@ export default function App() {
     const isPrivateLoose = privateLooseItems.some((x) => x.id === item.id);
     const isPrivate = isPrivateLoose || Boolean(ownerBoard?.isPrivate);
 
+    if (isPrivate && !hasActiveVaultKey()) {
+      showToast('กรุณาปลดล็อกพื้นที่ส่วนตัวก่อนเก็บไฟล์ เพื่อเข้ารหัสเป็น .pvault ใน .vault');
+      return null;
+    }
+
+    archivingIdsRef.current.add(item.id);
+    setArchivingIds((prev) => (prev.includes(item.id) ? prev : [...prev, item.id]));
     setArchivingItemProgress({
       current: 1,
       total: Math.max(1, item.mediaItems?.length || 1),
@@ -6029,12 +6059,16 @@ export default function App() {
       showToast(
         result.failedCount > 0
           ? `เก็บ ${result.uploadedCount} สื่อลง Google Drive แล้ว (ข้าม ${result.failedCount} ไฟล์)`
+          : isPrivate
+          ? `เข้ารหัสและเก็บสำเนา ${result.uploadedCount} สื่อลง .vault เรียบร้อย!`
           : `เก็บสำเนา ${result.uploadedCount} สื่อลง Google Drive เรียบร้อย!`
       );
       return updated;
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
-      if (msg === 'DRIVE_NOT_CONNECTED' || msg === 'DRIVE_AUTH_EXPIRED') {
+      if (msg === 'VAULT_LOCKED') {
+        showToast('กรุณาปลดล็อกพื้นที่ส่วนตัวก่อนเก็บไฟล์ เพื่อเข้ารหัสเป็น .pvault ใน .vault');
+      } else if (msg === 'DRIVE_NOT_CONNECTED' || msg === 'DRIVE_AUTH_EXPIRED') {
         setDriveConnected(false);
         showToast('สิทธิ์ Google Drive หมดอายุ กรุณากดเชื่อมต่อใหม่');
       } else {
@@ -6042,6 +6076,8 @@ export default function App() {
       }
       return null;
     } finally {
+      archivingIdsRef.current.delete(item.id);
+      setArchivingIds((prev) => prev.filter((id) => id !== item.id));
       setArchivingItemProgress(null);
     }
   };
@@ -8983,11 +9019,24 @@ export default function App() {
                           <ItemCardActions
                             item={item}
                             canDownload={canDownload}
+                            canArchiveToDrive={
+                              !item.driveFileId &&
+                              !isItemArchivedToDrive(item) &&
+                              Boolean(
+                                (item.url && isCloudDownloadableMediaUrl(item.url) && (item.type === 'video' || item.type === 'audio' || item.type === 'image' || item.type === 'link')) ||
+                                (item.mediaItems && item.mediaItems.some((m) => Boolean(m.url) && !m.driveFileId))
+                              )
+                            }
+                            isArchivingToDrive={
+                              archivingIds.includes(item.id) ||
+                              Boolean(driveBgProgress?.active && driveBgProgress.itemId === item.id)
+                            }
                             studioSend={studioSend}
                             disabledBusy={Boolean(bulkDownload)}
                             onOpenViewer={() => openItemViewer(item, currentLooseList)}
                             onShare={() => openShareDialogForItems([item], item.title, 'item')}
                             onDownload={() => void handleDownloadItems([item], item.title)}
+                            onArchiveToDrive={() => void handleArchiveItemToDrive(item)}
                             onSendStudioOs={() =>
                               void handleSendItemsToMps([item], 'ask', {
                                 sourceBoardId: currentLooseBoardId,
@@ -9979,12 +10028,25 @@ export default function App() {
                           <ItemCardActions
                             item={item}
                             canDownload={canDownload}
+                            canArchiveToDrive={
+                              !item.driveFileId &&
+                              !isItemArchivedToDrive(item) &&
+                              Boolean(
+                                (item.url && isCloudDownloadableMediaUrl(item.url) && (item.type === 'video' || item.type === 'audio' || item.type === 'image' || item.type === 'link')) ||
+                                (item.mediaItems && item.mediaItems.some((m) => Boolean(m.url) && !m.driveFileId))
+                              )
+                            }
+                            isArchivingToDrive={
+                              archivingIds.includes(item.id) ||
+                              Boolean(driveBgProgress?.active && driveBgProgress.itemId === item.id)
+                            }
                             studioSend={studioSend}
                             disabledBusy={Boolean(bulkDownload)}
                             compact={itemViewMode === 'list'}
                             onOpenViewer={() => openItemViewer(item, boardVisibleItems)}
                             onShare={() => openShareDialogForItems([item], item.title, 'item')}
                             onDownload={() => handleDownloadItems([item], item.title)}
+                            onArchiveToDrive={() => void handleArchiveItemToDrive(item)}
                             onSendStudioOs={() =>
                               void handleSendItemsToMps([item], 'ask', {
                                 sourceBoardId: selectedBoard.id,
@@ -10321,9 +10383,9 @@ export default function App() {
               </div>
               <button
                 type="button"
-                disabled={uploadProgress?.active}
+                disabled={isSavingUniversal || uploadProgress?.active}
                 onClick={() => setUniversalSaveOpen(false)}
-                className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/[0.08]"
+                className="p-1.5 rounded-lg text-zinc-400 hover:bg-white/[0.08] disabled:opacity-40"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -10369,55 +10431,50 @@ export default function App() {
               <CustomSelect
                 value={saveTargetBoardId}
                 onChange={(val) => {
-                  if (val === '__unlock_private__') {
-                    openPrivateUnlockInPlace();
-                    return;
-                  }
                   setSaveTargetBoardId(val);
                   setSaveTargetSectionId('');
                 }}
-                options={[
-                  {
-                    value: LOOSE_BOARD_ID,
-                    label: 'หน้าหลัก (นอกบอร์ด)',
-                    sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
-                  },
-                  ...(privateUnlocked || Boolean(state.privatePasscodeHash)
+                options={
+                  nav === 'private' && privateUnlocked
                     ? [
                         {
                           value: PRIVATE_LOOSE_BOARD_ID,
                           label: 'พื้นที่ส่วนตัว (นอกบอร์ด)',
-                          sublabel: privateUnlocked
-                            ? 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว'
-                            : 'หยอดลงพื้นที่ส่วนตัวทันที (ไม่ต้องปลดล็อก)',
+                          sublabel: 'วางเป็นการ์ดเดี่ยวในพื้นที่ส่วนตัว',
                         },
-                      ]
-                    : []),
-                  ...selectableBoards.map((b) => ({
-                    value: b.id,
-                    label: b.title,
-                    sublabel: `${b.isPrivate ? 'ส่วนตัว • ' : ''}${b.items.length} รายการ`,
-                  })),
-                  ...(!privateUnlocked
-                    ? [
+                        ...selectableBoards
+                          .filter((b) => b.isPrivate)
+                          .map((b) => ({
+                            value: b.id,
+                            label: b.title,
+                            sublabel: `ส่วนตัว • ${b.items.length} รายการ`,
+                          })),
                         {
-                          value: '__unlock_private__',
-                          label: state.privatePasscodeHash
-                            ? 'ปลดล็อกเพื่อเลือกบอร์ดส่วนตัว...'
-                            : 'ตั้งรหัสเพื่อใช้พื้นที่ส่วนตัว...',
-                          sublabel: state.privatePasscodeHash
-                            ? 'ใส่รหัสผ่านเพื่อแสดงรายชื่อบอร์ดที่ซ่อนไว้'
-                            : 'ตั้งรหัสผ่านสำหรับพื้นที่ส่วนตัว',
+                          value: '__new__',
+                          label: '+ สร้างบอร์ดส่วนตัวใหม่ตรงนี้...',
                           accent: true,
                         },
                       ]
-                    : []),
-                  {
-                    value: '__new__',
-                    label: '+ สร้างบอร์ดใหม่ตรงนี้...',
-                    accent: true,
-                  },
-                ]}
+                    : [
+                        {
+                          value: LOOSE_BOARD_ID,
+                          label: 'หน้าหลัก (นอกบอร์ด)',
+                          sublabel: 'วางเป็นการ์ดเดี่ยวบนหน้าหลัก',
+                        },
+                        ...selectableBoards
+                          .filter((b) => !b.isPrivate)
+                          .map((b) => ({
+                            value: b.id,
+                            label: b.title,
+                            sublabel: `${b.items.length} รายการ`,
+                          })),
+                        {
+                          value: '__new__',
+                          label: '+ สร้างบอร์ดใหม่ตรงนี้...',
+                          accent: true,
+                        },
+                      ]
+                }
               />
               {saveTargetBoardId === '__new__' && (
                 <input
@@ -10921,7 +10978,7 @@ export default function App() {
             <div className="sticky bottom-0 z-10 -mx-5 sm:-mx-6 px-5 sm:px-6 pt-3 pb-1 mt-2 bg-[#121318]/95 backdrop-blur-md border-t border-white/10 flex justify-end gap-2">
               <button
                 type="button"
-                disabled={uploadProgress?.active}
+                disabled={isSavingUniversal || uploadProgress?.active}
                 onClick={() => setUniversalSaveOpen(false)}
                 className="px-4 py-2 rounded-xl text-[13px] font-medium text-zinc-300 hover:bg-white/10 disabled:opacity-50"
               >
@@ -10930,13 +10987,16 @@ export default function App() {
               <button
                 type="submit"
                 disabled={
+                  isSavingUniversal ||
                   uploadProgress?.active ||
                   (queuedFiles.length === 0 && !saveUrlOrContent.trim() && !saveTitle.trim())
                 }
                 className="px-5 py-2 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[13px] font-semibold shadow-md disabled:opacity-40 inline-flex items-center gap-2"
               >
-                {uploadProgress?.active && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                {queuedFiles.length > 1
+                {(isSavingUniversal || uploadProgress?.active) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {isSavingUniversal || uploadProgress?.active
+                  ? 'กำลังบันทึก...'
+                  : queuedFiles.length > 1
                   ? `บันทึกทั้งหมด (${queuedFiles.length} ไฟล์)`
                   : 'บันทึกเลย'}
               </button>

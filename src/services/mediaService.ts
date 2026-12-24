@@ -752,7 +752,10 @@ export async function archiveItemMediaToDrive(
     if (!canUseRailwayCloud || !item.url) return null;
     const isAudio = item.type === 'audio' || isAudioPlatformUrl(item.url);
     const mode: 'mp4' | 'mp3' = isAudio ? 'mp3' : 'mp4';
-    const shouldEncrypt = Boolean(driveFolder?.isPrivate && hasActiveVaultKey());
+    if (driveFolder?.isPrivate && !hasActiveVaultKey()) {
+      throw new Error('VAULT_LOCKED');
+    }
+    const shouldEncrypt = Boolean(driveFolder?.isPrivate);
 
     onProgress?.({
       current: 1,
@@ -764,7 +767,9 @@ export async function archiveItemMediaToDrive(
 
     if (shouldEncrypt) {
       const fetched = await downloadUrlBlobViaRailway(item.url, { mode, quality: '1080' });
-      if (!fetched) return null;
+      if (!fetched) {
+        throw new Error('VAULT_CLOUD_DOWNLOAD_FAILED');
+      }
       const rawFile = new File([fetched.blob], fetched.filename, { type: fetched.mimeType });
       const storageFile = await encryptFileForVault(rawFile);
       const localId = `${item.id}_cloud_media`;
@@ -926,7 +931,14 @@ export async function archiveItemMediaToDrive(
     try {
       const rwArchived = await runRailwayCloudArchive();
       if (rwArchived) return rwArchived;
-    } catch {
+    } catch (err) {
+      if (err instanceof Error && err.message === 'VAULT_LOCKED') {
+        throw err;
+      }
+      // If private Vault encryption download failed, never fall through to unencrypted upload
+      if (driveFolder?.isPrivate) {
+        return { updatedItem: item, uploadedCount: 0, failedCount: 1, driveFolderId: resolvedFolderId };
+      }
       // Fall through to legacy browser-proxy slide archive if slides exist
       if (slides.length === 0) {
         return { updatedItem: item, uploadedCount: 0, failedCount: 1, driveFolderId: resolvedFolderId };
