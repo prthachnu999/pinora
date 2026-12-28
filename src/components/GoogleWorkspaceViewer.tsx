@@ -68,6 +68,14 @@ const KIND_META: Record<
   },
 };
 
+function formatQuestionHeading(num: number, title: string): string {
+  // Avoid "1. 1. เพศ" when the Google Form question title already starts with a number.
+  if (/^\s*(?:\d+|[๐-๙]+)(?:\.(?:\d+|[๐-๙]+))*\s*[.)]?\s+/.test(title)) {
+    return title;
+  }
+  return `${num}. ${title}`;
+}
+
 export function GoogleWorkspaceViewer({
   kind,
   resourceId,
@@ -384,7 +392,7 @@ export function GoogleWorkspaceViewer({
                       >
                         <div>
                           <div className="text-[13.5px] font-semibold text-zinc-100">
-                            {entry.number}. {entry.title}
+                            {formatQuestionHeading(entry.number, entry.title)}
                           </div>
                           {entry.description && (
                             <div className="text-[12px] text-zinc-400 mt-0.5">
@@ -431,7 +439,7 @@ export function GoogleWorkspaceViewer({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="text-[13.5px] font-semibold text-zinc-100">
-                          {entry.number}. {entry.title}
+                          {formatQuestionHeading(entry.number, entry.title)}
                           {entry.required && <span className="text-rose-400 ml-1">*</span>}
                         </div>
                         <span className="shrink-0 px-2 py-0.5 rounded-full bg-white/[0.06] text-zinc-400 text-[10.5px]">

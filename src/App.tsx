@@ -178,6 +178,7 @@ import {
 } from './components/FloatingBoardWindows';
 import { CustomSelect, type CustomSelectOption } from './components/CustomSelect';
 import { SmartThumb } from './components/SmartThumb';
+import { WorkspaceCardPreview } from './components/WorkspaceCardPreview';
 import type {
   Board,
   BoardLayout,
@@ -1709,25 +1710,29 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [viewerItem, confirmDelete, privateModalMode, editingItem, editingBoard, storageModalOpen, universalSaveOpen, uploadProgress?.active, createBoardOpen, authModalOpen, profileEditOpen, selectedBoardId, workspaceOpen]);
 
-  const handleGoogleLogin = async () => {
+  const handleGoogleLogin = async (scopeMode: 'basic' | 'workspace' = 'basic') => {
     if (!supabase) {
       setAuthModalOpen(true);
       return;
     }
     setAuthLoading(true);
     setAuthError(null);
+    const scopes =
+      scopeMode === 'workspace'
+        ? [
+            'https://www.googleapis.com/auth/drive.file',
+            'https://www.googleapis.com/auth/spreadsheets.readonly',
+            'https://www.googleapis.com/auth/forms.body.readonly',
+            'https://www.googleapis.com/auth/forms.responses.readonly',
+            'https://www.googleapis.com/auth/documents.readonly',
+            'https://www.googleapis.com/auth/presentations.readonly',
+          ].join(' ')
+        : 'https://www.googleapis.com/auth/drive.file';
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
         redirectTo: `${window.location.origin}${window.location.pathname}`,
-        scopes: [
-          'https://www.googleapis.com/auth/drive.file',
-          'https://www.googleapis.com/auth/spreadsheets.readonly',
-          'https://www.googleapis.com/auth/forms.body.readonly',
-          'https://www.googleapis.com/auth/forms.responses.readonly',
-          'https://www.googleapis.com/auth/documents.readonly',
-          'https://www.googleapis.com/auth/presentations.readonly',
-        ].join(' '),
+        scopes,
         queryParams: {
           access_type: 'offline',
           prompt: 'consent',
@@ -8093,7 +8098,7 @@ export default function App() {
                         type="button"
                         onClick={() => {
                           setGoogleSyncMenuOpen(false);
-                          void handleGoogleLogin();
+                          void handleGoogleLogin('workspace');
                         }}
                         className="w-full px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                       >
@@ -9698,7 +9703,7 @@ export default function App() {
                                 </div>
                               );
                             }
-                            return (
+                            const fallbackBox = (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -9746,6 +9751,22 @@ export default function App() {
                                 )}
                               </button>
                             );
+                            if (!isListLoose && item.type === 'link') {
+                              return (
+                                <WorkspaceCardPreview
+                                  item={item}
+                                  userId={authUser?.id}
+                                  compact={looseCardSize === 'sm'}
+                                  onClick={(e) => {
+                                    if (looseSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                                    e.stopPropagation();
+                                    openItemViewer(item, currentLooseList);
+                                  }}
+                                  fallback={fallbackBox}
+                                />
+                              );
+                            }
+                            return fallbackBox;
                           })()}
                           <div className={isListLoose ? 'min-w-0 flex-1' : ''}>
                           <div className="flex items-center justify-between gap-2 mb-1">
@@ -11892,7 +11913,7 @@ export default function App() {
                     <button
                       type="button"
                       disabled={authLoading}
-                      onClick={handleGoogleLogin}
+                      onClick={() => void handleGoogleLogin('basic')}
                       className="w-full py-2 px-3 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 font-semibold text-[12.5px] flex items-center justify-center gap-2"
                     >
                       <GoogleIcon className="w-4 h-4" />
@@ -11958,7 +11979,7 @@ export default function App() {
                 <button
                   type="button"
                   disabled={authLoading}
-                  onClick={handleGoogleLogin}
+                  onClick={() => void handleGoogleLogin('basic')}
                   className="w-full py-3 px-4 rounded-xl bg-white border border-white/20 hover:bg-zinc-200 text-zinc-950 font-semibold text-[14px] flex items-center justify-center gap-2.5 shadow-sm transition-all"
                 >
                   <GoogleIcon className="w-5 h-5" />
@@ -12719,7 +12740,7 @@ export default function App() {
             userId={authUser?.id}
             previewFile={viewerPreviewFile}
             driveConnected={driveConnected}
-            onReconnectGoogle={() => void handleGoogleLogin()}
+            onReconnectGoogle={() => void handleGoogleLogin('workspace')}
             archivingProgress={
               archivingItemProgress ||
               (viewerItem && driveBgProgress?.active && driveBgProgress.itemId === viewerItem.id
