@@ -177,6 +177,23 @@ export function getWebAppDisplayInfo(urlStr: string): { siteName: string; subtit
   }
 }
 
+export function getGoogleFormEmbedUrl(urlStr?: string | null): string | null {
+  if (!urlStr || !/^https?:\/\//i.test(urlStr)) return null;
+  try {
+    const parsed = new URL(urlStr);
+    if (
+      parsed.hostname.toLowerCase() === 'docs.google.com' &&
+      /^\/forms\/d\/e\/[^/]+\/viewform\/?$/i.test(parsed.pathname)
+    ) {
+      parsed.searchParams.set('embedded', 'true');
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function detectPlatformFromUrl(urlStr: string): string {
   try {
     const h = new URL(urlStr).hostname.toLowerCase();

@@ -53,6 +53,7 @@ import {
   buildMediaProxyUrl,
   detectPlatformFromUrl,
   fetchLinkPreview,
+  getGoogleFormEmbedUrl,
   getPlatformDisplayName,
   getWebAppDisplayInfo,
   isNonMediaWebAppUrl,
@@ -2151,6 +2152,51 @@ export function MediaViewerModal({
             )}
           </div>
         ) : isExternalWebItem ? (() => {
+          const formEmbedUrl = getGoogleFormEmbedUrl(item.url);
+          if (formEmbedUrl && item.url) {
+            return (
+              <div
+                data-viewer-ui="true"
+                onClick={(e) => e.stopPropagation()}
+                className="relative z-10 w-full max-w-5xl h-[82vh] flex flex-col gap-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121318]/90 border border-white/10 text-[12px] text-zinc-300">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-400/30 text-violet-300 text-[10.5px] font-bold tracking-wide shrink-0">
+                      Google Forms
+                    </span>
+                    <span className="truncate text-zinc-200 font-medium">
+                      {item.title}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onCopy(item.url!, 'คัดลอกลิงก์แล้ว')}
+                      className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      คัดลอกลิงก์
+                    </button>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      เปิดใน Google Forms
+                    </a>
+                  </div>
+                </div>
+                <iframe
+                  src={formEmbedUrl}
+                  title={item.title}
+                  className="w-full flex-1 rounded-2xl border border-white/15 bg-white"
+                />
+              </div>
+            );
+          }
           const isWebAppLink = Boolean(item.url && isNonMediaWebAppUrl(item.url));
           const webAppInfo = isWebAppLink && item.url ? getWebAppDisplayInfo(item.url) : null;
           return (
