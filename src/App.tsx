@@ -2394,26 +2394,70 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.boards, state.looseItems, state.privateLooseItems, authUser?.id, driveConnected]);
 
-  // One-shot cleanup for Google Workspace / web-app link cards polluted by earlier media scraping
-  // (removes bogus gstatic flag icons / multi-slide scraped app icons without touching any boards).
+  // One-shot cleanup for Google Workspace / web-app link cards polluted by earlier media scraping.
+  // Deletes orphaned scraped Drive files so syncDriveFiles never re-imports them as duplicate cards,
+  // and clears mediaItems/thumbnail/fileSizeMB/driveFileId/localMediaId on the link card itself.
   useEffect(() => {
     const allItems = [
       ...state.boards.flatMap((b) => b.items),
       ...(state.looseItems ?? []),
       ...(state.privateLooseItems ?? []),
     ];
+    const dirtyItems: SavedItem[] = [];
     const dirtyIds = new Set<string>();
     for (const it of allItems) {
       if (it.type !== 'link' || !it.url || !isNonMediaWebAppUrl(it.url)) continue;
       if (cleanedWebAppLinkIdsRef.current.has(it.id)) continue;
       const hasPollutedSlides = Boolean(it.mediaItems && it.mediaItems.length > 0);
       const hasFlagThumb = Boolean(it.thumbnail && it.thumbnail.includes('gstatic.com/i18n/flags'));
-      if (hasPollutedSlides || hasFlagThumb) {
+      const hasLingeringFileMeta = Boolean(it.fileSizeMB || it.driveFileId || it.localMediaId);
+      if (hasPollutedSlides || hasFlagThumb || hasLingeringFileMeta) {
+        dirtyItems.push(it);
         dirtyIds.add(it.id);
         cleanedWebAppLinkIdsRef.current.add(it.id);
       }
     }
     if (dirtyIds.size === 0) return;
+
+    const orphanedDriveIds = Array.from(
+      new Set(
+        dirtyItems.flatMap((it) => {
+          const ids: string[] = [];
+          if (it.driveFileId) ids.push(it.driveFileId);
+          for (const m of it.mediaItems ?? []) {
+            if (m.driveFileId) ids.push(m.driveFileId);
+          }
+          return ids;
+        })
+      )
+    );
+    const localIdsToDelete = dirtyItems
+      .map((it) => it.localMediaId)
+      .filter((id): id is string => Boolean(id));
+
+    if (orphanedDriveIds.length > 0 && authUser?.id) {
+      void (async () => {
+        let token = getDriveToken(authUser.id) || (await refreshDriveTokenFromServer(authUser.id));
+        if (!token) return;
+        for (const fid of orphanedDriveIds) {
+          if (!token) break;
+          try {
+            await deleteDriveFile(fid, token);
+          } catch (err) {
+            if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+              token = await refreshDriveTokenFromServer(authUser.id);
+              if (token) {
+                await deleteDriveFile(fid, token).catch(() => false);
+              }
+            }
+          }
+        }
+      })();
+    }
+    for (const lid of localIdsToDelete) {
+      void deleteLocalBlob(lid);
+    }
+
     const sanitize = (it: SavedItem): SavedItem => {
       if (!dirtyIds.has(it.id) || !it.url) return it;
       const info = getWebAppDisplayInfo(it.url);
@@ -2421,6 +2465,9 @@ export default function App() {
         ...it,
         mediaItems: undefined,
         thumbnail: undefined,
+        fileSizeMB: undefined,
+        driveFileId: undefined,
+        localMediaId: undefined,
         subtitle: info.siteName,
       };
     };
@@ -2431,7 +2478,7 @@ export default function App() {
       privateLooseItems: (prev.privateLooseItems ?? []).map(sanitize),
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.boards, state.looseItems, state.privateLooseItems]);
+  }, [state.boards, state.looseItems, state.privateLooseItems, authUser?.id, driveConnected]);
 
   // Dedicated background auto-archive for unarchived social/web link media into Google Drive.
   // Runs independently so calling updateState() (which flips syncStatus to 'syncing') NEVER aborts the queue!
@@ -9218,7 +9265,11 @@ export default function App() {
                                 <FileText className="w-6 h-6" />
                               )}
                               <span className="text-[11px]">
-                                {item.fileSizeMB ? formatStorageMB(item.fileSizeMB) : 'แตะเพื่อเปิดดู'}
+                                {item.type === 'link'
+                                  ? item.subtitle || 'แตะเพื่อเปิดดู'
+                                  : item.fileSizeMB
+                                  ? formatStorageMB(item.fileSizeMB)
+                                  : 'แตะเพื่อเปิดดู'}
                               </span>
                             </button>
                           )}

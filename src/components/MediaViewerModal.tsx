@@ -54,6 +54,8 @@ import {
   detectPlatformFromUrl,
   fetchLinkPreview,
   getPlatformDisplayName,
+  getWebAppDisplayInfo,
+  isNonMediaWebAppUrl,
   shouldProxyMediaUrl,
 } from '../services/linkPreviewService';
 import { SmartThumb } from './SmartThumb';
@@ -337,7 +339,8 @@ export function MediaViewerModal({
       // Auto-extract media once for older saved links that don't have mediaItems yet
       const hasYt = Boolean(extractYouTubeId(item.url));
       const hasSavedMedia = Boolean(item.mediaItems && item.mediaItems.length > 0);
-      if (!hasYt && !hasSavedMedia && !autoExtractedIdsRef.current.has(item.id)) {
+      const isWebApp = isNonMediaWebAppUrl(item.url);
+      if (!hasYt && !hasSavedMedia && !isWebApp && !autoExtractedIdsRef.current.has(item.id)) {
         autoExtractedIdsRef.current.add(item.id);
         let cancelledAuto = false;
         setExtractingLive(true);
@@ -2147,13 +2150,16 @@ export function MediaViewerModal({
               </div>
             )}
           </div>
-        ) : isExternalWebItem ? (
+        ) : isExternalWebItem ? (() => {
+          const isWebAppLink = Boolean(item.url && isNonMediaWebAppUrl(item.url));
+          const webAppInfo = isWebAppLink && item.url ? getWebAppDisplayInfo(item.url) : null;
+          return (
           /* Rich Link / Social Post Card (fixes broken video/file screen for saved links!) */
           <div
             onClick={(e) => e.stopPropagation()}
             className="relative z-10 w-full max-w-xl bg-[#121318] border border-white/15 rounded-2xl overflow-hidden shadow-2xl select-text"
           >
-            {item.thumbnail && (
+            {item.thumbnail && !isWebAppLink && (
               <div className="w-full max-h-[42vh] bg-zinc-950 overflow-hidden flex items-center justify-center border-b border-white/10">
                 <SmartThumb
                   src={item.thumbnail}
@@ -2166,7 +2172,7 @@ export function MediaViewerModal({
             <div className="p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-zinc-200 text-[11px] font-semibold">
-                  {platformName || 'ลิงก์เว็บ'}
+                  {webAppInfo?.siteName || platformName || 'ลิงก์เว็บ'}
                 </span>
                 <span className="text-[11.5px] text-zinc-500">{item.createdAt}</span>
               </div>
@@ -2177,6 +2183,11 @@ export function MediaViewerModal({
                 {(item.subtitle || item.content) && (
                   <p className="text-[13px] text-zinc-300 mt-2 whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">
                     {item.subtitle || item.content}
+                  </p>
+                )}
+                {isWebAppLink && item.url && (
+                  <p className="text-[12px] text-zinc-400 mt-2 break-all">
+                    {item.url}
                   </p>
                 )}
               </div>
@@ -2192,7 +2203,7 @@ export function MediaViewerModal({
                   ))}
                 </div>
               )}
-              {extractNotice && (
+              {!isWebAppLink && extractNotice && (
                 <p className="text-[12px] text-amber-300 bg-amber-500/10 border border-amber-400/20 rounded-xl px-3 py-2">
                   {extractNotice}
                 </p>
@@ -2206,28 +2217,40 @@ export function MediaViewerModal({
                     className="px-5 py-2.5 rounded-xl bg-white text-zinc-950 font-semibold text-[13px] hover:bg-zinc-200 inline-flex items-center gap-2"
                   >
                     <ExternalLink className="w-4 h-4" />
-                    เปิดโพสต์ต้นฉบับ
+                    {webAppInfo ? `เปิดใน ${webAppInfo.siteName}` : 'เปิดโพสต์ต้นฉบับ'}
                   </a>
                 )}
-                {item.url && (
+                {isWebAppLink && item.url ? (
                   <button
                     type="button"
-                    disabled={extractingLive}
-                    onClick={() => void handleExtractLiveMedia()}
-                    className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[13px] inline-flex items-center gap-2 disabled:opacity-60"
+                    onClick={() => onCopy(item.url!, 'คัดลอกลิงก์แล้ว')}
+                    className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[13px] inline-flex items-center gap-2"
                   >
-                    {extractingLive ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Layers className="w-4 h-4" />
-                    )}
-                    {extractingLive ? 'กำลังดึงรูป/วิดีโอ...' : 'ดึงรูป / วิดีโอจากโพสต์นี้'}
+                    <Copy className="w-4 h-4" />
+                    คัดลอกลิงก์
                   </button>
+                ) : (
+                  item.url && (
+                    <button
+                      type="button"
+                      disabled={extractingLive}
+                      onClick={() => void handleExtractLiveMedia()}
+                      className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[13px] inline-flex items-center gap-2 disabled:opacity-60"
+                    >
+                      {extractingLive ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Layers className="w-4 h-4" />
+                      )}
+                      {extractingLive ? 'กำลังดึงรูป/วิดีโอ...' : 'ดึงรูป / วิดีโอจากโพสต์นี้'}
+                    </button>
+                  )
                 )}
               </div>
             </div>
           </div>
-        ) : (
+          );
+        })() : (
           <div className="w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-8 text-center space-y-4">
             <div className="w-14 h-14 rounded-2xl bg-white/10 text-zinc-200 flex items-center justify-center mx-auto">
               {item.type === 'video' ? <Film className="w-7 h-7" /> : <FileText className="w-7 h-7" />}
