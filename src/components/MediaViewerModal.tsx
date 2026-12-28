@@ -2382,18 +2382,25 @@ export function MediaViewerModal({
                         </div>
                         <div className="space-y-1.5">
                           <h4 className="text-[15px] font-bold text-white">
-                            {sheetError.code === 'SCOPE_INSUFFICIENT' || sheetError.code === 'AUTH_REQUIRED'
-                              ? 'ต้องอนุมัติสิทธิ์อ่าน Google Sheets'
+                            {sheetError.code === 'SCOPE_INSUFFICIENT' ||
+                            sheetError.code === 'AUTH_REQUIRED' ||
+                            sheetError.code === 'NOT_FOUND'
+                              ? 'ต้องเชื่อมต่อ Google ใหม่เพื่อเปิดสิทธิ์อ่าน Sheets'
                               : sheetError.code === 'API_DISABLED'
                               ? 'ยังไม่ได้เปิดใช้งาน Google Sheets API'
                               : 'ไม่สามารถโหลดตารางได้'}
                           </h4>
                           <p className="text-[12.5px] text-zinc-400 leading-relaxed">
-                            {sheetError.message}
+                            {sheetError.code === 'NOT_FOUND'
+                              ? 'โทเคนเดิมของ Pinora มีสิทธิ์เฉพาะไฟล์ที่แอปสร้างเอง (drive.file) จึงมองไม่เห็นไฟล์ Sheets นี้ กดปุ่มด้านล่างเพื่อเชื่อมต่อ Google ใหม่ 1 ครั้งและอนุมัติสิทธิ์อ่าน Google Sheets'
+                              : sheetError.message}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                          {(sheetError.code === 'SCOPE_INSUFFICIENT' || sheetError.code === 'AUTH_REQUIRED') &&
+                          {(sheetError.code === 'SCOPE_INSUFFICIENT' ||
+                            sheetError.code === 'AUTH_REQUIRED' ||
+                            sheetError.code === 'NOT_FOUND' ||
+                            sheetError.code === 'FORBIDDEN') &&
                             onReconnectGoogle && (
                               <button
                                 type="button"
@@ -2401,7 +2408,7 @@ export function MediaViewerModal({
                                 className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-[12.5px] inline-flex items-center gap-1.5"
                               >
                                 <RefreshCw className="w-4 h-4" />
-                                เชื่อมต่อ Google เพื่อเปิดสิทธิ์อ่าน Sheets
+                                เชื่อมต่อ Google ใหม่เพื่อเปิดสิทธิ์อ่าน Sheets
                               </button>
                             )}
                           {sheetError.code === 'API_DISABLED' && sheetError.activationUrl && (
