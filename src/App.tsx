@@ -1713,8 +1713,14 @@ export default function App() {
       provider: 'google',
       options: {
         redirectTo: `${window.location.origin}${window.location.pathname}`,
-        scopes:
-          'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets.readonly',
+        scopes: [
+          'https://www.googleapis.com/auth/drive.file',
+          'https://www.googleapis.com/auth/spreadsheets.readonly',
+          'https://www.googleapis.com/auth/forms.body.readonly',
+          'https://www.googleapis.com/auth/forms.responses.readonly',
+          'https://www.googleapis.com/auth/documents.readonly',
+          'https://www.googleapis.com/auth/presentations.readonly',
+        ].join(' '),
         queryParams: {
           access_type: 'offline',
           prompt: 'consent',

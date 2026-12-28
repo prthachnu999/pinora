@@ -206,6 +206,43 @@ export function extractGoogleSheetId(urlStr?: string | null): string | null {
   }
 }
 
+export function extractGoogleFormEditId(urlStr?: string | null): string | null {
+  if (!urlStr || !/^https?:\/\//i.test(urlStr)) return null;
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.hostname.toLowerCase() !== 'docs.google.com') return null;
+    const match = parsed.pathname.match(/^\/forms\/d\/([a-zA-Z0-9_-]+)/i);
+    if (!match?.[1] || match[1].toLowerCase() === 'e') return null;
+    return match[1];
+  } catch {
+    return null;
+  }
+}
+
+export function extractGoogleDocId(urlStr?: string | null): string | null {
+  if (!urlStr || !/^https?:\/\//i.test(urlStr)) return null;
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.hostname.toLowerCase() !== 'docs.google.com') return null;
+    const match = parsed.pathname.match(/^\/document\/d\/([a-zA-Z0-9_-]+)/i);
+    return match?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractGoogleSlidesId(urlStr?: string | null): string | null {
+  if (!urlStr || !/^https?:\/\//i.test(urlStr)) return null;
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.hostname.toLowerCase() !== 'docs.google.com') return null;
+    const match = parsed.pathname.match(/^\/presentation\/d\/([a-zA-Z0-9_-]+)/i);
+    return match?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
 export function detectPlatformFromUrl(urlStr: string): string {
   try {
     const h = new URL(urlStr).hostname.toLowerCase();

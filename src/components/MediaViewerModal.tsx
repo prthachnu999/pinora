@@ -52,10 +52,14 @@ import {
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { MarkdownPreview } from './MarkdownPreview';
 import { AiAssistantModal } from './AiAssistantModal';
+import { GoogleWorkspaceViewer } from './GoogleWorkspaceViewer';
 import {
   buildMediaProxyUrl,
   detectPlatformFromUrl,
+  extractGoogleDocId,
+  extractGoogleFormEditId,
   extractGoogleSheetId,
+  extractGoogleSlidesId,
   fetchLinkPreview,
   getGoogleFormEmbedUrl,
   getPlatformDisplayName,
@@ -2482,6 +2486,45 @@ export function MediaViewerModal({
                   )}
                 </div>
               </div>
+            );
+          }
+          const formEditId = extractGoogleFormEditId(item.url);
+          if (formEditId) {
+            return (
+              <GoogleWorkspaceViewer
+                kind="form"
+                resourceId={formEditId}
+                item={item}
+                userId={userId}
+                onCopy={onCopy}
+                onReconnectGoogle={onReconnectGoogle}
+              />
+            );
+          }
+          const docId = extractGoogleDocId(item.url);
+          if (docId) {
+            return (
+              <GoogleWorkspaceViewer
+                kind="doc"
+                resourceId={docId}
+                item={item}
+                userId={userId}
+                onCopy={onCopy}
+                onReconnectGoogle={onReconnectGoogle}
+              />
+            );
+          }
+          const slidesId = extractGoogleSlidesId(item.url);
+          if (slidesId) {
+            return (
+              <GoogleWorkspaceViewer
+                kind="slides"
+                resourceId={slidesId}
+                item={item}
+                userId={userId}
+                onCopy={onCopy}
+                onReconnectGoogle={onReconnectGoogle}
+              />
             );
           }
           const isWebAppLink = Boolean(item.url && isNonMediaWebAppUrl(item.url));
