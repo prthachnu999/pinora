@@ -251,6 +251,9 @@ export async function cacheDriveThumbnailFromUrl(
   thumbUrl: string
 ): Promise<Blob | null> {
   if (!driveFileId || !thumbUrl || !/^https?:\/\//i.test(thumbUrl)) return null;
+  // Never fetch() googleusercontent.com URLs — they block cross-origin fetch with CORS errors.
+  // Normal <img> tags render them cleanly without console errors.
+  if (thumbUrl.includes('googleusercontent.com')) return null;
   try {
     const res = await fetch(thumbUrl);
     if (!res.ok) return null;

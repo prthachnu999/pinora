@@ -119,6 +119,9 @@ export function MediaViewerModal({
   const [textPreviewTruncated, setTextPreviewTruncated] = useState(false);
   const [markdownViewMode, setMarkdownViewMode] = useState<'preview' | 'raw'>('preview');
   const [shortcutExtractedUrl, setShortcutExtractedUrl] = useState<string | null>(null);
+  const [docxLoading, setDocxLoading] = useState(false);
+  const [docxError, setDocxError] = useState(false);
+  const docxContainerRef = useRef<HTMLDivElement | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -380,29 +383,11 @@ export function MediaViewerModal({
     let cancelled = false;
     const controller = new AbortController();
 
-    const isItemPdf =
-      item.mimeType === 'application/pdf' ||
-      item.fileName?.toLowerCase().endsWith('.pdf') ||
-      item.title.toLowerCase().endsWith('.pdf');
-    const isItemOfficePreview = Boolean(
-      !isItemPdf &&
-        !isAudioItem(item) &&
-        isOfficeDocumentItem(item) &&
-        item.driveFileId &&
-        !item.isEncrypted &&
-        !previewFile
-    );
-
-    if (isItemOfficePreview) {
-      // Show Google Drive Preview iframe immediately without blocking on full blob download
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
+    setLoading(true);
     resolvePlayableMediaUrl(item, userId, {
       signal: controller.signal,
       onProgress: (pct, loadedMB, totalMB) => {
-        if (!cancelled && !isItemOfficePreview) {
+        if (!cancelled) {
           setDownloadProgress({ pct, loadedMB, totalMB });
         }
       },
@@ -424,9 +409,7 @@ export function MediaViewerModal({
           setDriveFallbackUrl(null);
           setDownloadProgress(null);
           setLoading(false);
-          if (!isItemOfficePreview) {
-            setVideoError(true);
-          }
+          setVideoError(true);
         }
       });
 
@@ -542,6 +525,49 @@ export function MediaViewerModal({
       cancelled = true;
     };
   }, [itemId, mediaUrl, isHostedLocalOrCloudFile, item, onUpdateItem, previewFile, userId]);
+
+  // Render .docx files directly client-side using docx-preview (works offline, in Vault, zero 401 errors)
+  useEffect(() => {
+    setDocxError(false);
+    setDocxLoading(false);
+    const el = docxContainerRef.current;
+    if (el) el.innerHTML = '';
+    if (!item || !mediaUrl || !isHostedLocalOrCloudFile) return;
+    const isItemDocx =
+      !(item.mimeType === 'application/pdf' || item.fileName?.toLowerCase().endsWith('.pdf')) &&
+      !isAudioItem(item) &&
+      ((item.fileName || item.title || '').toLowerCase().endsWith('.docx') ||
+        (item.mimeType || '').toLowerCase().includes('officedocument.wordprocessingml'));
+    if (!isItemDocx) return;
+
+    let cancelled = false;
+    setDocxLoading(true);
+    void (async () => {
+      try {
+        const res = await fetch(mediaUrl);
+        if (!res.ok) throw new Error('DOCX_FETCH_FAILED');
+        const blob = await res.blob();
+        if (cancelled || !docxContainerRef.current) return;
+        const { renderAsync } = await import('docx-preview');
+        if (cancelled || !docxContainerRef.current) return;
+        docxContainerRef.current.innerHTML = '';
+        await renderAsync(blob, docxContainerRef.current, undefined, {
+          inWrapper: true,
+          ignoreWidth: false,
+          ignoreHeight: false,
+          className: 'pinora-docx',
+        });
+      } catch {
+        if (!cancelled) setDocxError(true);
+      } finally {
+        if (!cancelled) setDocxLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, mediaUrl, isHostedLocalOrCloudFile, item]);
 
   // Real-time low-res canvas ambient glow synced to live video frames (~20fps, <0.1ms/frame)
   const isPlayingHtmlVideo = Boolean(
@@ -832,8 +858,10 @@ export function MediaViewerModal({
     item.title.toLowerCase().endsWith('.pdf');
   const isAudio = isAudioItem(item);
   const isOfficeDoc = !isPdf && !isAudio && isOfficeDocumentItem(item);
-  const canUseDriveOfficePreview = Boolean(
-    isOfficeDoc && item.driveFileId && !item.isEncrypted && !previewFile
+  const isDocx = Boolean(
+    isOfficeDoc &&
+      ((item.fileName || item.title || '').toLowerCase().endsWith('.docx') ||
+        (item.mimeType || '').toLowerCase().includes('officedocument.wordprocessingml'))
   );
   const isShortcut = !isPdf && !isAudio && !isOfficeDoc && isShortcutFile(item);
   const isMarkdown = !isPdf && !isAudio && !isOfficeDoc && !isShortcut && isMarkdownItem(item);
@@ -1074,225 +1102,83 @@ export function MediaViewerModal({
           </div>
         </div>
 
-        {/* Desktop Toolbar */}
-        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
+        {/* Clean Unified Toolbar (never overflows or overlaps across desktop & mobile) */}
+        <div className="flex items-center gap-1.5 shrink-0">
           {canZoomCurrentView && (
-            <div className="flex items-center gap-1 bg-white/10 rounded-xl px-1.5 py-1 border border-white/10 mr-1">
+            <div className="hidden lg:flex items-center gap-0.5 bg-white/10 rounded-xl px-1 py-1 border border-white/10 mr-0.5">
               <button
                 type="button"
                 aria-label="ซูมออก"
                 onClick={() => applyZoom(zoom / 1.25)}
-                className="p-1.5 rounded-lg text-zinc-200 hover:bg-white/15"
+                className="p-1 rounded-lg text-zinc-200 hover:bg-white/15"
               >
-                <ZoomOut className="w-4 h-4" />
+                <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="text-[12px] font-medium text-zinc-100 w-12 text-center tabular-nums">
+              <span className="text-[11.5px] font-medium text-zinc-100 w-10 text-center tabular-nums">
                 {Math.round(zoom * 100)}%
               </span>
               <button
                 type="button"
                 aria-label="ซูมเข้า"
                 onClick={() => applyZoom(zoom * 1.25)}
-                className="p-1.5 rounded-lg text-zinc-200 hover:bg-white/15"
+                className="p-1 rounded-lg text-zinc-200 hover:bg-white/15"
               >
-                <ZoomIn className="w-4 h-4" />
+                <ZoomIn className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
                 aria-label="รีเซ็ตซูม"
                 onClick={resetView}
-                className="p-1.5 rounded-lg text-zinc-300 hover:bg-white/15"
+                className="p-1 rounded-lg text-zinc-300 hover:bg-white/15"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
           )}
 
-          {(item.type === 'image' || item.type === 'video' || Boolean(item.thumbnail) || Boolean(activeSlide)) && (
-            <button
-              type="button"
-              onClick={toggleAmbient}
-              title={ambientEnabled ? 'ปิดแสงบรรยากาศรอบจอ (Ambient Light)' : 'เปิดแสงบรรยากาศรอบจอ (Ambient Light)'}
-              className={`inline-flex px-3 py-1.5 rounded-xl text-[12px] font-medium items-center gap-1.5 border transition-colors ${
-                ambientEnabled
-                  ? 'bg-amber-400/15 border-amber-300/35 text-amber-200 hover:bg-amber-400/25'
-                  : 'bg-white/10 border-transparent text-zinc-400 hover:bg-white/15 hover:text-zinc-200'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">แสงรอบจอ</span>
-            </button>
-          )}
-
           {aiMediaKind && !previewFile && onOpenAiSettings && (
             <button
               type="button"
               onClick={() => setAiModalOpen(true)}
               title="ใช้ Pinora AI วิเคราะห์ / ถอดเสียง / สรุปไฟล์นี้"
               aria-label="Pinora AI"
-              className="px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+              className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-[12px] font-semibold inline-flex items-center gap-1 transition-colors"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>AI</span>
             </button>
           )}
 
-          {onEdit && !previewFile && (
-            <button
-              type="button"
-              aria-label="แก้ไขหรือย้าย"
-              onClick={() => onEdit(item)}
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>แก้ไข / ย้าย</span>
-            </button>
-          )}
-
-          {(item.url || item.content) && !(activeSlide && item.url && /^https?:\/\//i.test(item.url)) && (
-            <button
-              type="button"
-              aria-label="คัดลอก"
-              onClick={handleSmartCopy}
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>คัดลอก</span>
-            </button>
-          )}
-
-          {!previewFile && (() => {
-            if (activeMediaItems.length > 0 && !allSlidesArchivedToDrive) {
-              if (!onArchiveToDrive) return null;
-              return (
-                <button
-                  type="button"
-                  disabled={Boolean(archivingProgress)}
-                  title={
-                    driveConnected
-                      ? `เก็บสำเนาสื่อจริง (${activeMediaItems.length} ไฟล์) ลง Google Drive`
-                      : 'เชื่อมต่อ Google Drive ก่อนเพื่อเก็บสำเนาไฟล์ถาวร'
-                  }
-                  aria-label="เก็บลง Drive"
-                  onClick={async () => {
-                    const targetItem: SavedItem =
-                      liveMediaItems && liveMediaItems.length > 0
-                        ? { ...item, mediaItems: liveMediaItems }
-                        : item;
-                    const updated = await onArchiveToDrive(targetItem);
-                    if (updated?.mediaItems) {
-                      setLiveMediaItems(updated.mediaItems);
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-sky-200 text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-60 transition-colors"
-                >
-                  {archivingProgress ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span className="tabular-nums">
-                        {archivingProgress.phase === 'downloading'
-                          ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
-                          : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <CloudUpload className="w-3.5 h-3.5" />
-                      <span>เก็บลง Drive</span>
-                    </>
-                  )}
-                </button>
-              );
-            }
-
-            if (currentDriveFileId) {
-              return (
-                <a
-                  href={`https://drive.google.com/file/d/${currentDriveFileId}/view`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="เก็บลง Google Drive แล้ว — คลิกเพื่อเปิดไฟล์ใน Google Drive"
-                  aria-label="เปิดใน Google Drive"
-                  className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-300 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden md:inline">เปิดใน Drive</span>
-                </a>
-              );
-            }
-
-            return null;
-          })()}
-
-          {canDownloadCurrent && (
+          {canDownloadCurrent ? (
             <button
               type="button"
               aria-label="ดาวน์โหลด"
               onClick={handleDownload}
-              className="px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold inline-flex items-center gap-1.5"
+              className="hidden sm:inline-flex px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold items-center gap-1.5 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>
-                {activeMediaItems.length > 1 ? 'ดาวน์โหลดหน้านี้' : 'ดาวน์โหลด'}
-              </span>
+              <span>{activeMediaItems.length > 1 ? 'ดาวน์โหลด' : 'ดาวน์โหลด'}</span>
             </button>
-          )}
-
-          {item.url && /^https?:\/\//i.test(item.url) && (
-            <a
-              href={item.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="เปิดต้นฉบับ"
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center gap-1.5"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>เปิดต้นฉบับ</span>
-            </a>
-          )}
-
-          {onDelete && !previewFile && (
-            <button
-              type="button"
-              aria-label="ย้ายไปถังขยะ"
-              title="ย้ายไปถังขยะ"
-              onClick={() => onDelete(item)}
-              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-rose-500/20 border border-transparent hover:border-rose-400/30 text-zinc-200 hover:text-rose-300 text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>ลบ</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            aria-label="ปิดหน้าต่างดูสื่อ"
-            onClick={onClose}
-            className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white ml-1"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Mobile Toolbar: AI + Overflow Menu + Close */}
-        <div className="flex sm:hidden items-center gap-1 shrink-0">
-          {aiMediaKind && !previewFile && onOpenAiSettings && (
-            <button
-              type="button"
-              onClick={() => setAiModalOpen(true)}
-              title="ใช้ Pinora AI วิเคราะห์ / ถอดเสียง / สรุปไฟล์นี้"
-              aria-label="Pinora AI"
-              className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/35 text-sky-200 text-[12px] font-semibold inline-flex items-center gap-1 transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>AI</span>
-            </button>
+          ) : (
+            item.url && /^https?:\/\//i.test(item.url) && (
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="เปิดต้นฉบับ"
+                className="hidden sm:inline-flex px-3 py-1.5 rounded-xl bg-white text-zinc-950 hover:bg-zinc-200 text-[12px] font-semibold items-center gap-1.5 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>เปิดต้นฉบับ</span>
+              </a>
+            )
           )}
 
           <div className="relative" ref={mobileMenuRef}>
             <button
               type="button"
               aria-label="ตัวเลือกเพิ่มเติม"
+              title="ตัวเลือกเพิ่มเติม"
               onClick={() => setMobileMenuOpen((v) => !v)}
               className={`p-2 rounded-xl border transition-colors ${
                 mobileMenuOpen
@@ -1306,126 +1192,140 @@ export function MediaViewerModal({
             {mobileMenuOpen && (
               <>
                 <div
-                  className="fixed inset-0 z-[90] bg-black/30"
+                  className="fixed inset-0 z-[90] bg-black/25"
                   onClick={() => setMobileMenuOpen(false)}
                 />
-                <div className="fixed right-2.5 top-[56px] w-52 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl py-1.5 z-[95]">
-                {onEdit && !previewFile && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      onEdit(item);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
-                  >
-                    <Pencil className="w-4 h-4 text-zinc-400 shrink-0" />
-                    <span>แก้ไข / ย้าย</span>
-                  </button>
-                )}
-
-                {(item.url || item.content || item.title) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      handleSmartCopy();
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
-                  >
-                    <Copy className="w-4 h-4 text-zinc-400 shrink-0" />
-                    <span>{item.url ? 'คัดลอกลิงก์' : 'คัดลอกเนื้อหา'}</span>
-                  </button>
-                )}
-
-                {!previewFile && activeMediaItems.length > 0 && !allSlidesArchivedToDrive && onArchiveToDrive && (
-                  <button
-                    type="button"
-                    disabled={Boolean(archivingProgress)}
-                    onClick={async () => {
-                      setMobileMenuOpen(false);
-                      const targetItem: SavedItem =
-                        liveMediaItems && liveMediaItems.length > 0
-                          ? { ...item, mediaItems: liveMediaItems }
-                          : item;
-                      const updated = await onArchiveToDrive(targetItem);
-                      if (updated?.mediaItems) {
-                        setLiveMediaItems(updated.mediaItems);
-                      }
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-sky-200 hover:bg-sky-500/15 flex items-center gap-2.5 disabled:opacity-60 transition-colors"
-                  >
-                    {archivingProgress ? (
-                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                    ) : (
-                      <CloudUpload className="w-4 h-4 shrink-0" />
-                    )}
-                    <span>
-                      {archivingProgress
-                        ? archivingProgress.phase === 'downloading'
-                          ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
-                          : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`
-                        : 'เก็บลง Drive'}
-                    </span>
-                  </button>
-                )}
-
-                {!previewFile && !(activeMediaItems.length > 0 && !allSlidesArchivedToDrive) && currentDriveFileId && (
-                  <a
-                    href={`https://drive.google.com/file/d/${currentDriveFileId}/view`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2.5 transition-colors"
-                  >
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>เปิดใน Google Drive</span>
-                  </a>
-                )}
-
-                {canDownloadCurrent && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      handleDownload();
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
-                  >
-                    <Download className="w-4 h-4 text-zinc-400 shrink-0" />
-                    <span>{activeMediaItems.length > 1 ? 'ดาวน์โหลดหน้านี้' : 'ดาวน์โหลด'}</span>
-                  </button>
-                )}
-
-                {item.url && /^https?:\/\//i.test(item.url) && (
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
-                  >
-                    <ExternalLink className="w-4 h-4 text-zinc-400 shrink-0" />
-                    <span>เปิดต้นฉบับ</span>
-                  </a>
-                )}
-
-                {onDelete && !previewFile && (
-                  <>
-                    <div className="my-1 border-t border-white/10" />
+                <div className="fixed right-3 sm:right-6 top-[56px] w-56 rounded-2xl bg-zinc-900/95 backdrop-blur-xl border border-white/15 shadow-2xl py-1.5 z-[95]">
+                  {canDownloadCurrent && (
                     <button
                       type="button"
                       onClick={() => {
                         setMobileMenuOpen(false);
-                        onDelete(item);
+                        handleDownload();
                       }}
-                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-rose-400 hover:bg-rose-500/15 flex items-center gap-2.5 transition-colors"
+                      className="sm:hidden w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
                     >
-                      <Trash2 className="w-4 h-4 shrink-0" />
-                      <span>ย้ายไปถังขยะ</span>
+                      <Download className="w-4 h-4 text-zinc-400 shrink-0" />
+                      <span>{activeMediaItems.length > 1 ? 'ดาวน์โหลดหน้านี้' : 'ดาวน์โหลด'}</span>
                     </button>
-                  </>
-                )}
+                  )}
+
+                  {item.url && /^https?:\/\//i.test(item.url) && (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                    >
+                      <ExternalLink className="w-4 h-4 text-zinc-400 shrink-0" />
+                      <span>เปิดต้นฉบับ</span>
+                    </a>
+                  )}
+
+                  {!previewFile && activeMediaItems.length > 0 && !allSlidesArchivedToDrive && onArchiveToDrive && (
+                    <button
+                      type="button"
+                      disabled={Boolean(archivingProgress)}
+                      onClick={async () => {
+                        setMobileMenuOpen(false);
+                        const targetItem: SavedItem =
+                          liveMediaItems && liveMediaItems.length > 0
+                            ? { ...item, mediaItems: liveMediaItems }
+                            : item;
+                        const updated = await onArchiveToDrive(targetItem);
+                        if (updated?.mediaItems) {
+                          setLiveMediaItems(updated.mediaItems);
+                        }
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-sky-200 hover:bg-sky-500/15 flex items-center gap-2.5 disabled:opacity-60 transition-colors"
+                    >
+                      {archivingProgress ? (
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      ) : (
+                        <CloudUpload className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>
+                        {archivingProgress
+                          ? archivingProgress.phase === 'downloading'
+                            ? `ดึงไฟล์ ${archivingProgress.current}/${archivingProgress.total}...`
+                            : `${archivingProgress.current}/${archivingProgress.total} (${archivingProgress.pct}%)`
+                          : 'เก็บลง Google Drive'}
+                      </span>
+                    </button>
+                  )}
+
+                  {!previewFile && !(activeMediaItems.length > 0 && !allSlidesArchivedToDrive) && currentDriveFileId && (
+                    <a
+                      href={`https://drive.google.com/file/d/${currentDriveFileId}/view`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-2.5 transition-colors"
+                    >
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>เปิดใน Google Drive</span>
+                    </a>
+                  )}
+
+                  {(item.url || item.content || item.title) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        handleSmartCopy();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                    >
+                      <Copy className="w-4 h-4 text-zinc-400 shrink-0" />
+                      <span>{item.url ? 'คัดลอกลิงก์' : 'คัดลอกเนื้อหา'}</span>
+                    </button>
+                  )}
+
+                  {(item.type === 'image' || item.type === 'video' || Boolean(item.thumbnail) || Boolean(activeSlide)) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        toggleAmbient();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                    >
+                      <Sparkles className={`w-4 h-4 shrink-0 ${ambientEnabled ? 'text-amber-300' : 'text-zinc-400'}`} />
+                      <span>{ambientEnabled ? 'ปิดแสงรอบจอ' : 'เปิดแสงรอบจอ'}</span>
+                    </button>
+                  )}
+
+                  {onEdit && !previewFile && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        onEdit(item);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-[13px] text-zinc-100 hover:bg-white/10 flex items-center gap-2.5 transition-colors"
+                    >
+                      <Pencil className="w-4 h-4 text-zinc-400 shrink-0" />
+                      <span>แก้ไข / ย้าย</span>
+                    </button>
+                  )}
+
+                  {onDelete && !previewFile && (
+                    <>
+                      <div className="my-1 border-t border-white/10" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileMenuOpen(false);
+                          onDelete(item);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left text-[13px] text-rose-400 hover:bg-rose-500/15 flex items-center gap-2.5 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4 shrink-0" />
+                        <span>ย้ายไปถังขยะ</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </>
             )}
@@ -2033,7 +1933,7 @@ export function MediaViewerModal({
               className="w-full flex-1 rounded-2xl border border-white/15 bg-white"
             />
           </div>
-        ) : canUseDriveOfficePreview ? (
+        ) : isDocx && mediaUrl && !docxError ? (
           <div
             data-viewer-ui="true"
             onClick={(e) => e.stopPropagation()}
@@ -2054,41 +1954,72 @@ export function MediaViewerModal({
                     href={directDriveViewUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
+                    className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
                     เปิดใน Google Drive
                   </a>
                 )}
-                {mediaUrl ? (
-                  <button
-                    type="button"
-                    onClick={handleDownload}
-                    className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    ดาวน์โหลดไฟล์
-                  </button>
-                ) : (
-                  directDriveViewUrl && (
-                    <a
-                      href={`https://drive.google.com/uc?export=download&id=${item.driveFileId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      ดาวน์โหลดไฟล์
-                    </a>
-                  )
-                )}
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  ดาวน์โหลดไฟล์
+                </button>
               </div>
             </div>
-            <iframe
-              src={`https://drive.google.com/file/d/${item.driveFileId}/preview`}
-              title={item.title}
-              className="w-full flex-1 rounded-2xl border border-white/15 bg-white"
-            />
+            <div className="relative w-full flex-1 overflow-auto rounded-2xl border border-white/15 bg-zinc-200 p-2 sm:p-4 select-text">
+              {docxLoading && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-100/90 text-zinc-700 z-10">
+                  <Loader2 className="w-6 h-6 animate-spin" />
+                  <span className="text-[13px] font-medium">กำลังเปิดเอกสาร Word...</span>
+                </div>
+              )}
+              <div ref={docxContainerRef} className="min-h-full" />
+            </div>
+          </div>
+        ) : isOfficeDoc ? (
+          <div
+            data-viewer-ui="true"
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-md bg-[#121318] border border-white/15 rounded-2xl p-8 text-center space-y-4"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-sky-500/15 border border-sky-400/30 text-sky-300 flex items-center justify-center mx-auto font-bold text-[12px]">
+              {officeExtBadge}
+            </div>
+            <div>
+              <h4 className="text-base font-bold text-white break-all">{item.fileName || item.title}</h4>
+              <p className="text-[12.5px] text-zinc-400 mt-1">
+                {docxError
+                  ? 'ไม่สามารถแสดงตัวอย่างไฟล์เอกสารนี้ในแอปได้ สามารถเปิดดูใน Google Drive หรือดาวน์โหลดได้เลย'
+                  : 'เอกสาร Office พร้อมเปิดดูใน Google Drive หรือดาวน์โหลดลงเครื่อง'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {directDriveViewUrl && (
+                <a
+                  href={directDriveViewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-5 py-2.5 rounded-xl bg-white text-zinc-950 font-semibold text-[13px] hover:bg-zinc-200 inline-flex items-center gap-2"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  เปิดใน Google Drive
+                </a>
+              )}
+              {mediaUrl && (
+                <button
+                  type="button"
+                  onClick={handleDownload}
+                  className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-semibold text-[13px] inline-flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  ดาวน์โหลดไฟล์
+                </button>
+              )}
+            </div>
           </div>
         ) : isShortcut && shortcutExtractedUrl ? (
           <div

@@ -122,6 +122,61 @@ export function extractFirstUrl(text: string): string | null {
   return match ? match[0] : null;
 }
 
+const NON_MEDIA_WEBAPP_HOSTS = [
+  'docs.google.com',
+  'forms.gle',
+  'drive.google.com',
+  'sheets.google.com',
+  'slides.google.com',
+  'calendar.google.com',
+  'mail.google.com',
+  'meet.google.com',
+  'script.google.com',
+  'colab.research.google.com',
+  'notion.so',
+  'notion.site',
+  'figma.com',
+  'canva.com',
+  'github.com',
+  'gitlab.com',
+  'vercel.com',
+  'railway.app',
+  'supabase.com',
+];
+
+export function isNonMediaWebAppUrl(urlStr?: string | null): boolean {
+  if (!urlStr || !/^https?:\/\//i.test(urlStr)) return false;
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase();
+    return NON_MEDIA_WEBAPP_HOSTS.some((d) => h === d || h.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
+export function getWebAppDisplayInfo(urlStr: string): { siteName: string; subtitle: string } {
+  try {
+    const parsed = new URL(urlStr);
+    const h = parsed.hostname.toLowerCase();
+    const p = parsed.pathname.toLowerCase();
+    if (h === 'docs.google.com') {
+      if (p.startsWith('/forms')) return { siteName: 'Google Forms', subtitle: 'Google Forms' };
+      if (p.startsWith('/spreadsheets')) return { siteName: 'Google Sheets', subtitle: 'Google Sheets' };
+      if (p.startsWith('/document')) return { siteName: 'Google Docs', subtitle: 'Google Docs' };
+      if (p.startsWith('/presentation')) return { siteName: 'Google Slides', subtitle: 'Google Slides' };
+      return { siteName: 'Google Docs', subtitle: 'Google Docs' };
+    }
+    if (h === 'forms.gle') return { siteName: 'Google Forms', subtitle: 'Google Forms' };
+    if (h === 'drive.google.com') return { siteName: 'Google Drive', subtitle: 'Google Drive' };
+    if (h === 'sheets.google.com') return { siteName: 'Google Sheets', subtitle: 'Google Sheets' };
+    if (h === 'slides.google.com') return { siteName: 'Google Slides', subtitle: 'Google Slides' };
+    const cleanHost = h.replace(/^www\./, '');
+    return { siteName: cleanHost, subtitle: cleanHost };
+  } catch {
+    return { siteName: 'ลิงก์เว็บ', subtitle: 'ลิงก์เว็บ' };
+  }
+}
+
 export function detectPlatformFromUrl(urlStr: string): string {
   try {
     const h = new URL(urlStr).hostname.toLowerCase();
@@ -648,6 +703,25 @@ export async function fetchLinkPreview(
   }
 
   const platform = detectPlatformFromUrl(urlStr);
+
+  // Skip scraping interactive web apps (Google Forms/Sheets/Docs/Drive, Notion, Figma, etc.)
+  // so we never pull UI icons/flags/screenshots as fake mediaItems or auto-archive them.
+  if (isNonMediaWebAppUrl(urlStr)) {
+    const info = getWebAppDisplayInfo(urlStr);
+    const cleanResult: LinkPreviewResult = {
+      url: urlStr,
+      title: info.siteName,
+      description: info.subtitle,
+      siteName: info.siteName,
+      platform,
+      mediaType: 'link',
+      mediaItems: undefined,
+      image: undefined,
+      source: 'webapp-clean',
+    };
+    previewCache.set(urlStr, cleanResult);
+    return cleanResult;
+  }
 
   // Direct image/video URL fast path
   if (/\.(png|jpe?g|gif|webp|avif|svg)(\?.*)?$/i.test(urlStr)) {

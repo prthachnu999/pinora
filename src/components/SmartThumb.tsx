@@ -110,7 +110,8 @@ export function SmartThumb({
       driveFileId &&
       activeSrc &&
       !cachedUrl &&
-      activeSrc.includes('googleusercontent.com')
+      !activeSrc.includes('googleusercontent.com') &&
+      !activeSrc.startsWith('blob:')
     ) {
       void cacheDriveThumbnailFromUrl(driveFileId, activeSrc);
     }
@@ -153,7 +154,7 @@ export function SmartThumb({
     <img
       src={activeSrc}
       alt={alt}
-      loading="lazy"
+      decoding="async"
       onLoad={handleLoad}
       onError={handleError}
       className={className}

@@ -88,7 +88,6 @@ import {
 import {
   appendStudioFilesToItem,
   archiveItemMediaToDrive,
-  cacheDriveThumbnailFromUrl,
   classifyFile,
   clearAllLocalBlobs,
   deleteLocalBlob,
@@ -150,7 +149,9 @@ import {
   extractFirstUrl,
   fetchLinkPreview,
   getPlatformDisplayName,
+  getWebAppDisplayInfo,
   isCloudDownloadableMediaUrl,
+  isNonMediaWebAppUrl,
   type LinkPreviewResult,
 } from './services/linkPreviewService';
 import { downloadItemsBundle, extractFilesFromItems } from './services/zipService';
@@ -748,6 +749,7 @@ export default function App() {
   const autoArchivedItemIdsRef = useRef<Set<string>>(new Set());
   const autoArchiveRunningRef = useRef(false);
   const autoMigratedShortcutIdsRef = useRef<Set<string>>(new Set());
+  const cleanedWebAppLinkIdsRef = useRef<Set<string>>(new Set());
   const [archivingIds, setArchivingIds] = useState<string[]>([]);
   const archivingIdsRef = useRef<Set<string>>(new Set());
   const [isSavingUniversal, setIsSavingUniversal] = useState(false);
@@ -2060,16 +2062,9 @@ export default function App() {
       };
 
       const freshDriveThumbs = new Map<string, string>();
-      let warmedThumbCount = 0;
       for (const f of driveFiles) {
         if (f.thumbnailLink) {
           freshDriveThumbs.set(f.id, f.thumbnailLink);
-          const isDocLike =
-            !f.mimeType?.startsWith('image/') && !f.mimeType?.startsWith('video/');
-          if (isDocLike && warmedThumbCount < 24) {
-            warmedThumbCount += 1;
-            void cacheDriveThumbnailFromUrl(f.id, f.thumbnailLink);
-          }
         }
       }
       const shouldRefreshThumb = (currentThumb?: string, freshThumb?: string) => {
@@ -2350,18 +2345,27 @@ export default function App() {
       const patchShortcutItem = (it: SavedItem): SavedItem => {
         const foundUrl = converted.get(it.id);
         if (!foundUrl) return it;
-        const platform = getPlatformDisplayName(detectPlatformFromUrl(foundUrl), foundUrl);
-        let hostLabel = '';
-        try {
-          hostLabel = new URL(foundUrl).hostname.replace(/^www\./, '');
-        } catch {
-          hostLabel = '';
-        }
+        const info = isNonMediaWebAppUrl(foundUrl)
+          ? getWebAppDisplayInfo(foundUrl)
+          : {
+              siteName:
+                getPlatformDisplayName(detectPlatformFromUrl(foundUrl), foundUrl) ||
+                (() => {
+                  try {
+                    return new URL(foundUrl).hostname.replace(/^www\./, '');
+                  } catch {
+                    return 'ลิงก์เว็บ';
+                  }
+                })(),
+              subtitle: '',
+            };
         return {
           ...it,
           type: 'link',
           url: foundUrl,
-          subtitle: platform || hostLabel || 'ลิงก์เว็บ',
+          subtitle: info.siteName || 'ลิงก์เว็บ',
+          thumbnail: isNonMediaWebAppUrl(foundUrl) ? undefined : it.thumbnail,
+          mediaItems: isNonMediaWebAppUrl(foundUrl) ? undefined : it.mediaItems,
           driveFileId: undefined,
           localMediaId: undefined,
           fileName: undefined,
@@ -2389,6 +2393,45 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.boards, state.looseItems, state.privateLooseItems, authUser?.id, driveConnected]);
+
+  // One-shot cleanup for Google Workspace / web-app link cards polluted by earlier media scraping
+  // (removes bogus gstatic flag icons / multi-slide scraped app icons without touching any boards).
+  useEffect(() => {
+    const allItems = [
+      ...state.boards.flatMap((b) => b.items),
+      ...(state.looseItems ?? []),
+      ...(state.privateLooseItems ?? []),
+    ];
+    const dirtyIds = new Set<string>();
+    for (const it of allItems) {
+      if (it.type !== 'link' || !it.url || !isNonMediaWebAppUrl(it.url)) continue;
+      if (cleanedWebAppLinkIdsRef.current.has(it.id)) continue;
+      const hasPollutedSlides = Boolean(it.mediaItems && it.mediaItems.length > 0);
+      const hasFlagThumb = Boolean(it.thumbnail && it.thumbnail.includes('gstatic.com/i18n/flags'));
+      if (hasPollutedSlides || hasFlagThumb) {
+        dirtyIds.add(it.id);
+        cleanedWebAppLinkIdsRef.current.add(it.id);
+      }
+    }
+    if (dirtyIds.size === 0) return;
+    const sanitize = (it: SavedItem): SavedItem => {
+      if (!dirtyIds.has(it.id) || !it.url) return it;
+      const info = getWebAppDisplayInfo(it.url);
+      return {
+        ...it,
+        mediaItems: undefined,
+        thumbnail: undefined,
+        subtitle: info.siteName,
+      };
+    };
+    updateState((prev) => ({
+      ...prev,
+      boards: prev.boards.map((b) => ({ ...b, items: b.items.map(sanitize) })),
+      looseItems: (prev.looseItems ?? []).map(sanitize),
+      privateLooseItems: (prev.privateLooseItems ?? []).map(sanitize),
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.boards, state.looseItems, state.privateLooseItems]);
 
   // Dedicated background auto-archive for unarchived social/web link media into Google Drive.
   // Runs independently so calling updateState() (which flips syncStatus to 'syncing') NEVER aborts the queue!
@@ -2418,8 +2461,10 @@ export default function App() {
         item.url &&
           /^https?:\/\//i.test(item.url) &&
           !extractYouTubeId(item.url) &&
+          !isNonMediaWebAppUrl(item.url) &&
           (!item.mediaItems || item.mediaItems.length === 0)
       );
+      if (item.url && isNonMediaWebAppUrl(item.url)) return;
       if (hasPendingSlides || isLegacyLinkWithoutMedia) {
         candidates.push({ item, ...meta });
       }
