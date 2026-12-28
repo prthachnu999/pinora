@@ -132,6 +132,7 @@ import {
   getOrCreatePinoraFolder,
   getOrCreatePinoraSubfolder,
   getOrCreatePinoraVaultFolder,
+  inspectGoogleTokenScopes,
   listPinoraDriveFiles,
   LOOSE_DRIVE_FOLDER_NAME,
   moveDriveFileToSubfolder,
@@ -144,6 +145,7 @@ import {
   setDriveFolderColor,
   uploadFileToGoogleDrive,
   type DriveQuotaInfo,
+  type GoogleTokenScopesStatus,
 } from './services/googleDriveService';
 import {
   detectPlatformFromUrl,
@@ -520,6 +522,8 @@ export default function App() {
   const [profileEditOpen, setProfileEditOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [googleSyncMenuOpen, setGoogleSyncMenuOpen] = useState(false);
+  const [googleScopesStatus, setGoogleScopesStatus] = useState<GoogleTokenScopesStatus | null>(null);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
 
@@ -576,13 +580,14 @@ export default function App() {
 
   // Close all floating popovers/dropdowns when clicking or tapping empty space
   useEffect(() => {
-    if (!themeMenuOpen && !notifOpen && !profileMenuOpen && !openMenuBoardId && !searchFocused) return;
+    if (!themeMenuOpen && !googleSyncMenuOpen && !notifOpen && !profileMenuOpen && !openMenuBoardId && !searchFocused) return;
     const handleOutsidePointerDown = (e: PointerEvent) => {
       const target = e.target;
       if (target instanceof Element && target.closest('[data-pinora-popover="true"]')) {
         return;
       }
       setThemeMenuOpen(false);
+      setGoogleSyncMenuOpen(false);
       setNotifOpen(false);
       setProfileMenuOpen(false);
       setOpenMenuBoardId(null);
@@ -590,7 +595,7 @@ export default function App() {
     };
     document.addEventListener('pointerdown', handleOutsidePointerDown);
     return () => document.removeEventListener('pointerdown', handleOutsidePointerDown);
-  }, [themeMenuOpen, notifOpen, profileMenuOpen, openMenuBoardId, searchFocused]);
+  }, [themeMenuOpen, googleSyncMenuOpen, notifOpen, profileMenuOpen, openMenuBoardId, searchFocused]);
   const [theme, setTheme] = useState<ThemeId>(() => {
     const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemeId | null;
     return saved && ['obsidian', 'midnight', 'emerald', 'violet', 'light'].includes(saved)
@@ -1099,6 +1104,7 @@ export default function App() {
       } else if (cur.notifOpen || cur.themeMenuOpen || cur.profileMenuOpen || cur.openMenuBoardId) {
         setNotifOpen(false);
         setThemeMenuOpen(false);
+        setGoogleSyncMenuOpen(false);
         setProfileMenuOpen(false);
         setOpenMenuBoardId(null);
         closedLayer = 'menus';
@@ -1684,6 +1690,7 @@ export default function App() {
         setOpenMenuBoardId(null);
         setNotifOpen(false);
         setThemeMenuOpen(false);
+        setGoogleSyncMenuOpen(false);
         setProfileMenuOpen(false);
         if (confirmDelete) setConfirmDelete(null);
         else if (privateModalMode) setPrivateModalMode(null);
@@ -2410,6 +2417,39 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUser?.id, driveConnected, syncStatus, driveSyncTick]);
+
+  // Automatically inspect granted Google OAuth scopes so the navbar sync pill
+  // clearly warns when new Workspace read permissions (Sheets/Forms/Docs/Slides) are missing.
+  useEffect(() => {
+    if (!authUser?.id) {
+      setGoogleScopesStatus(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const token = getDriveToken(authUser.id) || (await refreshDriveTokenFromServer(authUser.id));
+      if (!token || cancelled) {
+        if (!cancelled) {
+          setGoogleScopesStatus({
+            drive: false,
+            sheets: false,
+            forms: false,
+            docs: false,
+            slides: false,
+            missingCount: 5,
+          });
+        }
+        return;
+      }
+      const status = await inspectGoogleTokenScopes(token);
+      if (!cancelled && status) {
+        setGoogleScopesStatus(status);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.id, driveConnected, driveSyncTick]);
 
   // Background auto-migration: convert previously uploaded Windows shortcut (.lnk / .url) files
   // into real link cards automatically, removing the old shortcut binary from Drive & IndexedDB.
@@ -7953,30 +7993,139 @@ export default function App() {
               </button>
             )}
 
-            {/* Primary Google Sign-In / Sync Status Pill */}
-            <button
-              type="button"
-              onClick={() => (authUser ? handleManualSync() : setAuthModalOpen(true))}
-              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-[12.5px] font-semibold border shadow-sm transition-all ${
-                authUser
-                  ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300 hover:bg-emerald-500/25'
-                  : 'bg-white/10 border-white/20 text-zinc-100 hover:bg-white/15'
-              }`}
-            >
-              {authUser ? (
-                <>
-                  <Cloud className="w-4 h-4" />
-                  <span className="hidden sm:inline">
-                    {syncStatus === 'syncing' ? 'กำลังซิงค์...' : 'ซิงค์ Google แล้ว'}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <GoogleIcon className="w-4 h-4" />
-                  <span className="hidden sm:inline">เข้าสู่ระบบด้วย Google</span>
-                </>
+            {/* Primary Google Sign-In / Sync Status Pill with Service Scope Popover */}
+            <div className="relative" data-pinora-popover="true">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!authUser) {
+                    setAuthModalOpen(true);
+                    return;
+                  }
+                  setThemeMenuOpen(false);
+                  setNotifOpen(false);
+                  setProfileMenuOpen(false);
+                  setGoogleSyncMenuOpen((v) => !v);
+                }}
+                className={`relative inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-[12.5px] font-semibold border shadow-sm transition-all ${
+                  authUser
+                    ? googleScopesStatus && googleScopesStatus.missingCount > 0
+                      ? 'bg-amber-500/15 border-amber-400/35 text-amber-200 hover:bg-amber-500/25'
+                      : 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300 hover:bg-emerald-500/25'
+                    : 'bg-white/10 border-white/20 text-zinc-100 hover:bg-white/15'
+                }`}
+              >
+                {authUser ? (
+                  <>
+                    <Cloud className="w-4 h-4" />
+                    <span className="hidden sm:inline">
+                      {syncStatus === 'syncing'
+                        ? 'กำลังซิงค์...'
+                        : googleScopesStatus && googleScopesStatus.missingCount > 0
+                        ? `อัปเดตสิทธิ์ Google (${5 - googleScopesStatus.missingCount}/5)`
+                        : 'ซิงค์ Google แล้ว'}
+                    </span>
+                    {googleScopesStatus && googleScopesStatus.missingCount > 0 && (
+                      <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <GoogleIcon className="w-4 h-4" />
+                    <span className="hidden sm:inline">เข้าสู่ระบบด้วย Google</span>
+                  </>
+                )}
+              </button>
+
+              {authUser && googleSyncMenuOpen && (
+                <div className="fixed sm:absolute right-3 sm:right-0 top-[62px] sm:top-[calc(100%+8px)] w-72 max-w-[calc(100vw-24px)] rounded-2xl bg-[#13151B]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-3.5 z-[80] space-y-3">
+                  <div className="space-y-0.5 pb-2 border-b border-white/10">
+                    <div className="text-[13px] font-bold text-white flex items-center justify-between gap-2">
+                      <span>การเชื่อมต่อ Google</span>
+                      <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-300 tabular-nums">
+                        {googleScopesStatus
+                          ? `${5 - googleScopesStatus.missingCount}/5 บริการ`
+                          : 'กำลังตรวจ...'}
+                      </span>
+                    </div>
+                    <p className="text-[11.5px] text-zinc-400 truncate">{authUser.email}</p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {(
+                      [
+                        { key: 'drive', label: 'Google Drive', desc: 'อัปโหลดและซิงค์ไฟล์' },
+                        { key: 'sheets', label: 'Google Sheets', desc: 'ดูตารางคำตอบในแอป' },
+                        { key: 'forms', label: 'Google Forms', desc: 'ดูคำถามและคำตอบ /edit' },
+                        { key: 'docs', label: 'Google Docs', desc: 'อ่านเอกสารในแอป' },
+                        { key: 'slides', label: 'Google Slides', desc: 'ดูสไลด์ในแอป' },
+                      ] as const
+                    ).map((svc) => {
+                      const ok = googleScopesStatus ? googleScopesStatus[svc.key] : false;
+                      return (
+                        <div
+                          key={svc.key}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07]"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-medium text-zinc-100">{svc.label}</div>
+                            <div className="text-[10.5px] text-zinc-500">{svc.desc}</div>
+                          </div>
+                          <span
+                            className={`shrink-0 text-[10.5px] font-semibold px-2 py-0.5 rounded-full ${
+                              !googleScopesStatus
+                                ? 'bg-white/[0.06] text-zinc-400'
+                                : ok
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : 'bg-amber-500/15 text-amber-300'
+                            }`}
+                          >
+                            {!googleScopesStatus ? '...' : ok ? 'เชื่อมแล้ว' : 'ยังไม่อนุญาต'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="space-y-1.5 pt-1">
+                    {(!driveConnected || (googleScopesStatus && googleScopesStatus.missingCount > 0)) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGoogleSyncMenuOpen(false);
+                          void handleGoogleLogin();
+                        }}
+                        className="w-full px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[12px] font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        เชื่อมต่อสิทธิ์ทั้งหมดในครั้งเดียว
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGoogleSyncMenuOpen(false);
+                        handleManualSync();
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-100 text-[12px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      ซิงค์ข้อมูลตอนนี้
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGoogleSyncMenuOpen(false);
+                        setStorageModalOpen(true);
+                      }}
+                      className="w-full px-3 py-1.5 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] text-[11.5px] font-medium transition-colors"
+                    >
+                      จัดการพื้นที่ Google Drive
+                    </button>
+                  </div>
+                </div>
               )}
-            </button>
+            </div>
 
             {/* Theme Switcher */}
             <div className="relative" data-pinora-popover="true">

@@ -1191,3 +1191,47 @@ export async function fetchGoogleSheetData(
     rows,
   };
 }
+
+export interface GoogleTokenScopesStatus {
+  drive: boolean;
+  sheets: boolean;
+  forms: boolean;
+  docs: boolean;
+  slides: boolean;
+  missingCount: number;
+}
+
+/**
+ * Checks which Google Workspace OAuth scopes are currently granted on the active access token.
+ */
+export async function inspectGoogleTokenScopes(
+  accessToken: string
+): Promise<GoogleTokenScopesStatus | null> {
+  if (!accessToken) return null;
+  try {
+    const res = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { scope?: string };
+    const scopes = new Set((data.scope || '').split(/\s+/).filter(Boolean));
+    const drive = scopes.has('https://www.googleapis.com/auth/drive.file');
+    const sheets = scopes.has('https://www.googleapis.com/auth/spreadsheets.readonly');
+    const forms =
+      scopes.has('https://www.googleapis.com/auth/forms.body.readonly') &&
+      scopes.has('https://www.googleapis.com/auth/forms.responses.readonly');
+    const docs = scopes.has('https://www.googleapis.com/auth/documents.readonly');
+    const slides = scopes.has('https://www.googleapis.com/auth/presentations.readonly');
+    const flags = [drive, sheets, forms, docs, slides];
+    return {
+      drive,
+      sheets,
+      forms,
+      docs,
+      slides,
+      missingCount: flags.filter((ok) => !ok).length,
+    };
+  } catch {
+    return null;
+  }
+}
