@@ -88,8 +88,10 @@ import {
 import {
   appendStudioFilesToItem,
   archiveItemMediaToDrive,
+  cacheDriveThumbnailFromUrl,
   classifyFile,
   clearAllLocalBlobs,
+  deleteLocalBlob,
   extractAudioDuration,
   extractYouTubeId,
   generateImageThumbnail,
@@ -99,8 +101,11 @@ import {
   getYouTubeThumbnail,
   isAudioItem,
   isItemArchivedToDrive,
+  isShortcutFile,
+  parseShortcutBlobToUrl,
   removeBoardDriveFolder,
   removeMediaAssets,
+  resolveFreshDriveThumbnail,
   saveLocalBlob,
   syncItemEncryptionForPrivacyScope,
   uploadMediaFile,
@@ -119,6 +124,8 @@ import {
 import {
   clearDriveRefreshToken,
   clearDriveToken,
+  deleteDriveFile,
+  fetchDriveFileBlob,
   fetchDriveQuota,
   getDriveToken,
   getOrCreateChildFolder,
@@ -139,6 +146,7 @@ import {
   type DriveQuotaInfo,
 } from './services/googleDriveService';
 import {
+  detectPlatformFromUrl,
   extractFirstUrl,
   fetchLinkPreview,
   getPlatformDisplayName,
@@ -692,6 +700,7 @@ export default function App() {
       sizeMB: number;
       thumbnail: string;
       duration?: string;
+      convertedUrl?: string;
       status: 'ready' | 'uploading' | 'done' | 'error';
     }[]
   >([]);
@@ -738,6 +747,7 @@ export default function App() {
   } | null>(null);
   const autoArchivedItemIdsRef = useRef<Set<string>>(new Set());
   const autoArchiveRunningRef = useRef(false);
+  const autoMigratedShortcutIdsRef = useRef<Set<string>>(new Set());
   const [archivingIds, setArchivingIds] = useState<string[]>([]);
   const archivingIdsRef = useRef<Set<string>>(new Set());
   const [isSavingUniversal, setIsSavingUniversal] = useState(false);
@@ -2050,8 +2060,17 @@ export default function App() {
       };
 
       const freshDriveThumbs = new Map<string, string>();
+      let warmedThumbCount = 0;
       for (const f of driveFiles) {
-        if (f.thumbnailLink) freshDriveThumbs.set(f.id, f.thumbnailLink);
+        if (f.thumbnailLink) {
+          freshDriveThumbs.set(f.id, f.thumbnailLink);
+          const isDocLike =
+            !f.mimeType?.startsWith('image/') && !f.mimeType?.startsWith('video/');
+          if (isDocLike && warmedThumbCount < 24) {
+            warmedThumbCount += 1;
+            void cacheDriveThumbnailFromUrl(f.id, f.thumbnailLink);
+          }
+        }
       }
       const shouldRefreshThumb = (currentThumb?: string, freshThumb?: string) => {
         if (!freshThumb) return false;
@@ -2250,6 +2269,126 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authUser?.id, driveConnected, syncStatus, driveSyncTick]);
+
+  // Background auto-migration: convert previously uploaded Windows shortcut (.lnk / .url) files
+  // into real link cards automatically, removing the old shortcut binary from Drive & IndexedDB.
+  useEffect(() => {
+    const allItems = [
+      ...state.boards.flatMap((b) => b.items),
+      ...(state.looseItems ?? []),
+      ...(state.privateLooseItems ?? []),
+    ];
+    const candidates = allItems.filter(
+      (it) =>
+        isShortcutFile(it) &&
+        it.type !== 'link' &&
+        !it.isEncrypted &&
+        !autoMigratedShortcutIdsRef.current.has(it.id)
+    );
+    if (candidates.length === 0) return;
+
+    for (const c of candidates) {
+      autoMigratedShortcutIdsRef.current.add(c.id);
+    }
+
+    let cancelled = false;
+    void (async () => {
+      const converted = new Map<string, string>();
+      let driveToken = getDriveToken(authUser?.id);
+
+      for (const it of candidates) {
+        if (cancelled) break;
+        let blob: Blob | null = null;
+        if (it.localMediaId) {
+          blob = await getLocalBlob(it.localMediaId);
+        }
+        if (!blob && it.driveFileId) {
+          blob = await getLocalBlob(`drive_${it.driveFileId}`);
+        }
+        if (!blob && it.driveFileId && authUser?.id) {
+          if (!driveToken) {
+            driveToken = await refreshDriveTokenFromServer(authUser.id);
+          }
+          if (driveToken) {
+            try {
+              blob = await fetchDriveFileBlob(it.driveFileId, driveToken);
+            } catch (err) {
+              if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+                driveToken = await refreshDriveTokenFromServer(authUser.id);
+                if (driveToken) {
+                  blob = await fetchDriveFileBlob(it.driveFileId, driveToken).catch(() => null);
+                }
+              }
+            }
+          }
+        }
+        if (!blob || cancelled) continue;
+
+        const extractedUrl = await parseShortcutBlobToUrl(blob, it.fileName || it.title);
+        if (!extractedUrl || cancelled) continue;
+
+        if (it.driveFileId && driveToken) {
+          try {
+            await deleteDriveFile(it.driveFileId, driveToken);
+          } catch (err) {
+            if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED' && authUser?.id) {
+              driveToken = await refreshDriveTokenFromServer(authUser.id);
+              if (driveToken) {
+                await deleteDriveFile(it.driveFileId, driveToken).catch(() => false);
+              }
+            }
+          }
+        }
+        if (it.localMediaId) {
+          await deleteLocalBlob(it.localMediaId);
+        }
+        converted.set(it.id, extractedUrl);
+      }
+
+      if (cancelled || converted.size === 0) return;
+
+      const patchShortcutItem = (it: SavedItem): SavedItem => {
+        const foundUrl = converted.get(it.id);
+        if (!foundUrl) return it;
+        const platform = getPlatformDisplayName(detectPlatformFromUrl(foundUrl), foundUrl);
+        let hostLabel = '';
+        try {
+          hostLabel = new URL(foundUrl).hostname.replace(/^www\./, '');
+        } catch {
+          hostLabel = '';
+        }
+        return {
+          ...it,
+          type: 'link',
+          url: foundUrl,
+          subtitle: platform || hostLabel || 'ลิงก์เว็บ',
+          driveFileId: undefined,
+          localMediaId: undefined,
+          fileName: undefined,
+          mimeType: undefined,
+          fileSizeMB: undefined,
+          uploadStatus: undefined,
+          isEncrypted: undefined,
+        };
+      };
+
+      updateState((prev) => ({
+        ...prev,
+        boards: prev.boards.map((b) => ({
+          ...b,
+          items: b.items.map(patchShortcutItem),
+        })),
+        looseItems: (prev.looseItems ?? []).map(patchShortcutItem),
+        privateLooseItems: (prev.privateLooseItems ?? []).map(patchShortcutItem),
+      }));
+      showToast(`แปลงไฟล์ช็อตคัต ${converted.size} รายการเป็นลิงก์เว็บให้อัตโนมัติแล้ว`);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.boards, state.looseItems, state.privateLooseItems, authUser?.id, driveConnected]);
 
   // Dedicated background auto-archive for unarchived social/web link media into Google Drive.
   // Runs independently so calling updateState() (which flips syncStatus to 'syncing') NEVER aborts the queue!
@@ -5367,7 +5506,10 @@ export default function App() {
 
     if (queuedFiles.length > 0) {
       const capMB = state.driveCapMB && state.driveCapMB > 0 ? state.driveCapMB : 0;
-      const batchTotalMB = queuedFiles.reduce((acc, q) => acc + q.sizeMB, 0);
+      const batchTotalMB = queuedFiles.reduce(
+        (acc, q) => acc + (q.convertedUrl ? 0 : q.sizeMB),
+        0
+      );
       if (capMB > 0 && driveConnected && heroStats.driveUsedMB + batchTotalMB > capMB) {
         const remainMB = Math.max(0, capMB - heroStats.driveUsedMB);
         showToast(
@@ -5409,7 +5551,8 @@ export default function App() {
         Boolean(existingTargetBoard?.isPrivate) ||
         (snapshotTargetBoardId === '__new__' && nav === 'private' && privateUnlocked);
 
-      const willSyncCloud = Boolean(snapshotUserId && (driveConnected || supabase));
+      const hasRealFilesToUpload = batchSnapshot.some((q) => !q.convertedUrl);
+      const willSyncCloud = Boolean(hasRealFilesToUpload && snapshotUserId && (driveConnected || supabase));
       const newBoardIdIfCreating =
         snapshotTargetBoardId === '__new__' ||
         snapshotTargetBoardId === '__auto__' ||
@@ -5420,15 +5563,35 @@ export default function App() {
           ? uid('board')
           : undefined;
 
-      // 1. Save all files locally to IndexedDB immediately so playback is 0ms & offline-ready!
+      // 1. Save real files locally to IndexedDB immediately so playback is 0ms & offline-ready!
+      // Shortcut files (.lnk / .url) with extracted URLs are saved directly as link cards.
       const createdItems: SavedItem[] = [];
       const jobs: { itemId: string; q: (typeof batchSnapshot)[number] }[] = [];
       for (let i = 0; i < total; i++) {
         const q = batchSnapshot[i];
         const itemId = uid('item');
-        await saveLocalBlob(itemId, q.file);
         const finalTitle =
           total === 1 && snapshotSaveTitle ? snapshotSaveTitle : q.title || q.file.name;
+        if (q.convertedUrl) {
+          let hostLabel = 'ลิงก์เว็บ';
+          try {
+            hostLabel = new URL(q.convertedUrl).hostname.replace(/^www\./, '');
+          } catch {
+            // Keep default label
+          }
+          createdItems.push({
+            id: itemId,
+            type: 'link',
+            title: finalTitle,
+            url: q.convertedUrl,
+            subtitle: hostLabel,
+            tags,
+            sectionId: targetSectionObj?.id,
+            createdAt: 'เมื่อสักครู่',
+          });
+          continue;
+        }
+        await saveLocalBlob(itemId, q.file);
         createdItems.push({
           id: itemId,
           type: q.type,
@@ -5499,6 +5662,11 @@ export default function App() {
       setSaveTagsInput('');
       setSaveTargetSectionId('');
       setUniversalSaveOpen(false);
+
+      if (jobs.length === 0) {
+        showToast(`บันทึก ${createdItems.length} ลิงก์เข้าบอร์ดเรียบร้อย`);
+        return;
+      }
 
       if (!willSyncCloud || !snapshotUserId) {
         showToast(
@@ -5646,7 +5814,25 @@ export default function App() {
             if (res.driveFolderId && !resolvedBoardFolderId && !resolvedSectionFolderId) {
               resolvedBoardFolderId = res.driveFolderId;
             }
-            if (res.provider === 'gdrive') gdriveCount += 1;
+            if (res.provider === 'gdrive') {
+              gdriveCount += 1;
+              if (res.driveFileId && !res.isEncrypted && !q.thumbnail) {
+                const uploadedFileId = res.driveFileId;
+                const scheduleThumbFetch = (delayMs: number) => {
+                  window.setTimeout(() => {
+                    void resolveFreshDriveThumbnail(uploadedFileId, snapshotUserId).then(
+                      (thumbRes) => {
+                        if (thumbRes?.remoteUrl) {
+                          updateUploadedItemInState(itemId, { thumbnail: thumbRes.remoteUrl });
+                        }
+                      }
+                    );
+                  }, delayMs);
+                };
+                scheduleThumbFetch(2500);
+                scheduleThumbFetch(6000);
+              }
+            }
 
             updateUploadedItemInState(
               itemId,
@@ -6405,6 +6591,41 @@ export default function App() {
       const prepared: typeof queuedFiles = [];
       for (let i = 0; i < fileList.length; i++) {
         const file = fileList[i];
+        const cleanTitle = file.name.replace(/\.[^.]+$/, '') || file.name;
+
+        if (isShortcutFile(file)) {
+          const extractedUrl = await parseShortcutBlobToUrl(file, file.name);
+          if (extractedUrl) {
+            if (fileList.length === 1 && queuedFiles.length === 0) {
+              setQueuedFiles([]);
+              setSaveType('link');
+              setSaveTitle(cleanTitle);
+              setSaveDescription('');
+              setSaveUrlOrContent(extractedUrl);
+              setSaveThumbnail(getYouTubeThumbnail(extractedUrl) || '');
+              setLinkPreview(null);
+              setSaveMultiMediaMode('bundle');
+              userEditedTitleRef.current = true;
+              userEditedDescriptionRef.current = false;
+              lastPreviewUrlRef.current = '';
+              setUploadProgress(null);
+              showToast('แปลงไฟล์ช็อตคัตเป็นลิงก์เว็บให้อัตโนมัติ');
+              return;
+            }
+            prepared.push({
+              id: uid('qf'),
+              file,
+              type: 'link',
+              title: cleanTitle,
+              sizeMB: 0,
+              thumbnail: '',
+              convertedUrl: extractedUrl,
+              status: 'ready',
+            });
+            continue;
+          }
+        }
+
         const type = classifyFile(file);
         const sizeMB = Math.max(0.01, +(file.size / (1024 * 1024)).toFixed(2));
         let thumbnail = '';
@@ -6424,7 +6645,7 @@ export default function App() {
           id: uid('qf'),
           file,
           type,
-          title: file.name.replace(/\.[^.]+$/, '') || file.name,
+          title: cleanTitle,
           sizeMB,
           thumbnail,
           duration,
@@ -8238,11 +8459,13 @@ export default function App() {
                           <SmartThumb
                             src={entry.item.thumbnail}
                             referer={entry.item.mediaReferer || entry.item.url}
+                            driveFileId={entry.item.driveFileId}
+                            userId={authUser?.id}
                             alt={entry.item.title}
                             className="w-full h-full object-cover"
                             fallback={
                               <div className="w-full h-full flex items-center justify-center text-zinc-500">
-                                {entry.item.type === 'video' ? <Video className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
+                                {entry.item.type === 'video' ? <Video className="w-6 h-6" /> : entry.item.type === 'file' ? <FileText className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
                               </div>
                             }
                           />
@@ -8898,11 +9121,13 @@ export default function App() {
                               <SmartThumb
                                 src={item.thumbnail}
                                 referer={item.mediaReferer || item.url}
+                                driveFileId={item.driveFileId}
+                                userId={authUser?.id}
                                 alt={item.title}
                                 className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
                                 fallback={
                                   <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-400 bg-zinc-950/90">
-                                    {item.type === 'video' ? <Video className="w-6 h-6" /> : item.type === 'image' ? <ImageIcon className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
+                                    {item.type === 'video' ? <Video className="w-6 h-6" /> : item.type === 'image' ? <ImageIcon className="w-6 h-6" /> : item.type === 'file' ? <FileText className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
                                   </div>
                                 }
                               />
@@ -9100,6 +9325,8 @@ export default function App() {
                           <SmartThumb
                             src={entry.item.thumbnail}
                             referer={entry.item.mediaReferer || entry.item.url}
+                            driveFileId={entry.item.driveFileId}
+                            userId={authUser?.id}
                             alt={entry.item.title}
                             className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-opacity"
                             fallback={
@@ -9899,11 +10126,13 @@ export default function App() {
                                 <SmartThumb
                                   src={item.thumbnail}
                                   referer={item.mediaReferer || item.url}
+                                  driveFileId={item.driveFileId}
+                                  userId={authUser?.id}
                                   alt={item.title}
                                   className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                                   fallback={
                                     <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-zinc-500 bg-zinc-950">
-                                      {item.type === 'video' ? <Video className="w-6 h-6" /> : item.type === 'image' ? <ImageIcon className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
+                                      {item.type === 'video' ? <Video className="w-6 h-6" /> : item.type === 'image' ? <ImageIcon className="w-6 h-6" /> : item.type === 'file' ? <FileText className="w-6 h-6" /> : <Link2 className="w-6 h-6" />}
                                     </div>
                                   }
                                 />
@@ -10648,6 +10877,8 @@ export default function App() {
                         <Play className="w-4 h-4 text-white fill-white" />
                       ) : q.type === 'image' ? (
                         <ImageIcon className="w-4 h-4 text-zinc-300" />
+                      ) : q.convertedUrl ? (
+                        <Link2 className="w-4 h-4 text-emerald-300" />
                       ) : (
                         <FileText className="w-4 h-4 text-zinc-300" />
                       )}
@@ -10666,15 +10897,23 @@ export default function App() {
                         className="w-full bg-transparent text-[13px] font-medium text-zinc-100 focus:outline-none border-b border-transparent focus:border-white/30 truncate"
                       />
                       <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                        {q.sizeMB.toFixed(2)} MB
-                        {q.duration ? ` • ${q.duration}` : ''}
-                        {driveConnected
-                          ? ' • ซิงค์ขึ้น Google Drive'
-                          : q.sizeMB > 48
-                          ? ' • เก็บในเครื่อง (เชื่อมต่อ Drive เพื่อซิงค์)'
-                          : ''}
-                        {q.status === 'uploading' && ' • กำลังอัปโหลด...'}
-                        {q.status === 'done' && ' • เสร็จแล้ว'}
+                        {q.convertedUrl ? (
+                          <span className="text-emerald-300 font-medium">
+                            ช็อตคัต → ลิงก์เว็บ • {q.convertedUrl}
+                          </span>
+                        ) : (
+                          <>
+                            {q.sizeMB.toFixed(2)} MB
+                            {q.duration ? ` • ${q.duration}` : ''}
+                            {driveConnected
+                              ? ' • ซิงค์ขึ้น Google Drive'
+                              : q.sizeMB > 48
+                              ? ' • เก็บในเครื่อง (เชื่อมต่อ Drive เพื่อซิงค์)'
+                              : ''}
+                            {q.status === 'uploading' && ' • กำลังอัปโหลด...'}
+                            {q.status === 'done' && ' • เสร็จแล้ว'}
+                          </>
+                        )}
                       </p>
                     </div>
                     {q.status === 'uploading' ? (

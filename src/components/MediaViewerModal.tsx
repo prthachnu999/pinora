@@ -30,13 +30,22 @@ import {
 } from 'lucide-react';
 import type { ExtractedMediaItem, SavedItem } from '../types/pinora';
 import {
+  deleteLocalBlob,
   extractYouTubeId,
   isAudioItem,
   isMarkdownItem,
+  isOfficeDocumentItem,
+  isShortcutFile,
   isTextPreviewableItem,
+  parseShortcutBlobToUrl,
   resolvePlayableMediaUrl,
   resolveSlideMediaUrl,
 } from '../services/mediaService';
+import {
+  deleteDriveFile,
+  getDriveToken,
+  refreshDriveTokenFromServer,
+} from '../services/googleDriveService';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { MarkdownPreview } from './MarkdownPreview';
 import { AiAssistantModal } from './AiAssistantModal';
@@ -109,6 +118,7 @@ export function MediaViewerModal({
   const [textPreviewContent, setTextPreviewContent] = useState<string | null>(null);
   const [textPreviewTruncated, setTextPreviewTruncated] = useState(false);
   const [markdownViewMode, setMarkdownViewMode] = useState<'preview' | 'raw'>('preview');
+  const [shortcutExtractedUrl, setShortcutExtractedUrl] = useState<string | null>(null);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -148,6 +158,7 @@ export function MediaViewerModal({
   const wheelTimerRef = useRef<number | null>(null);
   const touchSwipeRef = useRef<{ x: number; y: number } | null>(null);
   const autoExtractedIdsRef = useRef<Set<string>>(new Set());
+  const autoConvertedShortcutIdsRef = useRef<Set<string>>(new Set());
   const videoFeedbackTimerRef = useRef<number | null>(null);
   const lastVideoTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
 
@@ -369,11 +380,29 @@ export function MediaViewerModal({
     let cancelled = false;
     const controller = new AbortController();
 
-    setLoading(true);
+    const isItemPdf =
+      item.mimeType === 'application/pdf' ||
+      item.fileName?.toLowerCase().endsWith('.pdf') ||
+      item.title.toLowerCase().endsWith('.pdf');
+    const isItemOfficePreview = Boolean(
+      !isItemPdf &&
+        !isAudioItem(item) &&
+        isOfficeDocumentItem(item) &&
+        item.driveFileId &&
+        !item.isEncrypted &&
+        !previewFile
+    );
+
+    if (isItemOfficePreview) {
+      // Show Google Drive Preview iframe immediately without blocking on full blob download
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     resolvePlayableMediaUrl(item, userId, {
       signal: controller.signal,
       onProgress: (pct, loadedMB, totalMB) => {
-        if (!cancelled) {
+        if (!cancelled && !isItemOfficePreview) {
           setDownloadProgress({ pct, loadedMB, totalMB });
         }
       },
@@ -395,7 +424,9 @@ export function MediaViewerModal({
           setDriveFallbackUrl(null);
           setDownloadProgress(null);
           setLoading(false);
-          setVideoError(true);
+          if (!isItemOfficePreview) {
+            setVideoError(true);
+          }
         }
       });
 
@@ -436,6 +467,81 @@ export function MediaViewerModal({
       cancelled = true;
     };
   }, [itemId, mediaUrl, isHostedLocalOrCloudFile, item]);
+
+  // Extract target URL from uploaded Windows shortcut (.lnk / .url) files
+  // and auto-convert them into clean link cards (deleting the old .lnk binary from Drive/local).
+  useEffect(() => {
+    setShortcutExtractedUrl(null);
+    if (!item || !mediaUrl || !isHostedLocalOrCloudFile) return;
+    if (!isShortcutFile(item)) return;
+    let cancelled = false;
+    fetch(mediaUrl)
+      .then((res) => (res.ok ? res.blob() : null))
+      .then(async (blob) => {
+        if (!blob || cancelled) return;
+        const foundUrl = await parseShortcutBlobToUrl(blob, item.fileName || item.title);
+        if (cancelled || !foundUrl) return;
+        setShortcutExtractedUrl(foundUrl);
+
+        if (
+          item.type !== 'link' &&
+          !item.isEncrypted &&
+          onUpdateItem &&
+          !previewFile &&
+          !autoConvertedShortcutIdsRef.current.has(item.id)
+        ) {
+          autoConvertedShortcutIdsRef.current.add(item.id);
+          if (item.driveFileId && userId) {
+            let token = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+            if (token) {
+              try {
+                await deleteDriveFile(item.driveFileId, token);
+              } catch (err) {
+                if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+                  token = await refreshDriveTokenFromServer(userId);
+                  if (token) {
+                    await deleteDriveFile(item.driveFileId, token).catch(() => false);
+                  }
+                }
+              }
+            }
+          }
+          if (item.localMediaId) {
+            await deleteLocalBlob(item.localMediaId);
+          }
+          if (cancelled) return;
+          const platform = getPlatformDisplayName(
+            detectPlatformFromUrl(foundUrl),
+            foundUrl
+          );
+          let hostLabel = '';
+          try {
+            hostLabel = new URL(foundUrl).hostname.replace(/^www\./, '');
+          } catch {
+            hostLabel = '';
+          }
+          onUpdateItem({
+            ...item,
+            type: 'link',
+            url: foundUrl,
+            subtitle: platform || hostLabel || 'ลิงก์เว็บ',
+            driveFileId: undefined,
+            localMediaId: undefined,
+            fileName: undefined,
+            mimeType: undefined,
+            fileSizeMB: undefined,
+            isEncrypted: undefined,
+            uploadStatus: undefined,
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore parse error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, mediaUrl, isHostedLocalOrCloudFile, item, onUpdateItem, previewFile, userId]);
 
   // Real-time low-res canvas ambient glow synced to live video frames (~20fps, <0.1ms/frame)
   const isPlayingHtmlVideo = Boolean(
@@ -725,8 +831,22 @@ export function MediaViewerModal({
     item.fileName?.toLowerCase().endsWith('.pdf') ||
     item.title.toLowerCase().endsWith('.pdf');
   const isAudio = isAudioItem(item);
-  const isMarkdown = !isPdf && !isAudio && isMarkdownItem(item);
-  const isTextPreviewable = !isPdf && !isAudio && isTextPreviewableItem(item);
+  const isOfficeDoc = !isPdf && !isAudio && isOfficeDocumentItem(item);
+  const canUseDriveOfficePreview = Boolean(
+    isOfficeDoc && item.driveFileId && !item.isEncrypted && !previewFile
+  );
+  const isShortcut = !isPdf && !isAudio && !isOfficeDoc && isShortcutFile(item);
+  const isMarkdown = !isPdf && !isAudio && !isOfficeDoc && !isShortcut && isMarkdownItem(item);
+  const isTextPreviewable = !isPdf && !isAudio && !isOfficeDoc && !isShortcut && isTextPreviewableItem(item);
+  const officeExtBadge = (() => {
+    const name = (item.fileName || item.title || '').toLowerCase();
+    const ext = name.includes('.') ? name.split('.').pop() || 'DOC' : 'DOC';
+    return ext.toUpperCase();
+  })();
+  const directDriveViewUrl =
+    item.driveFileId && !item.isEncrypted
+      ? `https://drive.google.com/file/d/${item.driveFileId}/view`
+      : null;
 
   const refererUrl = item.mediaReferer || item.url;
   const activeSlideProxySrc = activeSlide
@@ -1882,23 +2002,135 @@ export function MediaViewerModal({
             onClick={(e) => e.stopPropagation()}
             className="relative z-10 w-full max-w-5xl h-[82vh] flex flex-col gap-2"
           >
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121318]/90 border border-white/10 text-[12px] text-zinc-300">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121318]/90 border border-white/10 text-[12px] text-zinc-300">
               <span className="truncate">พรีวิว PDF (หากบนมือถือไม่แสดงผล ให้กดเปิดในแท็บใหม่)</span>
-              <a
-                href={mediaUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                เปิดแท็บใหม่
-              </a>
+              <div className="flex items-center gap-2 shrink-0">
+                {directDriveViewUrl && (
+                  <a
+                    href={directDriveViewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    เปิดใน Google Drive
+                  </a>
+                )}
+                <a
+                  href={mediaUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  เปิดแท็บใหม่
+                </a>
+              </div>
             </div>
             <iframe
               src={mediaUrl}
               title={item.title}
               className="w-full flex-1 rounded-2xl border border-white/15 bg-white"
             />
+          </div>
+        ) : canUseDriveOfficePreview ? (
+          <div
+            data-viewer-ui="true"
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-5xl h-[82vh] flex flex-col gap-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121318]/90 border border-white/10 text-[12px] text-zinc-300">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="px-1.5 py-0.5 rounded-md bg-sky-500/15 border border-sky-400/30 text-sky-300 text-[10.5px] font-bold tracking-wide shrink-0">
+                  {officeExtBadge}
+                </span>
+                <span className="truncate text-zinc-200 font-medium">
+                  {item.fileName || item.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {directDriveViewUrl && (
+                  <a
+                    href={directDriveViewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    เปิดใน Google Drive
+                  </a>
+                )}
+                {mediaUrl ? (
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    ดาวน์โหลดไฟล์
+                  </button>
+                ) : (
+                  directDriveViewUrl && (
+                    <a
+                      href={`https://drive.google.com/uc?export=download&id=${item.driveFileId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="shrink-0 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      ดาวน์โหลดไฟล์
+                    </a>
+                  )
+                )}
+              </div>
+            </div>
+            <iframe
+              src={`https://drive.google.com/file/d/${item.driveFileId}/preview`}
+              title={item.title}
+              className="w-full flex-1 rounded-2xl border border-white/15 bg-white"
+            />
+          </div>
+        ) : isShortcut && shortcutExtractedUrl ? (
+          <div
+            data-viewer-ui="true"
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-lg bg-[#121318] border border-white/15 rounded-2xl p-6 sm:p-7 shadow-2xl space-y-4 select-text"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-xl bg-sky-500/15 border border-sky-400/30 text-sky-300 flex items-center justify-center shrink-0">
+                <Link2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-[10.5px] font-semibold">
+                  ช็อตคัตเว็บ (.lnk)
+                </span>
+                <h4 className="text-[15.5px] font-bold text-white break-words leading-snug">
+                  {item.title}
+                </h4>
+                <p className="text-[12px] text-zinc-400 break-all">
+                  {shortcutExtractedUrl}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <a
+                href={shortcutExtractedUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-4 py-2 rounded-xl bg-white text-zinc-950 font-semibold text-[12.5px] hover:bg-zinc-200 inline-flex items-center gap-1.5"
+              >
+                <ExternalLink className="w-4 h-4" />
+                เปิดลิงก์เลย
+              </a>
+              <button
+                type="button"
+                onClick={() => onCopy(shortcutExtractedUrl, 'คัดลอกลิงก์แล้ว')}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[12.5px] inline-flex items-center gap-1.5"
+              >
+                <Copy className="w-4 h-4" />
+                คัดลอกลิงก์
+              </button>
+            </div>
           </div>
         ) : isTextPreviewable && textPreviewContent !== null ? (
           <div
@@ -2082,9 +2314,9 @@ export function MediaViewerModal({
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {driveFallbackUrl && (
+              {(driveFallbackUrl || directDriveViewUrl) && (
                 <a
-                  href={driveFallbackUrl}
+                  href={driveFallbackUrl || directDriveViewUrl || '#'}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="px-5 py-2.5 rounded-xl bg-white text-zinc-950 font-semibold text-[13px] hover:bg-zinc-200 inline-flex items-center gap-2"

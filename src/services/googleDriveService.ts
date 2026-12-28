@@ -968,3 +968,43 @@ export async function listPinoraDriveFiles(accessToken: string): Promise<DriveFi
 
   return results;
 }
+
+const inFlightThumbLinks = new Map<string, Promise<string | null>>();
+
+/**
+ * Fetches a fresh Google Drive thumbnailLink for a single file (deduplicated per fileId).
+ */
+export async function fetchDriveThumbnailLink(
+  fileId: string,
+  accessToken: string
+): Promise<string | null> {
+  if (!fileId || !accessToken) return null;
+  const existing = inFlightThumbLinks.get(fileId);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    try {
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=thumbnailLink`,
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      if (res.status === 401 || res.status === 403) {
+        clearDriveToken();
+        throw new Error('DRIVE_AUTH_EXPIRED');
+      }
+      if (!res.ok) return null;
+      const data = (await res.json()) as { thumbnailLink?: string };
+      return data.thumbnailLink || null;
+    } catch (err) {
+      if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+        throw err;
+      }
+      return null;
+    } finally {
+      inFlightThumbLinks.delete(fileId);
+    }
+  })();
+
+  inFlightThumbLinks.set(fileId, promise);
+  return promise;
+}

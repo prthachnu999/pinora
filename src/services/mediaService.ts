@@ -2,6 +2,7 @@ import { supabase } from '../lib/supabase';
 import {
   deleteDriveFile,
   fetchDriveFileBlob,
+  fetchDriveThumbnailLink,
   findPinoraSubfolderId,
   getDriveToken,
   getOrCreateChildFolder,
@@ -134,6 +135,165 @@ const TEXT_PREVIEW_EXTENSIONS = new Set([
   'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'css', 'scss', 'html', 'htm',
   'py', 'sql', 'sh', 'bat', 'ini', 'env', 'toml',
 ]);
+
+const OFFICE_DOC_EXTENSIONS = new Set([
+  'docx', 'doc', 'xlsx', 'xls', 'pptx', 'ppt', 'odt', 'ods', 'odp', 'rtf', 'pages', 'numbers', 'key',
+]);
+
+const SHORTCUT_EXTENSIONS = new Set(['lnk', 'url']);
+
+export function isOfficeDocumentItem(
+  item?: Pick<SavedItem, 'type' | 'mimeType' | 'fileName' | 'title'> | null
+): boolean {
+  if (!item) return false;
+  if (item.type === 'image' || item.type === 'video' || isAudioItem(item)) return false;
+  const mime = (item.mimeType || '').toLowerCase();
+  if (
+    mime.includes('officedocument.wordprocessingml') ||
+    mime.includes('officedocument.spreadsheetml') ||
+    mime.includes('officedocument.presentationml') ||
+    mime.includes('msword') ||
+    mime.includes('ms-excel') ||
+    mime.includes('ms-powerpoint') ||
+    mime.includes('vnd.oasis.opendocument')
+  ) {
+    return true;
+  }
+  const nameToCheck = (item.fileName || item.title || '').toLowerCase();
+  const ext = nameToCheck.includes('.') ? nameToCheck.split('.').pop() || '' : '';
+  return OFFICE_DOC_EXTENSIONS.has(ext);
+}
+
+export function isShortcutFile(
+  target?: Pick<SavedItem, 'mimeType' | 'fileName' | 'title'> | File | null
+): boolean {
+  if (!target) return false;
+  const isNativeFile = 'name' in target && typeof target.name === 'string' && 'size' in target;
+  const mime = (isNativeFile ? (target as File).type : (target as Pick<SavedItem, 'mimeType'>).mimeType || '').toLowerCase();
+  if (mime === 'application/x-ms-shortcut' || mime === 'application/internet-shortcut') {
+    return true;
+  }
+  const itemTarget = target as Pick<SavedItem, 'fileName' | 'title'>;
+  const nameToCheck = (
+    isNativeFile ? (target as File).name : itemTarget.fileName || itemTarget.title || ''
+  ).toLowerCase();
+  const ext = nameToCheck.includes('.') ? nameToCheck.split('.').pop() || '' : '';
+  return SHORTCUT_EXTENSIONS.has(ext);
+}
+
+function normalizeExtractedShortcutUrl(raw: string): string | null {
+  const cleaned = raw.trim().replace(/[),.;'"<>\]\\]+$/g, '');
+  if (!cleaned) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function parseShortcutBlobToUrl(
+  blob: Blob,
+  _fileName?: string
+): Promise<string | null> {
+  try {
+    const buffer = await blob.slice(0, 65536).arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    if (bytes.length === 0) return null;
+
+    const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    // 1. Check Windows .url INI format first
+    const iniMatch = utf8.match(/^\s*URL\s*=\s*(https?:\/\/[^\s\r\n]+)/im);
+    if (iniMatch?.[1]) {
+      const normalized = normalizeExtractedShortcutUrl(iniMatch[1]);
+      if (normalized) return normalized;
+    }
+
+    // 2. Decode UTF-16LE at both even and odd byte offsets
+    // (real Windows .lnk files frequently store UTF-16LE arguments at odd offsets!)
+    const evenBytes = bytes.subarray(0, bytes.length - (bytes.length % 2));
+    const utf16Even = new TextDecoder('utf-16le', { fatal: false }).decode(evenBytes);
+    const oddLen = bytes.length > 1 ? bytes.length - 1 : 0;
+    const oddBytes = oddLen > 0 ? bytes.subarray(1, 1 + oddLen - (oddLen % 2)) : new Uint8Array(0);
+    const utf16Odd = oddBytes.length > 0 ? new TextDecoder('utf-16le', { fatal: false }).decode(oddBytes) : '';
+
+    const urlPattern = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g;
+    for (const candidateText of [utf8, utf16Even, utf16Odd]) {
+      const matches = candidateText.match(urlPattern);
+      if (!matches) continue;
+      for (const m of matches) {
+        const normalized = normalizeExtractedShortcutUrl(m);
+        if (normalized) return normalized;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const DRIVE_THUMB_PREFIX = 'thumb_';
+
+export async function getCachedDriveThumbnailBlob(driveFileId: string): Promise<Blob | null> {
+  if (!driveFileId) return null;
+  const blob = await getLocalBlob(`${DRIVE_THUMB_PREFIX}${driveFileId}`);
+  if (blob && blob.size > 0 && blob.type.startsWith('image/')) {
+    return blob;
+  }
+  return null;
+}
+
+export async function cacheDriveThumbnailFromUrl(
+  driveFileId: string,
+  thumbUrl: string
+): Promise<Blob | null> {
+  if (!driveFileId || !thumbUrl || !/^https?:\/\//i.test(thumbUrl)) return null;
+  try {
+    const res = await fetch(thumbUrl);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (blob.size > 0 && blob.type.startsWith('image/')) {
+      await saveLocalBlob(`${DRIVE_THUMB_PREFIX}${driveFileId}`, blob);
+      return blob;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveFreshDriveThumbnail(
+  driveFileId: string,
+  userId?: string | null
+): Promise<{ blob?: Blob; remoteUrl?: string } | null> {
+  if (!driveFileId) return null;
+  let driveToken = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+  if (!driveToken) return null;
+
+  let freshUrl: string | null = null;
+  try {
+    freshUrl = await fetchDriveThumbnailLink(driveFileId, driveToken);
+  } catch (err) {
+    if (err instanceof Error && err.message === 'DRIVE_AUTH_EXPIRED') {
+      const renewed = await refreshDriveTokenFromServer(userId);
+      if (renewed) {
+        driveToken = renewed;
+        try {
+          freshUrl = await fetchDriveThumbnailLink(driveFileId, driveToken);
+        } catch {
+          freshUrl = null;
+        }
+      }
+    }
+  }
+
+  if (!freshUrl) return null;
+  const cached = await cacheDriveThumbnailFromUrl(driveFileId, freshUrl);
+  return { blob: cached ?? undefined, remoteUrl: freshUrl };
+}
 
 export function classifyFile(file: File): ItemType {
   if (file.type.startsWith('image/')) return 'image';
