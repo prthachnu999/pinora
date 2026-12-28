@@ -72,6 +72,7 @@ import {
   EyeOff,
   KeyRound,
   Send,
+  List,
 } from 'lucide-react';
 import { supabase, isCloudConfigured } from './lib/supabase';
 import {
@@ -641,6 +642,81 @@ export default function App() {
     } catch {
       // ignore
     }
+  };
+  const [boardCardSize, setBoardCardSize] = useState<'sm' | 'md' | 'lg'>(() => {
+    try {
+      const saved = localStorage.getItem('pinora_board_card_size_v1');
+      return saved === 'sm' || saved === 'lg' ? saved : 'md';
+    } catch {
+      return 'md';
+    }
+  });
+  const handleChangeBoardCardSize = (size: 'sm' | 'md' | 'lg') => {
+    setBoardCardSize(size);
+    try {
+      localStorage.setItem('pinora_board_card_size_v1', size);
+    } catch {
+      // ignore
+    }
+  };
+  const [looseCardSize, setLooseCardSize] = useState<'sm' | 'md' | 'lg' | 'list'>(() => {
+    try {
+      const saved = localStorage.getItem('pinora_loose_card_size_v1');
+      return saved === 'sm' || saved === 'lg' || saved === 'list' ? saved : 'md';
+    } catch {
+      return 'md';
+    }
+  });
+  const handleChangeLooseCardSize = (size: 'sm' | 'md' | 'lg' | 'list') => {
+    setLooseCardSize(size);
+    try {
+      localStorage.setItem('pinora_loose_card_size_v1', size);
+    } catch {
+      // ignore
+    }
+  };
+  const getLinkCardTint = (item: SavedItem): { box: string; icon: string; badge: string } => {
+    const label = `${item.subtitle || ''} ${item.url || ''}`.toLowerCase();
+    if (label.includes('forms')) {
+      return {
+        box: 'bg-violet-500/[0.08] border-violet-400/25 hover:bg-violet-500/[0.14]',
+        icon: 'text-violet-300',
+        badge: 'text-violet-200/90',
+      };
+    }
+    if (label.includes('sheet') || label.includes('spreadsheet')) {
+      return {
+        box: 'bg-emerald-500/[0.08] border-emerald-400/25 hover:bg-emerald-500/[0.14]',
+        icon: 'text-emerald-300',
+        badge: 'text-emerald-200/90',
+      };
+    }
+    if (label.includes('slides') || label.includes('presentation')) {
+      return {
+        box: 'bg-amber-500/[0.08] border-amber-400/25 hover:bg-amber-500/[0.14]',
+        icon: 'text-amber-300',
+        badge: 'text-amber-200/90',
+      };
+    }
+    if (label.includes('docs.google.com/document') || label.includes('google docs')) {
+      return {
+        box: 'bg-sky-500/[0.08] border-sky-400/25 hover:bg-sky-500/[0.14]',
+        icon: 'text-sky-300',
+        badge: 'text-sky-200/90',
+      };
+    }
+    if (label.includes('drive.google.com') || label.includes('google drive')) {
+      return {
+        box: 'bg-cyan-500/[0.08] border-cyan-400/25 hover:bg-cyan-500/[0.14]',
+        icon: 'text-cyan-300',
+        badge: 'text-cyan-200/90',
+      };
+    }
+    return {
+      box: 'bg-white/[0.05] border-white/10 hover:bg-white/[0.08]',
+      icon: 'text-zinc-300',
+      badge: 'text-zinc-400',
+    };
   };
   const [cloudShareModal, setCloudShareModal] = useState<{
     open: boolean;
@@ -8704,6 +8780,33 @@ export default function App() {
                             <X className="w-3.5 h-3.5" /> ปิดกล่องลอย ({floatingWindows.length})
                           </button>
                         )}
+                        <div
+                          className="inline-flex items-center rounded-xl bg-white/[0.06] border border-white/10 p-0.5 text-[11px]"
+                          role="group"
+                          aria-label="ปรับขนาดกล่องบอร์ด"
+                        >
+                          {(
+                            [
+                              { id: 'sm', label: 'S', title: 'ขนาดเล็ก' },
+                              { id: 'md', label: 'M', title: 'ขนาดกลาง' },
+                              { id: 'lg', label: 'L', title: 'ขนาดใหญ่' },
+                            ] as const
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              title={opt.title}
+                              onClick={() => handleChangeBoardCardSize(opt.id)}
+                              className={`px-2 py-1 rounded-lg font-semibold transition-colors ${
+                                boardCardSize === opt.id
+                                  ? 'bg-white text-zinc-950'
+                                  : 'text-zinc-400 hover:text-zinc-100'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
                         <button
                           type="button"
                           onClick={() => {
@@ -8739,7 +8842,18 @@ export default function App() {
             <section
               ref={boardGridRef}
               onPointerDown={(e) => startMarqueeSelection('boards', e)}
-              className={`grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5 items-start transition-all duration-200 ${
+              style={{
+                gridTemplateColumns: `repeat(auto-fill, minmax(${
+                  boardCardSize === 'sm' ? 185 : boardCardSize === 'lg' ? 310 : 235
+                }px, 1fr))`,
+              }}
+              className={`grid ${
+                boardCardSize === 'sm'
+                  ? 'gap-2.5 sm:gap-3'
+                  : boardCardSize === 'lg'
+                  ? 'gap-4 sm:gap-5'
+                  : 'gap-3 sm:gap-4'
+              } items-start transition-all duration-200 ${
                 marqueeBox?.zone === 'boards' ? 'select-none' : ''
               } ${
                 floatingWindows.length > 0 && !draggingBoardId
@@ -8758,7 +8872,13 @@ export default function App() {
                   }}
                   onDragLeave={() => setIsDraggingOver(false)}
                   onDrop={handleDropOnCard}
-                  className={`hidden sm:flex min-h-[224px] rounded-[22px] border-2 border-dashed flex-col items-center justify-center p-6 text-center cursor-pointer transition-all duration-200 ${
+                  className={`hidden sm:flex ${
+                    boardCardSize === 'sm'
+                      ? 'min-h-[168px]'
+                      : boardCardSize === 'lg'
+                      ? 'min-h-[224px]'
+                      : 'min-h-[200px]'
+                  } rounded-[22px] border-2 border-dashed flex-col items-center justify-center p-5 text-center cursor-pointer transition-all duration-200 ${
                     isDraggingOver
                       ? 'border-white/50 bg-white/10 scale-[1.01] shadow-lg'
                       : 'border-white/15 bg-zinc-900/45 hover:bg-zinc-900/75 hover:border-white/30'
@@ -8962,29 +9082,71 @@ export default function App() {
                         : 'วางเดี่ยวบนหน้าหลัก • กดเลือกหลายรายการเพื่อย้ายเข้าบอร์ด ดาวน์โหลด หรือลบพร้อมกันได้'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (looseSelectMode) {
-                        setLooseSelectMode(false);
-                        setSelectedLooseItemIds([]);
-                      } else {
-                        setLooseSelectMode(true);
-                        setSelectedLooseItemIds([]);
-                        if (moveOptions.length > 0 && !moveOptions.some((o) => o.value === bulkLooseMoveTarget)) {
-                          setBulkLooseMoveTarget(moveOptions[0].value);
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div
+                      className="inline-flex items-center rounded-xl bg-white/[0.06] border border-white/10 p-0.5 text-[11px]"
+                      role="group"
+                      aria-label="ปรับขนาดกล่องรายการนอกบอร์ด"
+                    >
+                      {(
+                        [
+                          { id: 'sm', label: 'S', title: 'ขนาดเล็ก' },
+                          { id: 'md', label: 'M', title: 'ขนาดกลาง' },
+                          { id: 'lg', label: 'L', title: 'ขนาดใหญ่' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.title}
+                          onClick={() => handleChangeLooseCardSize(opt.id)}
+                          className={`px-2 py-1 rounded-lg font-semibold transition-colors ${
+                            looseCardSize === opt.id
+                              ? 'bg-white text-zinc-950'
+                              : 'text-zinc-400 hover:text-zinc-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        title="มุมมองรายการ"
+                        aria-label="มุมมองรายการ"
+                        onClick={() => handleChangeLooseCardSize('list')}
+                        className={`px-2 py-1 rounded-lg inline-flex items-center justify-center transition-colors ${
+                          looseCardSize === 'list'
+                            ? 'bg-white text-zinc-950'
+                            : 'text-zinc-400 hover:text-zinc-100'
+                        }`}
+                      >
+                        <List className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (looseSelectMode) {
+                          setLooseSelectMode(false);
+                          setSelectedLooseItemIds([]);
+                        } else {
+                          setLooseSelectMode(true);
+                          setSelectedLooseItemIds([]);
+                          if (moveOptions.length > 0 && !moveOptions.some((o) => o.value === bulkLooseMoveTarget)) {
+                            setBulkLooseMoveTarget(moveOptions[0].value);
+                          }
                         }
-                      }
-                    }}
-                    className={`px-3 py-1.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors ${
-                      looseSelectMode
-                        ? 'bg-white text-zinc-950 hover:bg-zinc-200 font-semibold'
-                        : 'bg-white/[0.06] hover:bg-white/15 border border-white/10 text-zinc-300 hover:text-zinc-100'
-                    }`}
-                  >
-                    <CheckSquare className="w-3.5 h-3.5" />
-                    {looseSelectMode ? 'เสร็จสิ้น' : 'เลือกหลายรายการ'}
-                  </button>
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 transition-colors ${
+                        looseSelectMode
+                          ? 'bg-white text-zinc-950 hover:bg-zinc-200 font-semibold'
+                          : 'bg-white/[0.06] hover:bg-white/15 border border-white/10 text-zinc-300 hover:text-zinc-100'
+                      }`}
+                    >
+                      <CheckSquare className="w-3.5 h-3.5" />
+                      {looseSelectMode ? 'เสร็จสิ้น' : 'เลือกหลายรายการ'}
+                    </button>
+                  </div>
                 </div>
 
                 {looseSelectMode && (
@@ -9145,15 +9307,34 @@ export default function App() {
 
                 <div
                   onPointerDown={(e) => startMarqueeSelection('loose', e)}
-                  className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 ${
-                    marqueeBox?.zone === 'loose' ? 'select-none' : ''
-                  }`}
+                  style={
+                    looseCardSize === 'list'
+                      ? undefined
+                      : {
+                          gridTemplateColumns: `repeat(auto-fill, minmax(${
+                            looseCardSize === 'sm' ? 175 : looseCardSize === 'lg' ? 300 : 225
+                          }px, 1fr))`,
+                        }
+                  }
+                  className={`${
+                    looseCardSize === 'list'
+                      ? 'flex flex-col gap-2'
+                      : `grid ${
+                          looseCardSize === 'sm'
+                            ? 'gap-2.5'
+                            : looseCardSize === 'lg'
+                            ? 'gap-4'
+                            : 'gap-3'
+                        }`
+                  } ${marqueeBox?.zone === 'loose' ? 'select-none' : ''}`}
                 >
                   {currentLooseList.map((item) => {
                     const isSelected = looseSelectMode && selectedLooseItemIds.includes(item.id);
                     const canDownload = itemHasRealFile(item);
                     const studioSend = getItemStudioSendInfo(item);
                     const isDraggingThisLoose = draggingLooseItem?.itemId === item.id;
+                    const isListLoose = looseCardSize === 'list';
+                    const linkTint = item.type === 'link' ? getLinkCardTint(item) : null;
                     return (
                       <div
                         key={item.id}
@@ -9178,7 +9359,15 @@ export default function App() {
                             e
                           );
                         }}
-                        className={`relative bg-[#111216]/90 rounded-2xl p-3.5 border shadow-sm flex flex-col justify-between gap-3 transition-all ${
+                        className={`relative bg-[#111216]/90 rounded-2xl border shadow-sm transition-all ${
+                          isListLoose
+                            ? 'flex items-center justify-between gap-3 p-2.5'
+                            : looseCardSize === 'sm'
+                            ? 'flex flex-col justify-between p-2.5 gap-2'
+                            : looseCardSize === 'lg'
+                            ? 'flex flex-col justify-between p-3.5 gap-3'
+                            : 'flex flex-col justify-between p-3 gap-2.5'
+                        } ${
                           looseSelectMode ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
                         } ${
                           isSelected
@@ -9199,7 +9388,7 @@ export default function App() {
                             <Check className="w-3.5 h-3.5 stroke-[3]" />
                           </span>
                         )}
-                        <div>
+                        <div className={isListLoose ? 'flex items-center gap-3 min-w-0 flex-1' : ''}>
                           {item.thumbnail ? (
                             <button
                               type="button"
@@ -9208,7 +9397,13 @@ export default function App() {
                                 e.stopPropagation();
                                 openItemViewer(item, currentLooseList);
                               }}
-                              className="relative w-full rounded-xl overflow-hidden aspect-[16/10] mb-2.5 bg-white/[0.07] block group text-left"
+                              className={`relative rounded-xl overflow-hidden bg-white/[0.07] block group text-left ${
+                                isListLoose
+                                  ? 'w-16 h-11 shrink-0'
+                                  : looseCardSize === 'sm'
+                                  ? 'w-full aspect-[16/9] mb-2'
+                                  : 'w-full aspect-[16/10] mb-2.5'
+                              }`}
                             >
                               <SmartThumb
                                 src={item.thumbnail}
@@ -9249,30 +9444,51 @@ export default function App() {
                                 e.stopPropagation();
                                 openItemViewer(item, currentLooseList);
                               }}
-                              className="w-full rounded-xl aspect-[16/10] mb-2.5 bg-white/[0.05] border border-white/10 flex flex-col items-center justify-center gap-1.5 text-zinc-400 hover:bg-white/[0.08] transition-colors"
+                              className={`rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors ${
+                                isListLoose
+                                  ? 'w-16 h-11 shrink-0'
+                                  : looseCardSize === 'sm'
+                                  ? 'w-full aspect-[16/9] mb-2'
+                                  : 'w-full aspect-[16/10] mb-2.5'
+                              } ${
+                                linkTint
+                                  ? linkTint.box
+                                  : 'bg-white/[0.05] border-white/10 text-zinc-400 hover:bg-white/[0.08]'
+                              }`}
                             >
                               {item.type === 'video' ? (
-                                <Video className="w-6 h-6" />
+                                <Video className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
                               ) : item.type === 'image' ? (
-                                <ImageIcon className="w-6 h-6" />
+                                <ImageIcon className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
                               ) : item.type === 'link' ? (
-                                <Link2 className="w-6 h-6" />
+                                <Link2
+                                  className={`${isListLoose ? 'w-4 h-4' : 'w-6 h-6'} ${
+                                    linkTint?.icon || 'text-zinc-300'
+                                  }`}
+                                />
                               ) : item.type === 'note' ? (
-                                <StickyNote className="w-6 h-6" />
+                                <StickyNote className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
                               ) : isAudioItem(item) ? (
-                                <Music className="w-6 h-6 text-sky-300" />
+                                <Music className={`${isListLoose ? 'w-4 h-4' : 'w-6 h-6'} text-sky-300`} />
                               ) : (
-                                <FileText className="w-6 h-6" />
+                                <FileText className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
                               )}
-                              <span className="text-[11px]">
-                                {item.type === 'link'
-                                  ? item.subtitle || 'แตะเพื่อเปิดดู'
-                                  : item.fileSizeMB
-                                  ? formatStorageMB(item.fileSizeMB)
-                                  : 'แตะเพื่อเปิดดู'}
-                              </span>
+                              {!isListLoose && (
+                                <span
+                                  className={`text-[11px] font-medium ${
+                                    linkTint?.badge || ''
+                                  }`}
+                                >
+                                  {item.type === 'link'
+                                    ? item.subtitle || 'แตะเพื่อเปิดดู'
+                                    : item.fileSizeMB
+                                    ? formatStorageMB(item.fileSizeMB)
+                                    : 'แตะเพื่อเปิดดู'}
+                                </span>
+                              )}
                             </button>
                           )}
+                          <div className={isListLoose ? 'min-w-0 flex-1' : ''}>
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <span
                               className={`inline-flex items-center gap-1 text-[10.5px] font-medium px-2 py-0.5 rounded-full ${
@@ -9335,9 +9551,11 @@ export default function App() {
                               {item.subtitle || item.content || item.url}
                             </p>
                           )}
+                          </div>
                         </div>
                         {!looseSelectMode && (
                           <ItemCardActions
+                            compact={isListLoose}
                             item={item}
                             canDownload={canDownload}
                             canArchiveToDrive={
