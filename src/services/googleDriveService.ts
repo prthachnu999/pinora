@@ -1008,3 +1008,186 @@ export async function fetchDriveThumbnailLink(
   inFlightThumbLinks.set(fileId, promise);
   return promise;
 }
+
+export interface GoogleSheetTabInfo {
+  sheetId: number;
+  title: string;
+  rowCount?: number;
+  columnCount?: number;
+}
+
+export interface GoogleSheetDataResult {
+  spreadsheetTitle: string;
+  tabs: GoogleSheetTabInfo[];
+  activeTabTitle: string;
+  rows: string[][];
+}
+
+export type GoogleSheetsFetchErrorCode =
+  | 'AUTH_REQUIRED'
+  | 'AUTH_EXPIRED'
+  | 'SCOPE_INSUFFICIENT'
+  | 'API_DISABLED'
+  | 'FORBIDDEN'
+  | 'NOT_FOUND'
+  | 'FAILED';
+
+export class GoogleSheetsFetchError extends Error {
+  code: GoogleSheetsFetchErrorCode;
+  activationUrl?: string;
+
+  constructor(code: GoogleSheetsFetchErrorCode, message: string, activationUrl?: string) {
+    super(message);
+    this.name = 'GoogleSheetsFetchError';
+    this.code = code;
+    this.activationUrl = activationUrl;
+  }
+}
+
+async function parseGoogleSheetsError(res: Response): Promise<GoogleSheetsFetchError> {
+  if (res.status === 401) {
+    clearDriveToken();
+    return new GoogleSheetsFetchError(
+      'AUTH_EXPIRED',
+      'โทเคน Google หมดอายุ กรุณาเชื่อมต่อใหม่อีกครั้ง'
+    );
+  }
+
+  let message = `ไม่สามารถโหลดข้อมูล Google Sheets ได้ (${res.status})`;
+  let reasonText = '';
+  try {
+    const body = (await res.json()) as {
+      error?: {
+        message?: string;
+        status?: string;
+        errors?: { reason?: string; message?: string }[];
+        details?: { reason?: string; metadata?: { activationUrl?: string } }[];
+      };
+    };
+    const err = body?.error;
+    if (err?.message) message = err.message;
+    const reasons = [
+      err?.status || '',
+      ...(err?.errors || []).map((e) => e.reason || ''),
+      ...(err?.details || []).map((d) => d.reason || ''),
+    ];
+    reasonText = `${reasons.join(' ')} ${message}`;
+
+    const metaUrl = err?.details?.find((d) => d.metadata?.activationUrl)?.metadata?.activationUrl;
+    if (
+      res.status === 403 &&
+      (reasonText.includes('SERVICE_DISABLED') ||
+        reasonText.includes('has not been used in project') ||
+        reasonText.includes('Sheets API has not been used'))
+    ) {
+      const urlMatch = message.match(/https:\/\/console\.(?:developers|cloud)\.google\.com\/[^\s"']+/i);
+      return new GoogleSheetsFetchError(
+        'API_DISABLED',
+        'ยังไม่ได้เปิดใช้งาน Google Sheets API ใน Google Cloud Console ของโปรเจกต์ OAuth นี้',
+        metaUrl || urlMatch?.[0]
+      );
+    }
+  } catch {
+    // Ignore JSON parse error
+  }
+
+  if (res.status === 403) {
+    if (
+      reasonText.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT') ||
+      reasonText.includes('insufficient authentication scopes') ||
+      reasonText.includes('insufficientPermissions')
+    ) {
+      return new GoogleSheetsFetchError(
+        'SCOPE_INSUFFICIENT',
+        'บัญชีที่เชื่อมต่อยังไม่มีสิทธิ์อ่าน Google Sheets กรุณากดเชื่อมต่อ Google ใหม่ 1 ครั้งเพื่ออนุมัติสิทธิ์อ่านตาราง'
+      );
+    }
+    return new GoogleSheetsFetchError(
+      'FORBIDDEN',
+      'ไม่มีสิทธิ์เข้าถึงไฟล์ Google Sheets นี้ กรุณาตรวจสอบว่าเชื่อมต่อด้วยบัญชีเจ้าของไฟล์'
+    );
+  }
+
+  if (res.status === 404) {
+    return new GoogleSheetsFetchError('NOT_FOUND', 'ไม่พบไฟล์ Google Sheets นี้ (อาจถูกลบหรือย้าย)');
+  }
+
+  return new GoogleSheetsFetchError('FAILED', message);
+}
+
+/**
+ * Fetches metadata (sheet tabs) and cell values (first 200 rows, up to col AZ) from a
+ * private Google Sheet using the user's OAuth2 access token (spreadsheets.readonly scope).
+ */
+export async function fetchGoogleSheetData(
+  spreadsheetId: string,
+  accessToken: string,
+  requestedTabTitle?: string
+): Promise<GoogleSheetDataResult> {
+  if (!accessToken) {
+    throw new GoogleSheetsFetchError(
+      'AUTH_REQUIRED',
+      'กรุณาเชื่อมต่อบัญชี Google เพื่อดูตารางคำตอบจาก Google Sheets'
+    );
+  }
+
+  const metaRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}?fields=properties.title,sheets.properties(sheetId,title,gridProperties)`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!metaRes.ok) {
+    throw await parseGoogleSheetsError(metaRes);
+  }
+
+  const meta = (await metaRes.json()) as {
+    properties?: { title?: string };
+    sheets?: {
+      properties?: {
+        sheetId?: number;
+        title?: string;
+        gridProperties?: { rowCount?: number; columnCount?: number };
+      };
+    }[];
+  };
+
+  const tabs: GoogleSheetTabInfo[] = (meta.sheets || [])
+    .map((s) => s.properties)
+    .filter((p): p is NonNullable<typeof p> => Boolean(p?.title))
+    .map((p) => ({
+      sheetId: p.sheetId ?? 0,
+      title: p.title!,
+      rowCount: p.gridProperties?.rowCount,
+      columnCount: p.gridProperties?.columnCount,
+    }));
+
+  const activeTabTitle =
+    requestedTabTitle && tabs.some((t) => t.title === requestedTabTitle)
+      ? requestedTabTitle
+      : tabs[0]?.title || 'Sheet1';
+
+  const escapedTitle = activeTabTitle.replace(/'/g, "''");
+  const range = encodeURIComponent(`'${escapedTitle}'!A1:AZ200`);
+  const valuesRes = await fetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${range}?valueRenderOption=FORMATTED_VALUE`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!valuesRes.ok) {
+    throw await parseGoogleSheetsError(valuesRes);
+  }
+
+  const valuesData = (await valuesRes.json()) as { values?: unknown[][] };
+  const rows: string[][] = (valuesData.values || []).map((row) =>
+    Array.isArray(row) ? row.map((cell) => (cell === null || cell === undefined ? '' : String(cell))) : []
+  );
+
+  return {
+    spreadsheetTitle: meta.properties?.title || 'Google Sheets',
+    tabs,
+    activeTabTitle,
+    rows,
+  };
+}

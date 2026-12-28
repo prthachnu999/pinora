@@ -43,8 +43,11 @@ import {
 } from '../services/mediaService';
 import {
   deleteDriveFile,
+  fetchGoogleSheetData,
   getDriveToken,
+  GoogleSheetsFetchError,
   refreshDriveTokenFromServer,
+  type GoogleSheetDataResult,
 } from '../services/googleDriveService';
 import { AudioWaveformPlayer } from './AudioWaveformPlayer';
 import { MarkdownPreview } from './MarkdownPreview';
@@ -52,6 +55,7 @@ import { AiAssistantModal } from './AiAssistantModal';
 import {
   buildMediaProxyUrl,
   detectPlatformFromUrl,
+  extractGoogleSheetId,
   fetchLinkPreview,
   getGoogleFormEmbedUrl,
   getPlatformDisplayName,
@@ -66,6 +70,7 @@ interface MediaViewerModalProps {
   userId?: string | null;
   previewFile?: File | null;
   driveConnected?: boolean;
+  onReconnectGoogle?: () => void;
   archivingProgress?: {
     current: number;
     total: number;
@@ -95,6 +100,7 @@ export function MediaViewerModal({
   userId,
   previewFile,
   driveConnected,
+  onReconnectGoogle,
   archivingProgress,
   onArchiveToDrive,
   onClose,
@@ -125,6 +131,15 @@ export function MediaViewerModal({
   const [docxLoading, setDocxLoading] = useState(false);
   const [docxError, setDocxError] = useState(false);
   const docxContainerRef = useRef<HTMLDivElement | null>(null);
+  const [sheetData, setSheetData] = useState<GoogleSheetDataResult | null>(null);
+  const [sheetLoading, setSheetLoading] = useState(false);
+  const [sheetError, setSheetError] = useState<{
+    code: string;
+    message: string;
+    activationUrl?: string;
+  } | null>(null);
+  const [sheetActiveTab, setSheetActiveTab] = useState<string | undefined>(undefined);
+  const [sheetRefreshTick, setSheetRefreshTick] = useState(0);
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const mobileMenuRef = useRef<HTMLDivElement | null>(null);
@@ -454,6 +469,80 @@ export function MediaViewerModal({
       cancelled = true;
     };
   }, [itemId, mediaUrl, isHostedLocalOrCloudFile, item]);
+
+  // Reset active sheet tab whenever the viewed item changes
+  useEffect(() => {
+    setSheetActiveTab(undefined);
+    setSheetData(null);
+    setSheetError(null);
+  }, [itemId]);
+
+  // Load Google Sheets live table via Sheets API v4 (works even when the Sheet is Restricted!)
+  const activeSheetId =
+    item && isExternalWebItem ? extractGoogleSheetId(item.url) : null;
+  useEffect(() => {
+    if (!activeSheetId) {
+      setSheetLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setSheetLoading(true);
+    setSheetError(null);
+
+    void (async () => {
+      try {
+        let token = getDriveToken(userId) || (await refreshDriveTokenFromServer(userId));
+        if (!token) {
+          throw new GoogleSheetsFetchError(
+            'AUTH_REQUIRED',
+            'กรุณาเชื่อมต่อบัญชี Google เพื่อดูตารางคำตอบจาก Google Sheets'
+          );
+        }
+        try {
+          const data = await fetchGoogleSheetData(activeSheetId, token, sheetActiveTab);
+          if (!cancelled) {
+            setSheetData(data);
+            setSheetActiveTab(data.activeTabTitle);
+          }
+        } catch (err) {
+          if (err instanceof GoogleSheetsFetchError && err.code === 'AUTH_EXPIRED') {
+            const renewed = await refreshDriveTokenFromServer(userId);
+            if (!renewed) throw err;
+            const data = await fetchGoogleSheetData(activeSheetId, renewed, sheetActiveTab);
+            if (!cancelled) {
+              setSheetData(data);
+              setSheetActiveTab(data.activeTabTitle);
+            }
+          } else {
+            throw err;
+          }
+        }
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof GoogleSheetsFetchError) {
+          setSheetError({
+            code: err.code,
+            message: err.message,
+            activationUrl: err.activationUrl,
+          });
+        } else {
+          setSheetError({
+            code: 'FAILED',
+            message:
+              err instanceof Error
+                ? err.message
+                : 'ไม่สามารถโหลดข้อมูลจาก Google Sheets ได้',
+          });
+        }
+      } finally {
+        if (!cancelled) setSheetLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSheetId, sheetActiveTab, sheetRefreshTick, userId]);
 
   // Extract target URL from uploaded Windows shortcut (.lnk / .url) files
   // and auto-convert them into clean link cards (deleting the old .lnk binary from Drive/local).
@@ -1981,7 +2070,7 @@ export function MediaViewerModal({
                   <span className="text-[13px] font-medium">กำลังเปิดเอกสาร Word...</span>
                 </div>
               )}
-              <div ref={docxContainerRef} className="min-h-full" />
+              <div ref={docxContainerRef} className="w-fit min-w-full mx-auto min-h-full" />
             </div>
           </div>
         ) : isOfficeDoc ? (
@@ -2194,6 +2283,197 @@ export function MediaViewerModal({
                   title={item.title}
                   className="w-full flex-1 rounded-2xl border border-white/15 bg-white"
                 />
+              </div>
+            );
+          }
+          const sheetId = extractGoogleSheetId(item.url);
+          if (sheetId && item.url) {
+            const rows = sheetData?.rows || [];
+            const headerRow = rows[0] || [];
+            const bodyRows = rows.slice(1);
+            const colCount = Math.max(
+              headerRow.length,
+              ...bodyRows.map((r) => r.length),
+              0
+            );
+            return (
+              <div
+                data-viewer-ui="true"
+                onClick={(e) => e.stopPropagation()}
+                className="relative z-10 w-full max-w-6xl h-[82vh] flex flex-col gap-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#121318]/90 border border-white/10 text-[12px] text-zinc-300">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 text-[10.5px] font-bold tracking-wide shrink-0">
+                      Google Sheets
+                    </span>
+                    <span className="truncate text-zinc-200 font-medium">
+                      {sheetData?.spreadsheetTitle || item.title}
+                    </span>
+                    {sheetData && (
+                      <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full bg-white/[0.07] text-zinc-400 text-[10.5px] shrink-0 tabular-nums">
+                        {bodyRows.length} แถว
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={sheetLoading}
+                      onClick={() => setSheetRefreshTick((t) => t + 1)}
+                      className="shrink-0 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15 disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${sheetLoading ? 'animate-spin' : ''}`} />
+                      <span className="hidden sm:inline">รีเฟรช</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onCopy(item.url!, 'คัดลอกลิงก์แล้ว')}
+                      className="shrink-0 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-100 font-medium text-[11.5px] inline-flex items-center gap-1 border border-white/15"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">คัดลอกลิงก์</span>
+                    </button>
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="shrink-0 px-3 py-1 rounded-lg bg-white text-zinc-950 font-semibold text-[11.5px] inline-flex items-center gap-1 hover:bg-zinc-200"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      เปิดใน Google Sheets
+                    </a>
+                  </div>
+                </div>
+
+                {sheetData && sheetData.tabs.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    {sheetData.tabs.map((tab) => {
+                      const isActive = tab.title === sheetData.activeTabTitle;
+                      return (
+                        <button
+                          key={tab.sheetId}
+                          type="button"
+                          onClick={() => setSheetActiveTab(tab.title)}
+                          className={`shrink-0 px-3 py-1.5 rounded-xl text-[11.5px] font-medium border transition-colors ${
+                            isActive
+                              ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                              : 'bg-[#121318]/90 border-white/10 text-zinc-400 hover:text-zinc-200 hover:bg-white/10'
+                          }`}
+                        >
+                          {tab.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="relative w-full flex-1 overflow-auto rounded-2xl border border-white/15 bg-[#0F1115] select-text">
+                  {sheetLoading ? (
+                    <div className="h-full flex flex-col items-center justify-center gap-3 text-zinc-300 p-6">
+                      <Loader2 className="w-7 h-7 animate-spin text-emerald-400" />
+                      <span className="text-[13px]">กำลังโหลดตารางจาก Google Sheets...</span>
+                    </div>
+                  ) : sheetError ? (
+                    <div className="h-full flex items-center justify-center p-6">
+                      <div className="max-w-md w-full bg-[#16181F] border border-white/10 rounded-2xl p-6 text-center space-y-4">
+                        <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 flex items-center justify-center mx-auto">
+                          <FileText className="w-6 h-6" />
+                        </div>
+                        <div className="space-y-1.5">
+                          <h4 className="text-[15px] font-bold text-white">
+                            {sheetError.code === 'SCOPE_INSUFFICIENT' || sheetError.code === 'AUTH_REQUIRED'
+                              ? 'ต้องอนุมัติสิทธิ์อ่าน Google Sheets'
+                              : sheetError.code === 'API_DISABLED'
+                              ? 'ยังไม่ได้เปิดใช้งาน Google Sheets API'
+                              : 'ไม่สามารถโหลดตารางได้'}
+                          </h4>
+                          <p className="text-[12.5px] text-zinc-400 leading-relaxed">
+                            {sheetError.message}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                          {(sheetError.code === 'SCOPE_INSUFFICIENT' || sheetError.code === 'AUTH_REQUIRED') &&
+                            onReconnectGoogle && (
+                              <button
+                                type="button"
+                                onClick={() => onReconnectGoogle()}
+                                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-[12.5px] inline-flex items-center gap-1.5"
+                              >
+                                <RefreshCw className="w-4 h-4" />
+                                เชื่อมต่อ Google เพื่อเปิดสิทธิ์อ่าน Sheets
+                              </button>
+                            )}
+                          {sheetError.code === 'API_DISABLED' && sheetError.activationUrl && (
+                            <a
+                              href={sheetError.activationUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-[12.5px] inline-flex items-center gap-1.5"
+                            >
+                              <ExternalLink className="w-4 h-4" />
+                              เปิดใช้งาน Google Sheets API
+                            </a>
+                          )}
+                          <a
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-zinc-100 font-medium text-[12.5px] inline-flex items-center gap-1.5"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                            เปิดใน Google Sheets
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+                  ) : rows.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center gap-2 text-zinc-400 p-6">
+                      <span className="text-[13.5px]">ยังไม่มีข้อมูลในแท็บนี้</span>
+                    </div>
+                  ) : (
+                    <table className="w-full border-collapse text-left text-[12.5px] text-zinc-200">
+                      <thead className="sticky top-0 z-10 bg-[#1A1D26] border-b border-white/15">
+                        <tr>
+                          <th className="px-2.5 py-2 text-center text-[11px] font-semibold text-zinc-500 border-r border-white/10 w-10">
+                            #
+                          </th>
+                          {Array.from({ length: colCount }).map((_, ci) => (
+                            <th
+                              key={ci}
+                              className="px-3 py-2 font-semibold text-zinc-100 border-r border-white/10 whitespace-nowrap max-w-[260px] truncate"
+                              title={headerRow[ci] || ''}
+                            >
+                              {headerRow[ci] || ''}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {bodyRows.map((row, ri) => (
+                          <tr
+                            key={ri}
+                            className={`border-b border-white/[0.06] ${
+                              ri % 2 === 1 ? 'bg-white/[0.02]' : ''
+                            } hover:bg-emerald-500/[0.06] transition-colors`}
+                          >
+                            <td className="px-2.5 py-2 text-center text-[11px] text-zinc-500 border-r border-white/[0.07] tabular-nums">
+                              {ri + 1}
+                            </td>
+                            {Array.from({ length: colCount }).map((_, ci) => (
+                              <td
+                                key={ci}
+                                className="px-3 py-2 align-top border-r border-white/[0.07] max-w-[280px] break-words leading-snug"
+                              >
+                                {row[ci] ?? ''}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
               </div>
             );
           }

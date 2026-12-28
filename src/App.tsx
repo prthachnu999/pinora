@@ -1713,7 +1713,8 @@ export default function App() {
       provider: 'google',
       options: {
         redirectTo: `${window.location.origin}${window.location.pathname}`,
-        scopes: 'https://www.googleapis.com/auth/drive.file',
+        scopes:
+          'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets.readonly',
         queryParams: {
           access_type: 'offline',
           prompt: 'consent',
@@ -12563,6 +12564,7 @@ export default function App() {
             userId={authUser?.id}
             previewFile={viewerPreviewFile}
             driveConnected={driveConnected}
+            onReconnectGoogle={() => void handleGoogleLogin()}
             archivingProgress={
               archivingItemProgress ||
               (viewerItem && driveBgProgress?.active && driveBgProgress.itemId === viewerItem.id

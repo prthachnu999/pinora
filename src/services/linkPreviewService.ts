@@ -194,6 +194,18 @@ export function getGoogleFormEmbedUrl(urlStr?: string | null): string | null {
   }
 }
 
+export function extractGoogleSheetId(urlStr?: string | null): string | null {
+  if (!urlStr || !/^https?:\/\//i.test(urlStr)) return null;
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.hostname.toLowerCase() !== 'docs.google.com') return null;
+    const match = parsed.pathname.match(/^\/spreadsheets\/d\/([a-zA-Z0-9_-]+)/i);
+    return match?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
 export function detectPlatformFromUrl(urlStr: string): string {
   try {
     const h = new URL(urlStr).hostname.toLowerCase();
