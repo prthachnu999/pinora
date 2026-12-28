@@ -149,6 +149,7 @@ import {
   detectPlatformFromUrl,
   extractFirstUrl,
   fetchLinkPreview,
+  getGoogleFormEmbedUrl,
   getPlatformDisplayName,
   getWebAppDisplayInfo,
   isCloudDownloadableMediaUrl,
@@ -717,6 +718,68 @@ export default function App() {
       icon: 'text-zinc-300',
       badge: 'text-zinc-400',
     };
+  };
+  const renderWebAppIcon = (item: SavedItem, compact = false) => {
+    const label = `${item.subtitle || ''} ${item.url || ''}`.toLowerCase();
+    const cls = compact ? 'w-6 h-6 rounded-md' : 'w-11 h-11 rounded-xl';
+    const svgCls = compact ? 'w-4 h-4' : 'w-6 h-6';
+    if (label.includes('forms')) {
+      return (
+        <span className={`${cls} bg-violet-500/90 text-white flex items-center justify-center shadow-sm`}>
+          <svg viewBox="0 0 24 24" className={svgCls} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+            <circle cx="7" cy="8" r="1" fill="currentColor" stroke="none" />
+            <line x1="11" y1="8" x2="17.5" y2="8" />
+            <circle cx="7" cy="12" r="1" fill="currentColor" stroke="none" />
+            <line x1="11" y1="12" x2="17.5" y2="12" />
+            <circle cx="7" cy="16" r="1" fill="currentColor" stroke="none" />
+            <line x1="11" y1="16" x2="15" y2="16" />
+          </svg>
+        </span>
+      );
+    }
+    if (label.includes('sheet') || label.includes('spreadsheet')) {
+      return (
+        <span className={`${cls} bg-emerald-500/90 text-white flex items-center justify-center shadow-sm`}>
+          <svg viewBox="0 0 24 24" className={svgCls} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="4" y="5" width="16" height="14" rx="2" />
+            <line x1="4" y1="10" x2="20" y2="10" />
+            <line x1="10" y1="10" x2="10" y2="19" />
+            <line x1="4" y1="14.5" x2="20" y2="14.5" />
+          </svg>
+        </span>
+      );
+    }
+    if (label.includes('slides') || label.includes('presentation')) {
+      return (
+        <span className={`${cls} bg-amber-500/90 text-white flex items-center justify-center shadow-sm`}>
+          <svg viewBox="0 0 24 24" className={svgCls} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="4" y="6" width="16" height="12" rx="2" />
+            <rect x="7" y="9" width="10" height="6" rx="1" />
+          </svg>
+        </span>
+      );
+    }
+    if (label.includes('docs.google.com/document') || label.includes('google docs')) {
+      return (
+        <span className={`${cls} bg-sky-500/90 text-white flex items-center justify-center shadow-sm`}>
+          <svg viewBox="0 0 24 24" className={svgCls} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+            <line x1="7" y1="8" x2="17" y2="8" />
+            <line x1="7" y1="12" x2="17" y2="12" />
+            <line x1="7" y1="16" x2="13" y2="16" />
+          </svg>
+        </span>
+      );
+    }
+    if (label.includes('drive.google.com') || label.includes('google drive')) {
+      return (
+        <span className={`${cls} bg-cyan-500/90 text-white flex items-center justify-center shadow-sm`}>
+          <svg viewBox="0 0 24 24" className={svgCls} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+            <polygon points="12 4 20 18 4 18" />
+          </svg>
+        </span>
+      );
+    }
+    return <Link2 className={`${compact ? 'w-4 h-4' : 'w-6 h-6'} text-zinc-300`} />;
   };
   const [cloudShareModal, setCloudShareModal] = useState<{
     open: boolean;
@@ -9436,58 +9499,98 @@ export default function App() {
                                 </span>
                               )}
                             </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                if (looseSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) return;
-                                e.stopPropagation();
-                                openItemViewer(item, currentLooseList);
-                              }}
-                              className={`rounded-xl border flex flex-col items-center justify-center gap-1 transition-colors ${
-                                isListLoose
-                                  ? 'w-16 h-11 shrink-0'
-                                  : looseCardSize === 'sm'
-                                  ? 'w-full aspect-[16/9] mb-2'
-                                  : 'w-full aspect-[16/10] mb-2.5'
-                              } ${
-                                linkTint
-                                  ? linkTint.box
-                                  : 'bg-white/[0.05] border-white/10 text-zinc-400 hover:bg-white/[0.08]'
-                              }`}
-                            >
-                              {item.type === 'video' ? (
-                                <Video className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
-                              ) : item.type === 'image' ? (
-                                <ImageIcon className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
-                              ) : item.type === 'link' ? (
-                                <Link2
-                                  className={`${isListLoose ? 'w-4 h-4' : 'w-6 h-6'} ${
-                                    linkTint?.icon || 'text-zinc-300'
-                                  }`}
-                                />
-                              ) : item.type === 'note' ? (
-                                <StickyNote className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
-                              ) : isAudioItem(item) ? (
-                                <Music className={`${isListLoose ? 'w-4 h-4' : 'w-6 h-6'} text-sky-300`} />
-                              ) : (
-                                <FileText className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
-                              )}
-                              {!isListLoose && (
-                                <span
-                                  className={`text-[11px] font-medium ${
-                                    linkTint?.badge || ''
+                          ) : (() => {
+                            const formEmbedUrl =
+                              !isListLoose && item.type === 'link'
+                                ? getGoogleFormEmbedUrl(item.url)
+                                : null;
+                            if (formEmbedUrl) {
+                              return (
+                                <div
+                                  className={`relative w-full rounded-xl overflow-hidden bg-white border border-white/10 ${
+                                    looseCardSize === 'sm'
+                                      ? 'aspect-[16/9] mb-2'
+                                      : 'aspect-[16/10] mb-2.5'
                                   }`}
                                 >
-                                  {item.type === 'link'
-                                    ? item.subtitle || 'แตะเพื่อเปิดดู'
-                                    : item.fileSizeMB
-                                    ? formatStorageMB(item.fileSizeMB)
-                                    : 'แตะเพื่อเปิดดู'}
-                                </span>
-                              )}
-                            </button>
-                          )}
+                                  <iframe
+                                    src={formEmbedUrl}
+                                    title={item.title}
+                                    loading="lazy"
+                                    tabIndex={-1}
+                                    className="pointer-events-none border-0 bg-white block"
+                                    style={{
+                                      width: '250%',
+                                      height: '250%',
+                                      transform: 'scale(0.4)',
+                                      transformOrigin: 'top left',
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    aria-label={`เปิดดู ${item.title}`}
+                                    onClick={(e) => {
+                                      if (looseSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                                      e.stopPropagation();
+                                      openItemViewer(item, currentLooseList);
+                                    }}
+                                    className="absolute inset-0 z-10 cursor-pointer bg-transparent hover:bg-black/10 transition-colors"
+                                  />
+                                  <span className="absolute bottom-1.5 right-1.5 z-20 pointer-events-none px-1.5 py-0.5 rounded-md bg-violet-600/90 text-white text-[10px] font-semibold shadow">
+                                    Google Forms
+                                  </span>
+                                </div>
+                              );
+                            }
+                            return (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  if (looseSelectMode || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                                  e.stopPropagation();
+                                  openItemViewer(item, currentLooseList);
+                                }}
+                                className={`rounded-xl border flex flex-col items-center justify-center gap-1.5 transition-colors ${
+                                  isListLoose
+                                    ? 'w-16 h-11 shrink-0'
+                                    : looseCardSize === 'sm'
+                                    ? 'w-full aspect-[16/9] mb-2'
+                                    : 'w-full aspect-[16/10] mb-2.5'
+                                } ${
+                                  linkTint
+                                    ? linkTint.box
+                                    : 'bg-white/[0.05] border-white/10 text-zinc-400 hover:bg-white/[0.08]'
+                                }`}
+                              >
+                                {item.type === 'video' ? (
+                                  <Video className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
+                                ) : item.type === 'image' ? (
+                                  <ImageIcon className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
+                                ) : item.type === 'link' ? (
+                                  renderWebAppIcon(item, isListLoose)
+                                ) : item.type === 'note' ? (
+                                  <StickyNote className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
+                                ) : isAudioItem(item) ? (
+                                  <Music className={`${isListLoose ? 'w-4 h-4' : 'w-6 h-6'} text-sky-300`} />
+                                ) : (
+                                  <FileText className={isListLoose ? 'w-4 h-4' : 'w-6 h-6'} />
+                                )}
+                                {!isListLoose && (
+                                  <span
+                                    className={`text-[11px] font-medium ${
+                                      linkTint?.badge || ''
+                                    }`}
+                                  >
+                                    {item.type === 'link'
+                                      ? item.subtitle || 'แตะเพื่อเปิดดู'
+                                      : item.fileSizeMB
+                                      ? formatStorageMB(item.fileSizeMB)
+                                      : 'แตะเพื่อเปิดดู'}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })()}
                           <div className={isListLoose ? 'min-w-0 flex-1' : ''}>
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <span
