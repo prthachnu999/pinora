@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy — Pinora</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0A0B0F;
+      --card: #12141C;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #E4E4E7;
+      --muted: #A1A1AA;
+      --heading: #FFFFFF;
+      --accent: #34D399;
+      --link: #7DD3FC;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Thai", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 820px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 28px;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--heading);
+      font-weight: 700;
+      font-size: 18px;
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+    }
+    .nav-links {
+      display: flex;
+      gap: 14px;
+      font-size: 13.5px;
+    }
+    a {
+      color: var(--link);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+    h1 {
+      font-size: 28px;
+      color: var(--heading);
+      margin: 0 0 6px;
+    }
+    .updated {
+      color: var(--muted);
+      font-size: 13.5px;
+      margin: 0 0 24px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px 24px;
+      margin-bottom: 16px;
+    }
+    h2 {
+      font-size: 17px;
+      color: var(--heading);
+      margin: 0 0 10px;
+    }
+    p { margin: 0 0 10px; }
+    p:last-child { margin-bottom: 0; }
+    ul {
+      margin: 8px 0 0;
+      padding-left: 20px;
+    }
+    li { margin-bottom: 6px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 10px;
+      font-size: 13px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      color: var(--heading);
+      background: rgba(255, 255, 255, 0.04);
+      font-weight: 600;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.07);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: var(--accent);
+      word-break: break-all;
+    }
+    .highlight {
+      border-color: rgba(52, 211, 153, 0.35);
+      background: rgba(16, 185, 129, 0.06);
+    }
+    footer {
+      margin-top: 32px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    @media (max-width: 600px) {
+      .wrap { padding: 24px 14px 48px; }
+      .card { padding: 18px 16px; }
+      table, thead, tbody, th, td, tr { display: block; }
+      thead { display: none; }
+      tr { border-bottom: 1px solid var(--border); padding: 8px 0; }
+      td { border: none; padding: 3px 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="./">
+        <img src="./icon.svg" alt="Pinora" />
+        <span>Pinora</span>
+      </a>
+      <nav class="nav-links">
+        <a href="./">Back to Pinora</a>
+        <a href="./terms.html">Terms of Service</a>
+      </nav>
+    </header>
+
+    <h1>Privacy Policy</h1>
+    <p class="updated">Last updated: December 30, 2026 &bull; App URL: <a href="https://prthachnu999.github.io/pinora/">https://prthachnu999.github.io/pinora/</a></p>
+
+    <div class="card">
+      <h2>1. Overview</h2>
+      <p><strong>Pinora</strong> ("we", "our", or "the app") is a personal visual notes, bookmarks, and media-board web application hosted on GitHub Pages. This Privacy Policy explains how Pinora accesses, uses, stores, and protects your information—including data obtained through Google OAuth 2.0 and Google Workspace APIs.</p>
+    </div>
+
+    <div class="card">
+      <h2>2. Information We Access &amp; Google OAuth Scopes</h2>
+      <p>Pinora uses <strong>incremental authorization</strong>. When you first sign in with Google, Pinora requests only your basic profile (name, email, avatar) via Supabase Auth and the non-sensitive <code>drive.file</code> scope. Read-only Google Workspace scopes are requested <strong>only</strong> when you explicitly click to enable Workspace previews inside Pinora.</p>
+      <table>
+        <thead>
+          <tr>
+            <th>OAuth Scope</th>
+            <th>Purpose in Pinora</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/drive.file</code></td>
+            <td>Create the <em>Pinora Media</em> folder and upload, read, organize, and delete only the files created or saved by Pinora in your own Google Drive.</td>
+          </tr>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/spreadsheets.readonly</code></td>
+            <td>Display a read-only preview of Google Sheets spreadsheets that you explicitly save and open in Pinora (including private/restricted sheets you own).</td>
+          </tr>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/forms.body.readonly</code></td>
+            <td>Display a read-only preview of Google Forms titles, sections, and questions for forms you explicitly save and open in Pinora.</td>
+          </tr>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/forms.responses.readonly</code></td>
+            <td>Display a read-only preview of submitted responses inside Pinora for Google Forms you own and open.</td>
+          </tr>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/documents.readonly</code></td>
+            <td>Display a read-only preview of headings, paragraphs, and tables for Google Docs links you explicitly save and open in Pinora.</td>
+          </tr>
+          <tr>
+            <td><code>https://www.googleapis.com/auth/presentations.readonly</code></td>
+            <td>Display a read-only slide preview of text and tables for Google Slides links you explicitly save and open in Pinora.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card highlight">
+      <h2>3. Google API Services User Data Policy (Limited Use)</h2>
+      <p>Pinora's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>, including the <strong>Limited Use</strong> requirements.</p>
+      <ul>
+        <li>We <strong>only</strong> use Google user data to provide and display user-facing features directly inside Pinora that you explicitly request.</li>
+        <li>We <strong>never</strong> sell, rent, or trade your Google user data to third parties.</li>
+        <li>We <strong>never</strong> use Google user data for targeted advertising, marketing, or creditworthiness evaluation.</li>
+        <li>We <strong>never</strong> use Google Workspace API data (Drive, Sheets, Forms, Docs, Slides) to train, fine-tune, or improve generalized AI/ML models.</li>
+        <li>Humans do not read your Google data except with your explicit consent for support, for security/abuse investigation, or as required by law.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>4. Data Storage, Security &amp; Retention</h2>
+      <ul>
+        <li><strong>Your Google Drive:</strong> Files uploaded through Pinora are stored directly inside your own Google Drive under the <code>Pinora Media</code> folder.</li>
+        <li><strong>Local Browser Storage:</strong> Pinora caches boards, metadata, and optional offline file blobs locally in your browser (<code>localStorage</code> / <code>IndexedDB</code>).</li>
+        <li><strong>Private Vault:</strong> Files placed in Pinora's Private Vault are encrypted client-side (AES-256-GCM) in your browser before being stored in Drive.</li>
+        <li><strong>Supabase Sync &amp; OAuth Refresh Token:</strong> When signed in, board metadata and an encrypted/protected session refresh token (used solely to keep your authorized Google connection active across sessions) are stored in our Supabase backend over HTTPS. Google Sheets/Forms/Docs/Slides content fetched for live previews is read directly from Google APIs in your browser and is <strong>not</strong> permanently stored on our servers.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>5. Revoking Access &amp; Deleting Your Data</h2>
+      <p>You can disconnect Pinora and delete your stored data at any time:</p>
+      <ul>
+        <li>Click your profile menu inside Pinora and choose <strong>Sign Out</strong> to clear local cached files and disconnect your refresh token.</li>
+        <li>Revoke Pinora's access directly in your Google Account settings at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">https://myaccount.google.com/permissions</a>.</li>
+        <li>Delete any files inside the <code>Pinora Media</code> folder directly in Google Drive, or request account/metadata deletion by emailing us below.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>6. สรุปนโยบายความเป็นส่วนตัว (ภาษาไทย)</h2>
+      <p><strong>Pinora</strong> เป็นเว็บแอปส่วนตัวสำหรับเก็บบอร์ด โน้ต บุ๊กมาร์ก และไฟล์สื่อ โดยไฟล์ทั้งหมดจะถูกเก็บไว้ใน <strong>Google Drive ของผู้ใช้เอง</strong> ภายใต้โฟลเดอร์ <code>Pinora Media</code></p>
+      <ul>
+        <li>การเข้าสู่ระบบครั้งแรกจะขอเฉพาะสิทธิ์ <code>drive.file</code> (เข้าถึงได้เฉพาะไฟล์ที่ Pinora สร้างเอง)</li>
+        <li>สิทธิ์อ่าน Google Sheets / Forms / Docs / Slides จะถูกขอเฉพาะเมื่อผู้ใช้กดปุ่มเปิดใช้งานเอง เพื่อแสดงตัวอย่างเอกสาร ตาราง คำถาม และคำตอบในแอปแบบอ่านอย่างเดียว (Read-only)</li>
+        <li>Pinora <strong>ไม่ขายข้อมูล</strong> ไม่นำไปใช้โฆษณา และ<strong>ไม่นำข้อมูลจาก Google Workspace API ไปฝึกโมเดล AI</strong></li>
+        <li>ผู้ใช้สามารถยกเลิกสิทธิ์ได้ตลอดเวลาที่หน้า <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">Google Account Permissions</a> หรือกดออกจากระบบในแอป</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>7. Contact</h2>
+      <p>If you have any questions about this Privacy Policy or wish to request deletion of your data, please contact:</p>
+      <p><strong>Email:</strong> <a href="mailto:prthachnu@gmail.com">prthachnu@gmail.com</a></p>
+    </div>
+
+    <footer>
+      <span>&copy; 2026 Pinora</span>
+      <span><a href="./">Home</a> &bull; <a href="./terms.html">Terms of Service</a></span>
+    </footer>
+  </div>
+</body>
+</html>

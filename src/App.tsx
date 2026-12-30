@@ -10003,6 +10003,25 @@ export default function App() {
               </div>
             </section>
           )}
+
+          <footer className="mt-10 pt-4 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-zinc-500">
+            <span>&copy; 2026 Pinora</span>
+            <div className="flex items-center gap-3">
+              <a
+                href="./privacy.html"
+                className="hover:text-zinc-200 transition-colors"
+              >
+                Privacy Policy
+              </a>
+              <span>&bull;</span>
+              <a
+                href="./terms.html"
+                className="hover:text-zinc-200 transition-colors"
+              >
+                Terms of Service
+              </a>
+            </div>
+          </footer>
         </main>
       </div>
 
@@ -11989,6 +12008,27 @@ export default function App() {
                 {authError && (
                   <p className="text-[12.5px] text-rose-300 bg-rose-500/15 border border-rose-400/30 p-3 rounded-xl">{authError}</p>
                 )}
+
+                <p className="text-[11.5px] text-zinc-500 text-center pt-1">
+                  การเข้าสู่ระบบแสดงว่าคุณยอมรับ{' '}
+                  <a
+                    href="./privacy.html"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-zinc-300 hover:text-white underline underline-offset-2"
+                  >
+                    Privacy Policy
+                  </a>{' '}
+                  และ{' '}
+                  <a
+                    href="./terms.html"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-zinc-300 hover:text-white underline underline-offset-2"
+                  >
+                    Terms of Service
+                  </a>
+                </p>
               </div>
             )}
           </div>
